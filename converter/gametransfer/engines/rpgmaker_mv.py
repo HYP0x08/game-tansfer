@@ -1,0 +1,376 @@
+"""RPG Maker MV and MZ, and other games made with NW.js.
+
+These games are web pages: scripts, data and media, shown by NW.js (Chromium with Node.js). The Windows files of NW.js
+are replaced by its official Apple Silicon build; the game's own files stay as they are. Two small scripts of ours are
+put next to them (rpgmaker_mv_page.js, rpgmaker_mv_files.js): they send the saves to the save folder, because the app is
+signed and must not change. docs/rpgmaker-mv-mz.md has the details, the evidence and the pitfalls.
+"""
+import json
+import os
+import platform
+import plistlib
+import posixpath
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+
+from .. import saves as save_folders
+from ..language import translate
+from ..model import BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError
+from ..paths import runtimes_dir
+from ..pipeline import sha256
+
+ID, NAME, ALSO = "rpgmaker-mv", "RPG Maker MV/MZ", ("rpgmaker-mz", "nwjs")
+
+VERSION = "0.123.0"  # Chromium 160, Node.js 26
+URL = f"https://dl.nwjs.io/v{VERSION}/nwjs-v{VERSION}-osx-arm64.zip"
+SHA256 = "ef8cd1a198f3278bb51ed849b18cfdb494cdbf6dbce4976706eee66c5874128e"  # as in SHASUMS256.txt next to it
+SIZE = 184_800_586
+MACOS = (13, 0)
+
+# Browser duties in nwjs.app's Info.plist. With them every converted game would offer to open web pages, PDFs and
+# pictures, and Finder would show NW.js's file types.
+BROWSER_KEYS = ("CFBundleDocumentTypes", "CFBundleURLTypes", "UTExportedTypeDeclarations", "UTImportedTypeDeclarations",
+                "NSUserActivityTypes", "ASWebAuthenticationSessionWebBrowserSupportCapabilities", "NSAppleScriptEnabled",
+                "OSAScriptingDefinition", "NSBonjourServices", "LSHasLocalizedDisplayName", "LSFileQuarantineEnabled")
+
+# Switches for every game. The mock keychain: all NW.js apps share the item "NWJS Safe Storage" in the user's keychain,
+# and macOS asks when another app wants it. The others stop requests that Chromium makes to Google by itself.
+SWITCHES = ["--autoplay-policy=no-user-gesture-required", "--use-mock-keychain", "--no-first-run",
+            "--disable-background-networking", "--disable-component-update",
+            "--disable-features=AimServerRequestOnStartupEnabled,DnsOverHttpsUpgrade,MediaRouter,PreconnectToSearch,"
+            "SearchEnginePreconnect2"]
+# Of the game's own switches only these are kept: the others tune the graphics of old Windows versions or name folders.
+KEPT_SWITCHES = re.compile(r"--(mixed-context|enable-node-worker|force-color-profile|js-flags|disable-raf-throttling|"
+                           r"disable-background-timer-throttling|disable-renderer-backgrounding|enable-features=NW)")
+TEST_SWITCHES = ["--no-sandbox", "--disable-raf-throttling", "--disable-backgrounding-occluded-windows",
+                 "--disable-renderer-backgrounding"]
+
+# The Windows files of NW.js 0.12 to 0.123, which are next to the game's own files.
+RUNTIME_FILES = {"credits.html", "debug.log", "icudtl.dat", "locales", "nacl_irt_x86_64.nexe", "natives_blob.bin",
+                 "nw.pak", "nw_100_percent.pak", "nw_200_percent.pak", "pnacl", "resources.pak", "snapshot_blob.bin",
+                 "swiftshader", "v8_context_snapshot.bin", "vk_swiftshader_icd.json"}
+RUNTIME_TYPES = {".exe", ".dll"}
+RUNTIME_SIGNS = ("nw.dll", "nw.exe", "nw.pak", "nw_100_percent.pak")
+HELPERS = {"nwjc", "notification_helper", "chromedriver", "payload", "crashpad_handler"}
+JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx", ".git", ".svn", ".vscode", ".idea"}
+
+CORES = (("js/rpg_core.js", "rpgmaker-mv", "RPG Maker MV"), ("js/rmmz_core.js", "rpgmaker-mz", "RPG Maker MZ"))
+PLAYED = ()  # the engines above of which a real game was converted and played here; the others are "experimental"
+OURS = "game-transfer"  # the folder with our scripts, and our entry in package.json
+LOST = "This game's saves can't be reached. Saving and loading won't work until the folder is there again. If it is on " \
+       "another disk, connect that disk and start the game again."
+
+
+# ---- recognising -----------------------------------------------------------------------------------------------------
+def inspect(source):
+    for root in _roots(source.folder):
+        manifest = _package(root)
+        page, options = _page(root, manifest)
+        if not page:
+            continue
+        web = posixpath.dirname(page)
+        core = next((c for c in CORES if (root / web / c[0]).is_file()), None)
+        system = _json(root / web / "data" / "System.json")
+        system = system if isinstance(system, dict) else {}
+        if core is None and not (manifest and any(_has(source.folder, name) for name in RUNTIME_SIGNS)):
+            continue
+        game = _game(source, root, manifest, page, core, system)
+        game.facts["options"] = options
+        return game
+    return None
+
+
+def _roots(folder):
+    """Folders that may be the game's: the one above when someone chose "www", the chosen one, package.nw in it."""
+    if folder.name.lower() == "www" and (folder.parent / "package.json").is_file():
+        yield folder.parent
+    yield folder
+    if (folder / "package.nw").is_dir():
+        yield folder / "package.nw"
+
+
+def _has(folder, name):
+    return (folder / name).is_file()
+
+
+def _json(path):
+    """A JSON file's content, or None. Windows editors leave a byte order mark, people leave a last comma."""
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except (OSError, ValueError):
+        return None
+    for attempt in (text, re.sub(r",(\s*[}\]])", r"\1", text)):
+        try:
+            return json.loads(attempt)
+        except ValueError:
+            continue
+    return None
+
+
+def _package(root):
+    """The game's package.json, or {}. Copies for web browsers have it in "www", where its paths start."""
+    for place in (root, root / "www"):
+        found = _json(place / "package.json")
+        if isinstance(found, dict):
+            return found if place == root else {k: v for k, v in found.items() if k != "main"}
+    return {}
+
+
+def _page(root, manifest):
+    """(the game's first page relative to root, what the game puts behind it): ("www/index.html", "?mode=1")."""
+    main, names = manifest.get("main"), []
+    if isinstance(main, str) and main and "://" not in main:
+        path, options = re.match(r"([^?#]*)(.*)", main, re.DOTALL).groups()
+        names.append((posixpath.normpath(path.replace("\\", "/").lstrip("/")), options))
+    for name, options in names + [("www/index.html", ""), ("index.html", "")]:
+        if not name.startswith("..") and (root / name).is_file():
+            return name, options
+    return None, ""
+
+
+def _game(source, root, manifest, page, core, system):
+    web = posixpath.dirname(page)
+    window = manifest.get("window") if isinstance(manifest.get("window"), dict) else {}
+    texts = [system.get("gameTitle"), window.get("title"), manifest.get("product_string")]
+    title = next((t.strip() for t in texts if isinstance(t, str) and t.strip()), None)
+    programs = (source if source.is_file or root != source.folder.parent else Source(root)).programs()
+    programs = [p for p in programs if p.stem.lower() not in HELPERS]
+    exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else \
+        next((p for p in programs if p.name.lower() == "game.exe"), programs[0] if programs else None)
+    file, engine, name = core or (None, "nwjs", "NW.js")
+    version = None
+    if file:
+        code = _text(root / web / file, 1 << 22)
+        found = re.search(r"RPGMAKER_VERSION\s*=\s*[\"']([\d.]+)", code)
+        version = found.group(1) if found else None
+    game = Game(engine=engine, engine_name=name, title=title or (exe.stem if exe else root.name), folder=root,
+                engine_version=version, exe=exe, support="supported" if engine in PLAYED else "experimental",
+                evidence=[f"it has {posixpath.join(web, file)}" if file else f"package.json starts {page} with NW.js"])
+    game.facts = {"page": page, "window": [window.get("width"), window.get("height")],
+                  "encrypted": bool(system.get("hasEncryptedImages") or system.get("hasEncryptedAudio")),
+                  "runtime_here": any(_has(root, name) for name in RUNTIME_SIGNS),
+                  "windows_switches": manifest.get("chromium-args")}
+    if any("evalNWBin" in _text(root / web / name, 1 << 18) for name in (posixpath.basename(page), "js/main.js")):
+        game.problems.append("The game's program code was compiled for one exact Windows version of NW.js. No Mac version "
+                             "can run it.")
+    return game
+
+
+def _text(path, limit):
+    try:
+        with open(path, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+# ---- the checklist ---------------------------------------------------------------------------------------------------
+def needs(game, config):
+    out = []
+    here = platform.mac_ver()[0]
+    if here and tuple(int(n) for n in (here.split(".") + ["0"])[:2]) < MACOS:
+        out.append(Need("macos", "macOS", "engine", "unsupported",
+                        f"The Mac version of NW.js {VERSION} needs macOS {MACOS[0]} or newer; this Mac has {here}."))
+    ready = _app(runtimes_dir()).is_dir()
+    out.append(Need("nwjs", f"NW.js {VERSION} for Mac", "engine", "ready",
+                    "The Mac version of the game's engine is ready." if ready else
+                    f"The Mac version of the game's engine will be downloaded once ({SIZE / 1e6:.0f} MB).",
+                    version_needed=VERSION))
+    windows_only = _windows_only(game)
+    steam = [f for f in windows_only if re.search(r"greenworks|steam", f, re.I)]
+    others = [f for f in windows_only if f not in steam]
+    if steam:
+        out.append(Need("steam", "Steam", "plugin", "warning",
+                        "The game uses Steam through a Windows file. Achievements and other Steam features won't work on "
+                        "the Mac.", files=steam[:20]))
+    if others:
+        out.append(Need("native", "Windows add-ons", "plugin", "warning",
+                        "The game brings a program file that only works on Windows. What it is for won't work on the Mac."
+                        if len(others) == 1 else f"The game brings {len(others)} program files that only work on Windows. "
+                        "What they are for won't work on the Mac.", files=others[:20]))
+    skipped = _mp4_only(game)
+    if skipped:
+        out.append(Need("aac", "MP4 files", "plugin", "warning",
+                        "The game has MP4 videos or sounds. Most of these have AAC sound, which NW.js can't play: they "
+                        "will be skipped.", files=skipped[:20]))
+    return out
+
+
+def _mp4_only(game):
+    """MP4 files without a copy in another format beside them. NW.js can't play AAC sound (nor can the one for Windows,
+    unless the game brings another ffmpeg.dll). RPG Maker itself uses .webm and .ogg, but plugins may not."""
+    found = []
+    for top, _folders, names in os.walk(game.folder / posixpath.dirname(game.facts["page"])):
+        others = {n.rsplit(".", 1)[0].lower() for n in names if re.search(r"\.(webm|ogg|rpgmvo|ogg_|mp3|wav)$", n, re.I)}
+        for name in names:
+            stem, _dot, kind = name.lower().rpartition(".")
+            if kind in ("mp4", "m4v", "m4a", "aac") and stem not in others:
+                found.append((Path(top) / name).relative_to(game.folder).as_posix())
+    return sorted(found)
+
+
+def _windows_only(game):
+    """Windows programs and add-ons among the game's own files (not NW.js's), relative to its folder."""
+    found = []
+    for top, folders, names in os.walk(game.folder):
+        inside = Path(top) != game.folder
+        folders[:] = [f for f in folders if inside or f.lower() not in RUNTIME_FILES]
+        for name in names:
+            if name.lower().endswith((".node", ".dll", ".exe")) and (inside or name.lower().endswith(".node")
+                                                                     or not game.facts.get("runtime_here")):
+                found.append((Path(top) / name).relative_to(game.folder).as_posix())
+    return sorted(f for f in found if not game.exe or game.folder / f != game.exe)
+
+
+# ---- the runtime -----------------------------------------------------------------------------------------------------
+def _app(runtimes):
+    return Path(runtimes) / "nwjs" / VERSION / "nwjs.app"
+
+
+def prepare(game, ctx):
+    """NW.js in the cache; returns the path of nwjs.app."""
+    app = _app(ctx.runtimes)
+    if app.is_dir():
+        return app
+    archive = app.parent.parent / URL.rsplit("/", 1)[1]
+    if not archive.is_file() or sha256(archive) != SHA256:  # else: an earlier try stopped while unpacking
+        ctx.download(URL, archive, SHA256, "Downloading NW.js for Mac")
+    ctx.stage("Unpacking NW.js", 0.95)
+    with tempfile.TemporaryDirectory(prefix=".unpack-", dir=app.parent.parent) as folder:
+        done = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), folder], capture_output=True, text=True)
+        unpacked = Path(folder) / f"nwjs-v{VERSION}-osx-arm64"
+        if done.returncode or not (unpacked / "nwjs.app/Contents/MacOS/nwjs").is_file():
+            raise ToolError("NW.js could not be unpacked. Is the disk full?", done.stderr[-2000:])
+        _no_browser(unpacked / "nwjs.app")
+        try:
+            unpacked.rename(app.parent)
+        except OSError:
+            if not app.is_dir():  # otherwise another conversion was faster
+                raise
+    os.unlink(archive)
+    return app
+
+
+def _no_browser(app):
+    plist = app / "Contents/Info.plist"
+    with open(plist, "rb") as f:
+        info = plistlib.load(f)
+    plist.write_bytes(plistlib.dumps({k: v for k, v in info.items() if k not in BROWSER_KEYS}))
+
+
+# ---- building --------------------------------------------------------------------------------------------------------
+def build(game, runtime, app, ctx):
+    app.start_from(runtime)
+    target = app.resources / "app.nw"
+    files = _own_files(game)
+    for i, (src, name) in enumerate(files):
+        ctx.stage("Copying the game", i / len(files))
+        app.copy(src, target / name)
+    app.write(target / "package.json", _manifest(game, _profile(game), save_folders.default_folder(game)))
+    for name, script in _scripts():
+        app.write(target / OURS / name, script)
+    for name in _icons(game):
+        app.icon(name)
+
+
+def _own_files(game):
+    """[(path, path relative to the game's folder)] of the game's own files and folders: everything but the Windows
+    files of NW.js, the saves and package.json. The folder with the page is taken apart, because the saves are in it."""
+    web = posixpath.dirname(game.facts["page"])
+    out = []
+
+    def add(folder, prefix):
+        for path in sorted(folder.iterdir()):
+            name, low = prefix + path.name, path.name.lower()
+            top = not prefix
+            if low in JUNK or low.startswith("._") or low == "save" and path.is_dir():
+                continue
+            if top and (low in ("package.json", OURS) or game.facts["runtime_here"] and (
+                    low in RUNTIME_FILES or path.suffix.lower() in RUNTIME_TYPES)):
+                continue
+            if web == name or web.startswith(name + "/"):
+                add(path, name + "/")
+            else:
+                out.append((path, name))
+    add(game.folder, "")
+    return out
+
+
+def _scripts():
+    here = Path(__file__).parent
+    return [(name, (here / f"rpgmaker_mv_{name}").read_text(encoding="utf-8")) for name in ("page.js", "files.js")]
+
+
+def _profile(game):
+    """NW.js keeps its browser data (settings, localStorage) in ~/Library/Application Support/<"name" in package.json>,
+    and lets only one game with the same name run. RPG Maker games write save files; for other games the browser data
+    may be all the saves they have, so it is put into the save folder."""
+    folder = save_folders.default_folder(game).split("/Application Support/", 1)[1]
+    return folder + "/Browser data" if game.engine == "nwjs" else folder.replace("/Saves/", "/Profiles/", 1)
+
+
+def _manifest(game, profile, saves, **more):
+    """package.json for the current NW.js, made from the game's own. The entry "game-transfer" is for our scripts."""
+    out = dict(_package(game.folder))
+    window = dict(out["window"]) if isinstance(out.get("window"), dict) else {}
+    window["title"] = game.title
+    window.setdefault("width", 816)
+    window.setdefault("height", 624)
+    switches = [s for s in str(out.get("chromium-args") or "").split() if KEPT_SWITCHES.match(s)]
+    for key in ("product_string", "single-instance", "crash_report_url", "chromium-args"):
+        out.pop(key, None)
+    out.update({"name": profile, "main": game.facts["page"] + game.facts["options"], "window": window,
+                "inject_js_start": f"{OURS}/page.js", "chromium-args": " ".join(SWITCHES + switches),
+                OURS: dict(more, engine=game.engine, saves=saves, main=game.facts["page"], lost=translate(LOST))})
+    return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
+
+
+def _icons(game):
+    window = _package(game.folder).get("window")
+    named = window.get("icon") if isinstance(window, dict) else None
+    names = [named] if isinstance(named, str) and named else []
+    names.append(posixpath.join(posixpath.dirname(game.facts["page"]), "icon/icon.png"))
+    return [game.folder / name for name in names if (game.folder / name).is_file()]
+
+
+# ---- saves, test start, playing --------------------------------------------------------------------------------------
+def saves(game):
+    web = posixpath.dirname(game.facts["page"])
+    places = [game.folder / web / "save", game.folder / "save"]  # MV uses the second one when it can't make the first
+    seed = {}
+    for place in places:
+        for path in sorted(place.iterdir()) if place.is_dir() else []:
+            if path.is_file() and path.name.lower() not in JUNK and not path.name.startswith("."):
+                seed.setdefault(path.name, path)
+    spec = SaveSpec(save_folders.default_folder(game), seed=list(seed.values()),
+                    windows=(posixpath.join(web, "save") + " in the game's folder").replace("/", "\\"))
+    if game.engine == "nwjs":
+        spec.windows = "%LOCALAPPDATA% or the game's folder"
+        spec.note = "This game may keep its saves in its browser data. The save folder has all of it, so it holds more " \
+                    "than saves."
+    return spec
+
+
+def boot(game):
+    markers = [("page", r"\[game-transfer\] page ", "its first page was opened")]
+    if game.engine != "nwjs":
+        markers = [("scene", r"\[game-transfer\] scene (?!Scene_Boot\b)", "it reached its first screen")]
+    return BootSpec(args=list(TEST_SWITCHES), env={"GAME_TRANSFER_TEST": "1"}, markers=markers,
+                    failures=[(r"\[game-transfer\] error ", "it stopped with an error message")],
+                    picture=PictureSpec(files="game-transfer-picture.png"))
+
+
+def run(game, runtime, saves_folder, work):
+    """A folder with links to the game's files and our package.json: nothing is copied, nothing written to the game."""
+    work = Path(work)
+    for src, name in _own_files(game):
+        (work / name).parent.mkdir(parents=True, exist_ok=True)
+        (work / name).symlink_to(src)
+    (work / OURS).mkdir()
+    for name, script in _scripts():
+        (work / OURS / name).write_text(script, encoding="utf-8")
+    (work / "package.json").write_text(_manifest(game, _profile(game), str(saves_folder), original=str(game.folder)),
+                                       encoding="utf-8")
+    return RunSpec([str(Path(runtime) / "Contents/MacOS/nwjs"), str(work)])

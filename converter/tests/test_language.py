@@ -1,0 +1,108 @@
+"""Every text that people read has a Chinese translation."""
+import ast
+import os
+import re
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from gametransfer import language
+
+PACKAGE = Path(language.__file__).parent
+# texts for developers and logs: calls to these, or arguments with these names, aren't shown in the app
+SILENT_CALLS = {"log", "_log", "add_argument", "ArgumentParser", "error", "compile", "search", "match", "sub", "findall",
+                "split", "startswith", "endswith", "ValueError", "KeyError", "PEError", "fullmatch", "join_script"}
+SENTENCE = re.compile(r"[A-Z(“{][^\n]*[ ][^\n]*")
+
+
+def template(node):
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)
+    return None
+
+
+def texts(path):
+    """(line, text) of the string literals in a module that look like something for people."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    skip, titles, names = set(), set(), set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and template(body[0].value):
+            skip.add(body[0].value)  # a docstring
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if name in SILENT_CALLS:
+                skip.update(ast.walk(node))
+                skip.discard(node)
+            if name == "Need":  # the second argument is the title of the entry, often a single word
+                titles.update(node.args[1:2])
+    inside = {part for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Tuple) and len(node.elts) in (2, 3) and all(map(template, node.elts)):
+            names.update(node.elts[-1:])  # (key, pattern, "what it proves") and (pattern, "what went wrong"), boot.py
+    for node in ast.walk(tree):
+        text = None if node in skip or node in inside else template(node)
+        if text and "\n" not in text and (node in names and " " in text or SENTENCE.fullmatch(text.strip())
+                                          or node in titles):
+            yield node.lineno, text.strip()
+
+
+def missing(path, chosen="zh-Hans"):
+    not_shown = set((language.FOLDER / "not-shown.txt").read_text(encoding="utf-8").splitlines())
+    for line, text in texts(path):
+        if text in not_shown:
+            continue
+        example = text.replace("{}", "§")
+        if language.translate(example, chosen) == example:
+            yield f"{path.relative_to(PACKAGE)}:{line}: {text}"
+
+
+class LanguageTests(unittest.TestCase):
+    def test_every_text_is_translated(self):
+        found = [entry for path in sorted(PACKAGE.rglob("*.py")) for entry in missing(path)]
+        self.assertEqual(found, [], f"\n{len(found)} texts without a translation in languages/zh-Hans.json (or, when "
+                                    "people never see them, a line in languages/not-shown.txt):\n" + "\n".join(found))
+
+    def test_placeholders(self):
+        plain = {"The game started": "游戏已启动", "It can't be used: {}": "不能使用：{}", "{} of {}": "{2} 中的 {1}",
+                 "One. Two.": "一。二。", "Three {}.": "三 {}。"}
+        entries = {k: v for k, v in plain.items() if "{}" not in k}, \
+            [(language._pattern(k), language._pattern(k, loose=True), v) for k, v in plain.items() if "{}" in k]
+        with mock.patch("gametransfer.language._entries", lambda chosen: entries):
+            def zh(text):
+                return language.translate(text, "zh-Hans")
+            self.assertEqual(zh("The game started"), "游戏已启动")
+            self.assertEqual(zh("It can't be used: The game started"), "不能使用：游戏已启动")
+            self.assertEqual(zh("1 of 2"), "2 中的 1")
+            self.assertEqual(zh("One. Two. Three 3. Unknown."), "一。二。三 3。Unknown.")
+            self.assertEqual(zh("Three The game started, It can't be used."), "三 The game started, It can't be used。")
+            self.assertEqual(zh("It can't be used: The game started, The game started"), "不能使用：游戏已启动、游戏已启动")
+            self.assertEqual(zh("Nothing known here."), "Nothing known here.")
+            self.assertEqual(zh("Nothing is known. It is 1 of 2"), "Nothing is known. 2 中的 It is 1")
+            self.assertEqual(language.translate("The game started", "en"), "The game started")
+
+    def test_which_language(self):
+        for env, chosen in (({"GAMETRANSFER_LANG": "zh-Hans"}, "zh-Hans"), ({"LANG": "zh_CN.UTF-8"}, "zh-Hans"),
+                            ({"LANG": "de_DE.UTF-8"}, "en"), ({}, "en"),
+                            ({"GAMETRANSFER_LANG": "en", "LANG": "zh_CN.UTF-8"}, "en")):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertEqual(language.current(), chosen, env)
+
+    def test_only_texts_for_people_are_touched(self):
+        event = {"event": "done", "message": "Conversion cancelled.", "app": "Conversion cancelled.", "n": 1,
+                 "warnings": ["Conversion cancelled."], "game": {"product": "Conversion cancelled."},
+                 "requirements": [{"name": "Conversion cancelled.", "kind": "plugin"}],
+                 "summary": {"next_steps": ["Conversion cancelled."]},
+                 "check": {"name": "Conversion cancelled.", "state": "passed"}}
+        with mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "zh-Hans"}):
+            out = language.localized(event)
+        self.assertNotEqual(out["message"], event["message"])
+        self.assertEqual(out["warnings"], [out["message"]])
+        self.assertEqual((out["requirements"][0]["name"], out["summary"]["next_steps"]), (out["message"], out["warnings"]))
+        self.assertEqual([out[k] for k in ("app", "game", "n", "check")], [event[k] for k in ("app", "game", "n", "check")])
+
+
+if __name__ == "__main__":
+    unittest.main()

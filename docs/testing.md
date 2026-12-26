@@ -1,0 +1,34 @@
+# Testing
+
+```sh
+python3 converter/tests/run.py            # all converter tests, several at a time
+python3 converter/tests/run.py saves mv   # only tests with one of these words in their name
+zsh app/tests/run_tests.sh                # the Mac app
+```
+
+They need no internet and no game: every game file is made up in the test (`tests/fixtures.py` builds Windows programs
+with sections, icons and version texts). `test_pipeline.py` really signs an app and starts it under the protection,
+with a shell script as the "engine".
+
+**Run them with `/usr/bin/python3` (3.9) before finishing**: that is the oldest Python we support, and the one a Mac with
+only Apple's Command Line Tools has.
+
+Tests that need a real runtime or a real game are skipped unless the environment names one:
+
+| Variable | What it is |
+|---|---|
+| `GAMETRANSFER_TEST_RUNTIMES` | a runtimes cache (normally `tools/runtimes`): tests that start the real engines |
+| `GAMETRANSFER_TEST_GODOT_GAME` | a Windows Godot game, e.g. `Natsumajo.exe` |
+
+The Unity backend has its own suite: `cd engines/unity && PYTHONPATH=converter python3.11 -m unittest discover -s
+converter/tests` (several minutes; run modules side by side). `test_preflight` has one assertion that is out of date
+upstream ("steam or fmod" vs. "steam, fmod or unity_player").
+
+## Before saying that a kind of game works
+
+1. Convert a real game of that engine and version and read its report.
+2. The test start passed, and the picture (`<Name>-test-mode/boot-test/picture.png`) shows the title screen.
+3. Open the app normally (Finder or `open`), play into the game, save, quit, load.
+4. Only then does README.md list it as "supported". Until then it is "experimental", whatever the tests say.
+
+Never put a game's files, pictures or scripts into the repository, not even as a test fixture.

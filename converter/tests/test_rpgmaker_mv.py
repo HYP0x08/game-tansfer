@@ -1,0 +1,638 @@
+"""RPG Maker MV/MZ and other NW.js games: recognising them, the app's contents, the saves, and the two scripts that are put
+into the app (run by Node.js when this Mac has it). Everything is made up here. RealEngineTests starts the real NW.js and
+is skipped unless $GAMETRANSFER_TEST_RUNTIMES names a runtimes cache: run it after changing NW.js's version."""
+import hashlib
+import json
+import os
+import plistlib
+import re
+import shutil
+import subprocess
+import tempfile
+import types
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+from gametransfer import convert, detect, macapp
+from gametransfer.engines import rpgmaker_mv as mv
+from gametransfer.model import Source, ToolError
+
+import fixtures
+
+NODE = shutil.which("node") or next((p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node")
+                                     if os.path.exists(p)), None)
+RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
+WINDOWS = ("nw.dll", "node.dll", "ffmpeg.dll", "nw_100_percent.pak", "icudtl.dat", "locales/en-US.pak", "credits.html",
+           "swiftshader/libEGL.dll", "notification_helper.exe")  # NW.js's own files beside a deployed game
+SAVES = "Library/Application Support/Game Transfer/Saves"
+
+
+def put(folder, files):
+    for name, content in files.items():
+        path = Path(folder) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        content = json.dumps(content, ensure_ascii=False) if isinstance(content, (dict, list)) else content
+        path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+    return Path(folder)
+
+
+def mv_game(folder, title="さくらの冒険", **more):
+    """Laid out as MV's editor does it for Windows: the page and its files in www/."""
+    return put(folder, {
+        **{n: b"MZ" for n in WINDOWS}, "Game.exe": fixtures.exe(), "package.json": {
+            "name": "KADOKAWA/RMMV", "main": "www/index.html", "js-flags": "--expose-gc",
+            "chromium-args": "--ignore-gpu-blacklist --user-data-dir=C:\\x --force-color-profile=srgb",
+            "window": {"title": "", "width": 1280, "height": 720, "icon": "www/icon/icon.png"}},
+        "www/index.html": "<html>", "www/js/rpg_core.js": 'Utils.RPGMAKER_VERSION = "1.6.2";',
+        "www/data/System.json": {"gameTitle": title, "hasEncryptedImages": True}, "www/img/titles1/A.rpgmvp": b"RPGMV",
+        "www/icon/icon.png": fixtures.png(64), "www/save/file1.rpgsave": "one", "www/save/global.rpgsave": "all",
+        "www/.DS_Store": b"x", **more})
+
+
+def mz_game(folder, title="星のかけら", **more):
+    """MZ has everything beside Game.exe."""
+    return put(folder, {
+        **{n: b"MZ" for n in WINDOWS}, "Game.exe": fixtures.exe(), "index.html": '<script src="js/main.js"></script>',
+        "package.json": {"name": "rmmz-game", "main": "index.html", "window": {"title": title, "position": "center"}},
+        "js/rmmz_core.js": 'Utils.RPGMAKER_NAME = "MZ";\nUtils.RPGMAKER_VERSION = "1.8.0";', "js/main.js": "",
+        "data/System.json": {"gameTitle": title}, "save/file2.rmmzsave": "two", **more})
+
+
+def nw_game(folder, **more):
+    return put(folder, {"nw.dll": b"MZ", "Tower.exe": fixtures.exe(), "game/index.html": "<html>", "package.json": {
+        "name": "tower", "main": "game/index.html?mode=1", "window": {"title": "Pocket Tower"}}, **more})
+
+
+def snapshot(folder):
+    return {p.relative_to(folder).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns, p.stat().st_mode)
+            for p in sorted(Path(folder).rglob("*"))}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(os.path.realpath(tmp.name))
+        (self.tmp / "home").mkdir()
+        env = mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home"), "GAMETRANSFER_LANG": "en",
+                                           "GAMETRANSFER_DATA_DIR": str(self.tmp / "data")})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def game(self, make=mv_game, name="game", **options):
+        return detect.identify(make(self.tmp / name, **options))[0]
+
+
+class RecognisingTests(Case):
+    def test_mv(self):
+        game = self.game()
+        self.assertEqual((game.engine, game.engine_name, game.engine_version, game.title, game.exe.name),
+                         ("rpgmaker-mv", "RPG Maker MV", "1.6.2", "さくらの冒険", "Game.exe"))
+        self.assertEqual((game.app_name, game.problems), ("さくらの冒険", []))
+        self.assertEqual({k: game.facts[k] for k in ("page", "window", "encrypted", "runtime_here")},
+                         {"page": "www/index.html", "window": [1280, 720], "encrypted": True, "runtime_here": True})
+
+    def test_mz(self):
+        game = self.game(mz_game)
+        self.assertEqual((game.engine, game.engine_name, game.engine_version, game.title),
+                         ("rpgmaker-mz", "RPG Maker MZ", "1.8.0", "星のかけら"))
+        self.assertFalse(game.facts["encrypted"])
+
+    def test_the_program_or_the_www_folder_was_chosen(self):
+        folder = mv_game(self.tmp / "game")
+        for chosen in (folder / "Game.exe", folder / "www"):
+            game = mv.inspect(Source(chosen))
+            self.assertEqual((game.folder, game.exe.name, game.facts["runtime_here"], game.facts["page"]),
+                             (folder, "Game.exe", True, "www/index.html"), chosen)
+
+    def test_only_the_web_files(self):
+        folder = put(self.tmp / "Moon Tale", {"index.html": "", "js/rpg_core.js": "", "data/System.json": "{broken"})
+        game = mv.inspect(Source(folder))
+        self.assertEqual((game.engine, game.engine_version, game.title, game.exe, game.facts["runtime_here"]),
+                         ("rpgmaker-mv", None, "Moon Tale", None, False))
+        # a copy for web browsers has package.json (with the window's size) in "www"
+        put(self.tmp / "web/www", {"index.html": "", "js/rpg_core.js": "", "package.json": {
+            "main": "index.html", "window": {"title": "Web Tale", "width": 1024}}})
+        game = mv.inspect(Source(self.tmp / "web"))
+        self.assertEqual((game.title, game.facts["page"], game.facts["window"][0]), ("Web Tale", "www/index.html", 1024))
+
+    def test_json_as_people_leave_it(self):
+        folder = mv_game(self.tmp / "game", **{
+            "package.json": b"\xef\xbb\xbf" + b'{"main": "www\\\\index.html", "window": {"width": 640,},}'})
+        game = mv.inspect(Source(folder))
+        self.assertEqual((game.facts["page"], game.facts["window"][0]), ("www/index.html", 640))
+
+    def test_other_nwjs_games(self):
+        game = self.game(nw_game)
+        self.assertEqual((game.engine, game.title, game.app_name, game.support, game.facts["page"], game.facts["options"]),
+                         ("nwjs", "Pocket Tower", "Tower", "experimental", "game/index.html", "?mode=1"))
+        put(self.tmp / "packed", {"nw.dll": b"", "Fun.exe": fixtures.exe(), "package.nw/index.html": "",
+                                  "package.nw/package.json": {"main": "index.html"}})
+        game = mv.inspect(Source(self.tmp / "packed"))
+        self.assertEqual((game.engine, game.folder.name, game.title, game.facts["runtime_here"]),
+                         ("nwjs", "package.nw", "Fun", False))
+
+    def test_not_ours(self):
+        put(self.tmp, {"index.html": ""})  # outside of the folders below
+        for name, files in {"a web page": {"index.html": "", "js/app.js": ""},
+                            "Node.js, no window": {"package.json": {"main": "index.js"}, "index.js": ""},
+                            "Electron": {"package.json": {"main": "index.html"}, "index.html": "", "ffmpeg.dll": b""},
+                            "outside": {"nw.dll": b"", "package.json": {"main": "../index.html"}},
+                            "damaged": {"nw.dll": b"", "package.json": "[1, 2", "index.html": ""}, "empty": {}}.items():
+            (self.tmp / name).mkdir()
+            self.assertIsNone(mv.inspect(Source(put(self.tmp / name, files))), name)
+
+    def test_compiled_code(self):
+        game = self.game(**{"www/index.html": "<script>nw.Window.get().evalNWBin(null, 'game.bin')</script>"})
+        self.assertIn("No Mac version", game.problems[0])
+
+
+class ChecklistTests(Case):
+    def test_the_engine(self):
+        need, = mv.needs(self.game(), {})
+        self.assertEqual((need.id, need.status), ("nwjs", "ready"))
+        self.assertIn("downloaded once (185 MB)", need.summary)
+        mv._app(self.tmp / "data/runtimes").mkdir(parents=True)
+        self.assertNotIn("downloaded", mv.needs(self.game(), {})[0].summary)
+
+    def test_an_old_mac(self):
+        for version, blocked in (("12.7.6", True), ("13.0", False), ("26.2", False), ("", False)):
+            with mock.patch("platform.mac_ver", lambda v=version: (v, ("", "", ""), "arm64")):
+                self.assertEqual([n.blocking for n in mv.needs(self.game(), {})], [True, False] if blocked else [False],
+                                 version)
+
+    def test_files_that_only_work_on_windows(self):
+        game = self.game(**{"greenworks.js": "", "www/js/plugins/greenworks-win64.node": b"", "steam_api.dll": b"",
+                            "www/lib/helper.dll": b"", "www/lib/tool.exe": b"", "www/movies/A.mp4": b"",
+                            "www/movies/B.mp4": b"", "www/movies/B.webm": b"", "www/audio/bgm/C.m4a": b"",
+                            "www/audio/bgm/C.ogg": b""})
+        needs = {n.id: n for n in mv.needs(game, {})}
+        self.assertEqual({k: (n.status, n.blocking, n.files) for k, n in needs.items() if k != "nwjs"}, {
+            "steam": ("warning", False, ["www/js/plugins/greenworks-win64.node"]),
+            "native": ("warning", False, ["www/lib/helper.dll", "www/lib/tool.exe"]),
+            "aac": ("warning", False, ["www/movies/A.mp4"])})
+
+
+class RuntimeCase(Case):
+    """With a small archive in the place of the real NW.js."""
+
+    def setUp(self):
+        super().setUp()
+        top = f"nwjs-v{mv.VERSION}-osx-arm64/"
+        plist = plistlib.dumps({"CFBundleExecutable": "nwjs", "CFBundleURLTypes": [1], "CFBundleDocumentTypes": [1],
+                                "LSFileQuarantineEnabled": True, "LSMinimumSystemVersion": "13.0"})
+        self.zip = self.tmp / "source.zip"
+        with zipfile.ZipFile(self.zip, "w") as z:
+            z.writestr(top + "nwjs.app/Contents/Info.plist", plist)
+            program = zipfile.ZipInfo(top + "nwjs.app/Contents/MacOS/nwjs")
+            program.external_attr = 0o100755 << 16
+            z.writestr(program, "#!/bin/sh\nexec sleep 1\n")
+        patch = mock.patch.object(mv, "SHA256", hashlib.sha256(self.zip.read_bytes()).hexdigest())
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.downloads = []
+        self.ctx = types.SimpleNamespace(runtimes=self.tmp / "data/runtimes", download=self.download,
+                                         stage=lambda *a: None)
+
+    def download(self, url, dst, checksum, message):
+        self.downloads.append((url, checksum))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(self.zip, dst)
+
+
+class RuntimeTests(RuntimeCase):
+    def test_prepare(self):
+        app = mv.prepare(None, self.ctx)
+        self.assertEqual(self.downloads, [(mv.URL, mv.SHA256)])
+        self.assertTrue(os.access(app / "Contents/MacOS/nwjs", os.X_OK))
+        info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+        self.assertEqual(info, {"CFBundleExecutable": "nwjs", "LSMinimumSystemVersion": "13.0"})
+        self.assertEqual([p.name for p in (self.ctx.runtimes / "nwjs").iterdir()], [mv.VERSION])  # no archive left
+        self.assertEqual(mv.prepare(None, self.ctx), app)
+        self.assertEqual(len(self.downloads), 1)
+
+    def test_an_earlier_try_stopped_while_unpacking(self):
+        self.download(mv.URL, self.ctx.runtimes / "nwjs" / mv.URL.rsplit("/", 1)[1], "", "")
+        self.downloads.clear()
+        mv.prepare(None, self.ctx)
+        self.assertEqual(self.downloads, [])
+
+    def test_a_damaged_archive_in_the_cache(self):
+        put(self.ctx.runtimes / "nwjs", {mv.URL.rsplit("/", 1)[1]: b"PK half"})
+        self.assertTrue(mv.prepare(None, self.ctx).is_dir())
+        self.assertEqual(len(self.downloads), 1)
+
+    def test_an_archive_that_is_something_else(self):
+        self.zip.write_bytes(b"not a zip")
+        with self.assertRaises(ToolError):
+            mv.prepare(None, self.ctx)
+        self.assertFalse(mv._app(self.ctx.runtimes).exists())
+
+    def test_the_addresses(self):
+        self.assertRegex(mv.URL, rf"^https://dl\.nwjs\.io/v{re.escape(mv.VERSION)}/nwjs-v[\d.]+-osx-arm64\.zip$")
+
+
+class AppTests(RuntimeCase):
+    """What build() and run() make of a game."""
+
+    def build(self, game):
+        runtime = mv.prepare(game, self.ctx)
+        app = macapp.AppBuilder(self.tmp / "out" / f"{game.app_name}.app", game.app_name, game.title,
+                                macapp.identifier(game.engine, game.title))
+        mv.build(game, runtime, app, self.ctx)
+        app.finish()
+        macapp.sign(app.path)
+        return app.path / "Contents"
+
+    def contents(self, app):
+        inside = app / "Resources/app.nw"
+        return sorted(p.relative_to(inside).as_posix() for p in inside.rglob("*") if p.is_file())
+
+    def test_mv(self):
+        before = snapshot(mv_game(self.tmp / "game", title="ドラゴンが"))
+        game = detect.identify(self.tmp / "game")[0]
+        app = self.build(game)
+        self.assertEqual(self.contents(app), [
+            "game-transfer/files.js", "game-transfer/page.js", "package.json", "www/data/System.json", "www/icon/icon.png",
+            "www/img/titles1/A.rpgmvp", "www/index.html", "www/js/rpg_core.js"])
+        self.assertEqual(snapshot(self.tmp / "game"), before)
+        package = json.loads((app / "Resources/app.nw/package.json").read_text(encoding="utf-8"))
+        self.assertEqual((package["name"], package["main"]), ("Game Transfer/Profiles/ドラゴンが", "www/index.html"))
+        self.assertEqual(package["window"], {"title": "ドラゴンが", "width": 1280, "height": 720,
+                                             "icon": "www/icon/icon.png"})
+        self.assertEqual(package["game-transfer"]["saves"], f"~/{SAVES}/ドラゴンが")
+        self.assertTrue((app / "Resources/app.nw" / package["inject_js_start"]).is_file())
+        switches = package["chromium-args"].split()
+        self.assertEqual(switches, mv.SWITCHES + ["--force-color-profile=srgb"])  # not those for old Windows versions
+        self.assertNotIn("--no-sandbox", switches)  # only in the test start
+        info = plistlib.loads((app / "Info.plist").read_bytes())
+        self.assertEqual((info["CFBundleName"], info["CFBundleIconFile"]), ("ドラゴンが", "AppIcon"))
+        self.assertFalse(set(info) & set(mv.BROWSER_KEYS))
+
+    def test_mz_and_files_from_a_cd(self):
+        folder = mz_game(self.tmp / "game", **{".git/config": "", "movies/a.webm": b"x"})
+        for path in sorted(folder.rglob("*"), reverse=True):
+            os.chmod(path, 0o555 if path.is_dir() else 0o444)
+        self.addCleanup(subprocess.run, ["/bin/chmod", "-R", "u+w", str(self.tmp)])
+        app = self.build(detect.identify(folder)[0])
+        self.assertEqual(self.contents(app), ["data/System.json", "game-transfer/files.js", "game-transfer/page.js",
+                                              "index.html", "js/main.js", "js/rmmz_core.js", "movies/a.webm",
+                                              "package.json"])
+        self.assertTrue(os.access(app / "Resources/app.nw/movies/a.webm", os.W_OK))
+        package = json.loads((app / "Resources/app.nw/package.json").read_text(encoding="utf-8"))
+        self.assertEqual((package["window"]["width"], package["window"]["height"]), (816, 624))
+
+    def test_other_nwjs_game(self):
+        game = self.game(nw_game, **{"save/settings.json": "{}"})
+        app = self.build(game)
+        package = json.loads((app / "Resources/app.nw/package.json").read_text(encoding="utf-8"))
+        self.assertEqual(package["main"], "game/index.html?mode=1")
+        # its browser data may be all the saves it has
+        self.assertEqual(package["name"], "Game Transfer/Saves/Tower/Browser data")
+        self.assertEqual(self.contents(app), ["game-transfer/files.js", "game-transfer/page.js", "game/index.html",
+                                              "package.json"])
+        spec = mv.saves(game)
+        self.assertEqual((spec.folder, [p.name for p in spec.seed]), (f"~/{SAVES}/Tower", ["settings.json"]))
+        self.assertIn("browser data", spec.note)
+
+    def test_playing_without_converting(self):
+        folder = mv_game(self.tmp / "game")
+        before, work = snapshot(folder), self.tmp / "work"
+        work.mkdir()
+        spec = mv.run(detect.identify(folder)[0], self.tmp / "nwjs.app", self.tmp / "my saves", work)
+        self.assertEqual(spec.argv, [str(self.tmp / "nwjs.app/Contents/MacOS/nwjs"), str(work)])
+        self.assertTrue((work / "www/index.html").is_symlink() and (work / "www/data/System.json").is_file())
+        self.assertFalse((work / "www").is_symlink() or (work / "www/save").exists() or (work / "nw.dll").exists())
+        package = json.loads((work / "package.json").read_text(encoding="utf-8"))
+        self.assertEqual((package["game-transfer"]["saves"], package["game-transfer"]["original"]),
+                         (str(self.tmp / "my saves"), str(folder)))
+        shutil.rmtree(work)  # as the pipeline does afterwards
+        self.assertEqual(snapshot(folder), before)
+
+    def test_saves_that_came_with_the_game(self):
+        game = self.game(**{"save/file1.rpgsave": "the other one", "save/file7.rpgsave": "seven", "www/save/sub/x": ""})
+        spec = mv.saves(game)
+        self.assertEqual([p.relative_to(game.folder).as_posix() for p in spec.seed],
+                         ["www/save/file1.rpgsave", "www/save/global.rpgsave", "save/file7.rpgsave"])
+        self.assertEqual((spec.folder, spec.windows, spec.note),
+                         (f"~/{SAVES}/さくらの冒険", "www\\save in the game's folder", None))
+
+    def test_what_the_test_start_looks_for(self):
+        spec = mv.boot(self.game())
+        marker, failure = spec.markers[0][1], spec.failures[0][0]
+        for line, reached, failed in (("[game-transfer] page /www/index.html", False, False),
+                                      ("[game-transfer] scene Scene_Boot", False, False),
+                                      ("[game-transfer] scene Scene_Title", True, False),
+                                      ("[game-transfer] scene Scene_BootLogo", True, False),
+                                      ("[game-transfer] error Loading Error", False, True),
+                                      ("[game-transfer] script error Uncaught x", False, False)):
+            self.assertEqual((bool(re.search(marker, line)), bool(re.search(failure, line))), (reached, failed), line)
+        self.assertIn("--no-sandbox", spec.args)  # Chromium can't start its own inside the test start's
+
+
+FILES_TEST = r"""
+const fs = require('fs'), path = require('path'), url = require('url');
+const [script, game, saves, original] = process.argv.slice(2), r = {};
+fs.mkdirSync(saves, {recursive: true});
+const files = require(script);
+files.install(game, 'www/index.html', saves, original);
+process.chdir(game);
+const web = path.join(game, 'www'), text = f => fs.readFileSync(f, 'utf8');
+(async () => {
+    fs.writeFileSync(path.join(web, 'save', 'a.txt'), 'engine');
+    fs.writeFileSync('www\\save\\b.txt', 'windows');
+    fs.writeFileSync('SAVE/c.txt', 'beside www');
+    fs.writeFileSync('/save/d.txt', 'old version');
+    fs.writeFileSync(url.pathToFileURL(path.join(web, 'save/e.txt')), 'address');
+    fs.writeFileSync(Buffer.from(path.join(web, 'save/f.txt')), 'bytes');
+    fs.writeFileSync(path.join(web, 'save', '\u30b2.txt').normalize('NFD'), 'two forms');
+    r.list = fs.readdirSync('www/save').map(n => n.normalize('NFC')).sort();
+    r.read = [text('www/save/a.txt'), text(path.join(process.cwd(), 'save', 'b.txt')), fs.existsSync('www/save/none')];
+    await fs.promises.writeFile('www/save/g.txt', 'promise');
+    await new Promise(done => fs.appendFile('www/save/g.txt', ' callback', done));
+    await fs.promises.rename('www/save/g.txt', 'www/save/h.txt');
+    r.renamed = [fs.existsSync('www/save/g.txt'), text('www/save/h.txt')];
+    fs.unlinkSync('www/save/h.txt');
+    const fd = fs.openSync('www/save/i.bin', 'w');
+    fs.writeSync(fd, 'abc');
+    fs.closeSync(fd);
+    await new Promise(done => fs.createWriteStream('www/save/j.txt').end('stream', done));
+
+    // files that came with the game
+    fs.appendFileSync('www/data/Items.json', ' more');
+    r.items = text('www/data/Items.json');
+    fs.writeFileSync('www/data/Notes.json', 'new');
+    r.data = fs.readdirSync('www/data').sort();
+    r.types = fs.readdirSync('www/data', {withFileTypes: true}).every(e => e.isFile());
+    r.callback = await new Promise(done => fs.readdir('www/data', (e, l) => done([e, l.length])));
+    fs.unlinkSync('www/data/Map.json');
+    r.deleted = fs.existsSync('www/data/Map.json');
+    fs.renameSync('www/data/Map.json', 'www/data/Map2.json');
+    r.moved = [text('www/data/Map2.json'), fs.existsSync('www/data/Map.json')];
+    fs.mkdirSync('shots');
+    fs.writeFileSync('shots/1.txt', 'shot');
+    fs.linkSync('www/data/Map.json', 'www/data/Map3.json');
+    fs.appendFileSync('www/data/Map3.json', ' changed');
+    try { fs.writeFileSync('nowhere/x.txt', ''); r.nowhere = 'written'; } catch (e) { r.nowhere = e.code; }
+
+    // paths outside of the game
+    const outside = path.join(path.dirname(saves), 'outside.txt');
+    fs.writeFileSync(outside, 'x');
+    r.outside = [text(outside), files.own(outside), files.own(path.join(web, 'save'))];
+    if (original) { fs.writeFileSync(path.join(original, 'www/save/k.txt'), 'module folder'); }
+    console.log(JSON.stringify(r));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+@unittest.skipUnless(NODE, "Node.js isn't on this Mac")
+class FileScriptTests(Case):
+    """rpgmaker_mv_files.js: nothing is written into the game, whatever function a game uses."""
+
+    def play(self, game, original=""):
+        (self.tmp / "test.js").write_text(FILES_TEST, encoding="utf-8")
+        saves = self.tmp / "saves"
+        done = subprocess.run([NODE, str(self.tmp / "test.js"), str(Path(mv.__file__).parent / "rpgmaker_mv_files.js"),
+                               str(game), str(saves)] + ([str(original)] if original else []),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout), {p.relative_to(saves).as_posix(): p.read_text(encoding="utf-8")
+                                         for p in saves.rglob("*") if p.is_file()}
+
+    def check(self, answers, written, more=()):
+        names = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "ゲ.txt"]
+        self.assertEqual(answers["list"], names)
+        self.assertEqual(answers["read"], ["engine", "windows", False])
+        self.assertEqual(answers["renamed"], [False, "promise callback"])
+        self.assertEqual(answers["items"], "items more")
+        self.assertEqual((answers["data"], answers["types"], answers["callback"]),
+                         (["Items.json", "Map.json", "Notes.json"], True, [None, 3]))
+        self.assertEqual((answers["deleted"], answers["moved"]), (True, ["map", True]))
+        self.assertEqual(answers["nowhere"], "ENOENT")
+        self.assertEqual(answers["outside"], ["x", None, str(self.tmp / "saves")])
+        self.assertEqual({k: v for k, v in written.items() if not k.startswith("Other files/")}, dict({
+            "a.txt": "engine", "b.txt": "windows", "c.txt": "beside www", "d.txt": "old version", "e.txt": "address",
+            "f.txt": "bytes", "ゲ.txt": "two forms", "i.bin": "abc", "j.txt": "stream"}, **dict(more)))
+        self.assertEqual({k: v for k, v in written.items() if k.startswith("Other files/")}, {
+            "Other files/www/data/Items.json": "items more", "Other files/www/data/Notes.json": "new",
+            "Other files/www/data/Map2.json": "map", "Other files/www/data/Map3.json": "map changed",
+            "Other files/shots/1.txt": "shot"})
+
+    def test_in_the_app(self):
+        game = put(self.tmp / "ドラゴン.app/Contents/Resources/app.nw", {
+            "www/index.html": "", "www/data/Items.json": "items", "www/data/Map.json": "map"})
+        os.chmod(game / "www/data/Items.json", 0o444)
+        before = snapshot(game)
+        self.check(*self.play(game))
+        self.assertEqual(snapshot(game), before)
+
+    def test_links_to_the_game(self):
+        """run(): a module's own folder is the real one, behind the link."""
+        original = put(self.tmp / "game", {"www/data/Items.json": "items", "www/data/Map.json": "map"})
+        (self.tmp / "work/www").mkdir(parents=True)
+        (self.tmp / "work/www/data").symlink_to(original / "www/data")
+        before = snapshot(original)
+        self.check(*self.play(self.tmp / "work", original), more={"k.txt": "module folder"})
+        self.assertEqual(snapshot(original), before)
+
+    def test_the_save_folder_is_a_link(self):
+        (self.tmp / "other disk").mkdir()
+        (self.tmp / "saves").symlink_to(self.tmp / "other disk")
+        game = put(self.tmp / "game", {"www/data/Items.json": "items", "www/data/Map.json": "map"})
+        self.check(*self.play(game))
+        self.assertTrue((self.tmp / "saves").is_symlink())
+        self.assertEqual((self.tmp / "other disk/a.txt").read_text(), "engine")
+
+
+PAGE_TEST = r"""
+const fs = require('fs'), path = require('path'), vm = require('vm');
+const [script, app, scenario] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
+const listeners = {}, timers = [], frames = [], r = {alerts: []};
+let now = 0;
+const listen = (name, f) => (listeners[name] = listeners[name] || []).push(f);
+const fire = (name, event) => (listeners[name] || []).forEach(f => f(event || {}));
+global.window = global;
+Object.assign(global, {
+    require, nw: {__dirname: app, App: {manifest}, Menu: function () { this.createMacBuiltin = name => { r.menu = name; }; },
+                  Window: {get: () => ({capturePage: f => f(Buffer.from('picture'))})}},
+    document: {addEventListener: (n, f) => listen('document ' + n, f), getElementById: id => global.box && box[id] || null},
+    location: {pathname: '/www/index.html'}, addEventListener: listen, alert: text => r.alerts.push(text),
+    setInterval: (f, ms) => timers.push({f, ms, on: true}), clearInterval: id => { timers[id - 1].on = false; },
+    requestAnimationFrame: f => frames.push(f), cancelAnimationFrame: id => { frames[id - 1] = null; }
+});
+Object.defineProperty(global, 'performance', {value: {now: () => now}, configurable: true});
+const originalFrame = requestAnimationFrame;
+const scriptRan = () => fire('document load', {target: {tagName: 'SCRIPT'}});
+const tick = ms => timers.filter(t => t.on && t.ms === ms).forEach(t => t.f());
+process.mainModule = {filename: path.join(app, 'www/index.html')};
+vm.runInThisContext(fs.readFileSync(script, 'utf8'), {filename: 'page.js'});
+
+const scenarios = {
+    saves() {
+        global.StorageManager = {
+            localFileDirectoryPath: () => path.join(path.dirname(process.mainModule.filename), 'save/'),
+            fileDirectoryPath: () => path.join(path.dirname(process.mainModule.filename), 'save/'),
+            canMakeWwwSaveDirectory: () => false};
+        scriptRan();
+        r.engine = [StorageManager.localFileDirectoryPath(), StorageManager.fileDirectoryPath()];
+        const first = StorageManager.fileDirectoryPath;
+        scriptRan();
+        r.once = StorageManager.fileDirectoryPath === first;
+        r.can = StorageManager.canMakeWwwSaveDirectory();
+        const old = StorageManager.localFileDirectoryPath;
+        StorageManager.localFileDirectoryPath = () => path.join(old(), 'player2/');  // a plugin
+        scriptRan();
+        r.plugin = StorageManager.localFileDirectoryPath();
+        StorageManager.localFileDirectoryPath = () => path.join(process.env.NO_SUCH_NAME, 'x');
+        fire('load');
+        r.windows = StorageManager.localFileDirectoryPath();
+        StorageManager.localFileDirectoryPath = () => '/Library/Preferences/My Game/';
+        scriptRan();
+        r.elsewhere = StorageManager.localFileDirectoryPath();
+        r.env = [process.env.APPDATA, process.env.LOCALAPPDATA, process.env.USERNAME];
+    },
+    randomized() {
+        vm.runInThisContext("class Main { isPathRandomized() { return true; } }; const main = new Main();");
+        scriptRan();
+        r.randomized = vm.runInThisContext('main.isPathRandomized()');
+    },
+    speed() {
+        const play = perSecond => { for (let i = 0; i < perSecond; i++) { Input.update(); } now += 1000; tick(1000); };
+        let updates = 0;
+        global.Input = {update: () => { updates++; }};
+        scriptRan();
+        play(60); play(75); play(61);  // once too fast can be a hiccup
+        r.normal = requestAnimationFrame === originalFrame;
+        play(165); play(165);
+        r.limited = requestAnimationFrame !== originalFrame;
+        r.updates = updates;
+        // now a display with 165 refreshes in a second, and a game that asks for each
+        let calls = 0, others = 0;
+        const game = () => { calls++; requestAnimationFrame(game); }, other = () => { others++; requestAnimationFrame(other); };
+        requestAnimationFrame(game);
+        requestAnimationFrame(other);
+        const cancelled = requestAnimationFrame(() => { r.cancelled = 'called'; });
+        for (let i = 1, at = 0; i <= 1650; i++) {
+            const due = frames.map((f, k) => [f, k]).slice(at);
+            at = frames.length;
+            if (i === 1) { cancelAnimationFrame(cancelled); }
+            due.forEach(([f, k]) => { if (frames[k]) { frames[k] = null; f(5000 + i * 1000 / 165); } });
+        }
+        r.perSecond = [Math.round(calls / 10), Math.round(others / 10)];
+    },
+    lost() { fire('load'); r.link = fs.lstatSync(manifest['game-transfer'].saves).isSymbolicLink(); },
+    test() {
+        global.SceneManager = {_scene: null, _sceneStarted: false};
+        class Scene_Boot {} class Scene_Title {} class Scene_Left {}
+        class Scene_Map { isStarted() { return this.on; } }  // as in MZ
+        fire('load');
+        SceneManager._scene = new Scene_Boot(); SceneManager._sceneStarted = true; tick(100);
+        tick(1000);
+        SceneManager._scene = new Scene_Left(); SceneManager._sceneStarted = false; tick(100);  // never on the screen
+        SceneManager._scene = new Scene_Title(); tick(100);
+        SceneManager._sceneStarted = true; tick(100); tick(100);
+        tick(1000); tick(1000);
+        SceneManager._scene = new Scene_Map(); tick(100);
+        global.box = {ErrorPrinter: {innerText: 'Loading Error\n\nFailed to load: img/x.png'}}; tick(100); tick(100);
+        fire('error', {message: 'Uncaught x', filename: 'a.js', lineno: 3});
+    }
+};
+scenarios[scenario]();
+console.log(JSON.stringify(r));
+"""
+
+
+@unittest.skipUnless(NODE, "Node.js isn't on this Mac")
+class PageScriptTests(Case):
+    """rpgmaker_mv_page.js, in a page made of stand-ins."""
+
+    def page(self, scenario, testing=False, saves=None):
+        saves = saves or self.tmp / "saves"
+        app = put(self.tmp / "app", {"www/index.html": "", "package.json": {
+            "window": {"title": "My Game"}, "game-transfer": {"saves": str(saves), "main": "www/index.html",
+                                                              "engine": "rpgmaker-mv", "lost": "Lost saves."}},
+            **{f"game-transfer/{name}": text for name, text in mv._scripts()}})
+        (self.tmp / "test.js").write_text(PAGE_TEST, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k not in ("APPDATA", "LOCALAPPDATA", "USERNAME")}
+        env.update({"GAME_TRANSFER_TEST": "1"} if testing else {}, USER="sakura")
+        done = subprocess.run([NODE, str(self.tmp / "test.js"), str(app / "game-transfer/page.js"), str(app), scenario],
+                              capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        *messages, answers = done.stdout.splitlines()
+        return json.loads(answers), messages
+
+    def test_the_save_folder(self):
+        r, messages = self.page("saves")
+        saves = str(self.tmp / "saves")
+        self.assertEqual((r["engine"], r["once"], r["can"]), ([saves + "/"] * 2, True, True))
+        self.assertEqual((r["plugin"], r["windows"], r["elsewhere"]), (saves + "/player2/", saves + "/", saves + "/"))
+        self.assertEqual(r["env"], [saves, saves, "sakura"])
+        self.assertEqual((r["menu"], r["alerts"], messages), ("My Game", [], []))  # silent in a normal start
+        self.assertTrue((self.tmp / "saves").is_dir())
+
+    def test_a_save_folder_that_is_gone(self):
+        (self.tmp / "saves").symlink_to("/Volumes/No Such Disk/saves")
+        r, _messages = self.page("lost")
+        self.assertEqual((r["alerts"], r["link"]), (["Lost saves.\n\n/Volumes/No Such Disk/saves"], True))
+
+    def test_mz_in_a_temporary_folder(self):
+        self.assertIs(self.page("randomized")[0]["randomized"], False)
+
+    def test_the_speed(self):
+        r, messages = self.page("speed")
+        self.assertEqual((r["normal"], r["limited"], r["updates"]), (True, True, 60 + 75 + 61 + 165 + 165))
+        self.assertEqual((r["perSecond"], r.get("cancelled"), messages), ([60, 60], None, []))
+
+    def test_what_the_test_start_reports(self):
+        r, messages = self.page("test", testing=True)
+        self.assertEqual(messages, ["[game-transfer] " + m for m in (
+            "page /www/index.html", "scene Scene_Boot", "scene Scene_Title", "picture of 7 bytes",
+            "error Loading Error Failed to load: img/x.png", "script error Uncaught x (a.js:3)")])
+        self.assertEqual((self.tmp / "home/game-transfer-picture.png").read_bytes(), b"picture")
+
+
+GAME = r"""
+document.title = "Small game";
+document.body.innerHTML = '<canvas id="c" width="816" height="624"></canvas>';
+const g = document.getElementById("c").getContext("2d");
+["#204060", "#fc0", "#4f8", "#f48", "#fff"].forEach((c, i) => { g.fillStyle = c; g.fillRect(i * 100, i * 90, 300, 200); });
+function Utils() {}
+Utils.RPGMAKER_VERSION = "1.8.0";
+function Input() {}
+Input.update = function () {};
+function StorageManager() {}
+StorageManager.fileDirectoryPath = () => require("path").join(require("path").dirname(process.mainModule.filename), "save/");
+function SceneManager() {}
+class Scene_Title { isStarted() { return true; } }
+window.addEventListener("load", () => {
+    const fs = require("fs"), folder = StorageManager.fileDirectoryPath();
+    fs.mkdirSync(folder, {recursive: true});
+    fs.writeFileSync(folder + "file1.rmmzsave_", "saved");
+    fs.renameSync(folder + "file1.rmmzsave_", folder + "file1.rmmzsave");
+    fs.writeFileSync("note.txt", fs.readFileSync("data/System.json", "utf8"));
+    SceneManager._scene = new Scene_Title();
+});
+"""
+
+
+@unittest.skipUnless(RUNTIMES and mv._app(RUNTIMES).is_dir(), "no real NW.js named by $GAMETRANSFER_TEST_RUNTIMES")
+class RealEngineTests(Case):
+    def test_convert_and_start(self):
+        """The whole way with the real NW.js: our scripts run first, saves leave the app, the picture isn't empty."""
+        put(self.tmp / "data", {}).mkdir()
+        (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
+        folder = mz_game(self.tmp / "game", title="ゲームが", **{"js/rmmz_core.js": GAME, "js/main.js": "",
+                                                              "index.html": '<body><script src="js/rmmz_core.js"></script>'})
+        report = convert.convert(folder, self.tmp / "out")
+        self.assertEqual({k: c["state"] for k, c in report["checks"].items()}, {"boot": "passed", "picture": "passed"},
+                         report["checks"])
+        self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in report["checks"]["boot"]["saved"]),
+                         ["file1.rmmzsave", "note.txt"])
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]], check=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

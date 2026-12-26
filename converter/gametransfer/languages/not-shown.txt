@@ -1,0 +1,76 @@
+Library/Application Support/Game Transfer
+{}: {} {}
+{} {}
+{} (kept {})
+{} (kept {}, {})
+Play a Windows game on this Mac without converting it.
+Convert a Windows game into a Mac app.
+Check a Windows game before converting it.
+Play {} in test mode.command
+Not a Windows program.
+The file is cut off.
+The file is empty.
+The app already has files.
+{} is not inside the app
+Game Transfer {}
+Inno Setup
+Adobe AIR
+Clickteam Fusion
+DX Library
+Unreal Engine
+Wolf RPG Editor
+SRPG Studio
+Enigma Virtual Box
+XNA, MonoGame or FNA
+Fake Engine
+{}: {}
+Conversion failed:
+This folder has more than one game:
+The engine {} was made with wasn't recognised, so it can't be converted.{} If the game has more files than this one, choose its whole folder.
+Recognised the game: {}
+It has only been built so far, not started.
+The game started{}. It kept running for {} more seconds in a protected test start.
+RPG Maker MV/MZ
+RPG Maker MV
+RPG Maker MZ
+NW.js {} for Mac
+Godot Engine
+Godot {}
+Library/Application Support/Godot
+Godot/app_userdata/[unnamed project]
+{} is made with Godot
+{} {} a pack of Godot {}
+{}: no {} program
+Godot Engine v\d
+Failed loading scene: |Couldn't load (the )?main scene
+Can't run project: no main scene
+Couldn't load project data at path|No main pack|Can't open encrypted pack
+Pack version unsupported|Pack created with a newer version
+It is on this Mac already.
+Install it first.
+Godot {} is older than Apple's own processors, so the game runs through Rosetta.
+Rosetta
+Steam
+macOS
+RPG Maker 2000/2003
+RPG Maker 2000
+RPG Maker 2003
+RPG Maker {}
+RPG Maker {} RTP
+RPG MAKER {} Runtime Package
+EasyRPG Player
+EasyRPG Player {}
+Maniacs Patch
+Destiny Patch
+{}, played by {} {} (easyrpg.org)
+Save01.lsd and so on in the game's folder
+Engine configured as:
+Resolution changed to \d|Loaded Map
+RPG Maker XP/VX/VX Ace
+RPG Maker XP
+RPG Maker VX
+RPG Maker VX Ace
+mkxp-z for Mac
+RTP {}
+{} names {}
+Windows Media

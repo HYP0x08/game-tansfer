@@ -1,0 +1,55 @@
+"""Run the tests, several at a time: python3 converter/tests/run.py [words of test names ...]
+
+Every test class runs in a process of its own (some start programs and wait for them). Exit code 0: all passed."""
+import os
+import subprocess
+import sys
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+AT_ONCE = max(2, min(4, (os.cpu_count() or 2) // 2))
+
+
+def names(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from names(item)
+        else:
+            yield item.id()
+
+
+def run(tests):
+    started = time.monotonic()
+    env = dict(os.environ, PYTHONPATH=f"{HERE.parent}:{HERE}", PYTHONDONTWRITEBYTECODE="1")
+    done = subprocess.run([sys.executable, "-m", "unittest", *tests], cwd=HERE, capture_output=True, text=True,
+                          errors="replace", env=env)
+    return tests, done, time.monotonic() - started
+
+
+def main():
+    sys.path[:0] = [str(HERE.parent), str(HERE)]
+    sys.dont_write_bytecode = True
+    wanted, groups = sys.argv[1:], {}
+    for name in names(unittest.defaultTestLoader.discover(str(HERE))):
+        if not wanted or any(word.lower() in name.lower() for word in wanted):
+            key = name if "PipelineTests" in name else name.rsplit(".", 1)[0]  # the slow ones one by one
+            groups.setdefault(key, []).append(name)
+    failed, count, started = 0, 0, time.monotonic()
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        for tests, done, seconds in pool.map(run, sorted(groups.values(), key=len)):
+            count += len(tests)
+            if done.returncode:
+                failed += 1
+                print(f"FAILED {tests[0] if len(tests) == 1 else tests[0].rsplit('.', 1)[0]}\n{done.stderr[-6000:]}\n")
+            elif "skipped=" in done.stderr:
+                print(f"skipped some of {tests[0].rsplit('.', 1)[0]}")
+    seconds = time.monotonic() - started
+    print(f"{count} tests in {seconds:.0f} s:", f"{failed} groups FAILED" if failed else "all passed")
+    return 1 if failed or not count else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

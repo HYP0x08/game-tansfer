@@ -1,0 +1,64 @@
+# Commands and JSON: how the app and the command line talk to the converter
+
+All commands run as `python3 -m gametransfer.<command>` with `converter/` as the working directory. `<game>` is a file
+(`.exe`, `.pck`) or a folder. With `--json` / `--progress-json`, stdout carries only JSON; everything else goes to
+stderr. The base is game-porter's protocol, so events of the Unity backend pass through unchanged.
+
+Texts for people (`message`, `headline`, `summary`, `error`, ...) come in the language of `$GAMETRANSFER_LANG`: `en` or
+`zh-Hans`; without it the shell's language decides. Never compare them in code: use `result`, `state`, `status`, `id`.
+
+## preflight `<game> --json`
+
+One object. Exit codes: 0 ready, 1 something is missing or not supported, 2 the input can't be used
+(`{"ok": false, "error": "<plain text>"}`).
+
+```
+ok, can_override, requirements[], blockers[], missing_packages[], unsupported_packages[], warnings[]    as in game-porter
+game: { engine "godot|rpgmaker-mv|rpgmaker-mz|nwjs|rpgmaker-xp|rpgmaker-vx|rpgmaker-ace|rpgmaker-2000|rpgmaker-2003|
+                unity|...",
+        engine_name, engine_version|null, support "supported|experimental|recognized",
+        product (the title), company|null, app_name, can_run (true: `run` can play it without converting),
+        saves (the object of `saves` below, or null),
+        unity|null, backend|null, architecture|null, packed_data, shader_count|null, video_clips|null }  (Unity only)
+```
+
+`preflight --install-package <kind> <file> --json`: as in game-porter; the kinds come from `requirements[].action.kind`.
+
+## convert `<game> <output folder> --progress-json`
+
+Options: `--no-boot-test`, `--allow-missing-packages`, `--saves <folder>` (keep the saves there).
+Events, one per line; exactly one `done` at the end. Exit codes: 0 built (also when a check failed), 1 not supported,
+2 failed or cancelled (SIGINT or SIGTERM).
+
+```
+{"event": "stage", "stage": "...", "message": "...", "progress": 0..1}
+{"event": "check", "name": "boot|picture|shaders|files", "state": "passed|failed|unavailable|skipped", "message": "..."}
+{"event": "warning", "message": "..."}
+{"event": "done", "result": "built|unsupported|failed", "headline", "message", "app"|null, "report_md"|null,
+ "report_json"|null, "evidence": "boot-tested|built"|null, "attention": bool, "existing_saves": [], "test_mode"|null,
+ "saves": (object below)|null, "summary": {"what_we_did": [], "whats_missing": [], "next_steps": []}|null}
+```
+
+`summary` has the lists of the report in the user's language; `report.json` itself is always English. It has `result`,
+`profile` (`product`, ...), `summary` (`status`, `headline`, `what_we_did[]`, `whats_missing[]`, `next_steps[]`),
+`warnings[]`, `steps[]`.
+
+## run `<game> --progress-json`
+
+Plays the Windows game with the Mac runtime, without making an app. Option `--saves <folder>`. Same `stage` events
+while the runtime is prepared, then `{"event": "playing", "pid": N}`, and when the game has ended
+`{"event": "done", "result": "played|unsupported|failed", "headline", "message"}`. SIGINT or SIGTERM closes the game.
+The saves are the same ones the converted app uses.
+
+## saves `<converted .app or game> --json`
+
+Without options it only looks. `--move-to <folder>` keeps the saves in that folder from now on; `--default` brings them
+back to the normal place. Existing saves are never deleted: they move along when the new folder has none, otherwise the
+new folder's are used and the old ones are kept aside.
+
+```
+{"ok": true, "game": "<title>", "folder": "<where the engine looks>", "location": "<where the files really are>",
+ "custom": bool, "exists": bool, "reachable": bool (false: a linked folder that is gone, e.g. a disk not connected),
+ "files": N, "moved": N, "kept_aside": "<path>"|null, "message": "<plain text>"}
+{"ok": false, "error": "<plain text>"}                                                    exit code 2
+```

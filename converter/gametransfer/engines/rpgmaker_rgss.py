@@ -1,0 +1,609 @@
+"""RPG Maker XP, VX and VX Ace.
+
+These games are Ruby scripts, data and media for RGSS, RPG Maker's own Windows library (RGSS1, 2 and 3). mkxp-z, a free
+reimplementation, plays them on the Mac. The game's files stay as they are, encrypted archives included: mkxp-z opens
+those itself. Three small scripts of ours run before the game's: rpgmaker_rgss_saves.rb sends everything the game writes
+to the save folder, rpgmaker_rgss_compat.rb stands in for some Windows functions and old Ruby, rpgmaker_rgss_test.rb
+reports to the test start. docs/rpgmaker-xp-vx-ace.md has the details, the evidence and the pitfalls.
+"""
+import json
+import os
+import re
+import struct
+import zlib
+from pathlib import Path
+
+from .. import paths
+from .. import saves as save_folders
+from ..language import translate
+from ..macapp import clone
+from ..model import Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, ToolError
+from ..paths import data_dir, runtimes_dir, shown
+
+ID, NAME, ALSO = "rpgmaker-xp", "RPG Maker XP/VX/VX Ace", ("rpgmaker-vx", "rpgmaker-ace")
+
+VERSION = "2.4.2-a8f9d9e-gt1"  # made by scripts/build_mkxpz.sh, which has the same line
+PROGRAM = "bundle_mkxp-z"
+
+# RGSS version: (engine, name, ending of its data files, ending of its encrypted archive)
+KINDS = {1: ("rpgmaker-xp", "RPG Maker XP", ".rxdata", ".rgssad"),
+         2: ("rpgmaker-vx", "RPG Maker VX", ".rvdata", ".rgss2a"),
+         3: ("rpgmaker-ace", "RPG Maker VX Ace", ".rvdata2", ".rgss3a")}
+
+OURS = "game-transfer"  # the folder with our scripts, in the app's Resources
+SHIPPED = ("ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb")  # mkxp-z's own scripts for old games
+SCRIPTS = ("compat.rb", "saves.rb", "test.rb")
+INSTRUMENTS = "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls"
+
+JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx", "mkxp.json"}
+RGSS_DLL = re.compile(r"rgss\d+\w*\.dll", re.I)
+FONTS = (".ttf", ".otf", ".ttc")
+SAVE_NAME = re.compile(r".*(save|セーブ|存档|存檔).*\.(rxdata|rvdata2?|sav|save|dat)", re.I)
+
+# Ruby's names for the encodings of Windows' languages
+COUNTRIES = {"cp932": "Windows-31J", "gbk": "GBK", "big5": "Big5", "cp949": "CP949", "cp1252": "Windows-1252"}
+
+# Settings that a game made for mkxp-z may bring in its own mkxp.json. Paths and the like are ours.
+OWN_SETTINGS = {
+    "defScreenW", "defScreenH", "fixedFramerate", "frameSkip", "syncToRefreshrate", "smoothScaling",
+    "smoothScalingDown", "bitmapSmoothScaling", "bitmapSmoothScalingDown", "smoothScalingMipmaps", "bicubicSharpness",
+    "xbrzScalingFactor", "enableHires", "textureScalingFactor", "framebufferScalingFactor", "atlasScalingFactor",
+    "integerScalingActive", "integerScalingLastMile", "fixedAspectRatio", "winResizable", "solidFonts", "subImageFix",
+    "enableBlitting",
+    "maxTextureSize", "enableReset", "enableSettings", "midiChorus", "midiReverb", "SESourceCount", "BGMTrackCount",
+    "fontSub", "fontScale", "fontKerning", "fontHinting", "fontHeightReporting", "fontOutlineCrop", "bindingNames",
+    "patches", "useScriptNames"}
+
+
+# ---- recognising -----------------------------------------------------------------------------------------------------
+def inspect(source):
+    listed = {p.name.lower(): p for p in source.files()}
+    archives = [p for name, p in listed.items() if name.endswith(tuple(kind[3] for kind in KINDS.values()))]
+    found = _settings(source, listed)
+    if not found and not archives:
+        return None
+    ini, texts = found or (None, {})
+    stem = ini.stem if ini else archives[0].stem
+    archive = next((p for p in archives if p.stem.lower() == stem.lower()), archives[0] if archives else None)
+    scripts = texts.get("scripts", "").replace("\\", "/").strip("/")
+    library = re.search(r"RGSS(\d)\d\d(\w?)", texts.get("library", ""), re.I)
+    version = next((v for v, kind in KINDS.items() if scripts.lower().endswith(kind[2])), None) or \
+        (int(library.group(1)) if library and int(library.group(1)) in KINDS else None) or \
+        next((v for v, kind in KINDS.items() if archive and archive.suffix.lower() == kind[3]), None)
+    if version is None:
+        return None
+    engine, name, ending, _archive = KINDS[version]
+    scripts = scripts or f"Data/Scripts{ending}"
+    programs = [p for p in source.programs() if p.stem.lower() == stem.lower()] or source.programs()
+    exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else programs[0] if programs else None
+    title = texts.get("title", "").strip().strip('"') or None
+    evidence = [f"{ini.name} names {texts['library']}"] if ini and texts.get("library") else []
+    evidence += [f"it has {archive.name}"] if archive else [f"it has {scripts}"]
+    game = Game(engine=engine, engine_name=name, title=title or source.folder.name, folder=source.folder,
+                engine_version=library.group(0).upper() if library else None, exe=exe, support="experimental",
+                evidence=evidence)
+    game.facts = {"rgss": version, "name": stem, "ini": ini.name if ini else None, "scripts": scripts,
+                  "encoding": COUNTRIES.get(_raw_ini(ini)[1]) if ini else None,
+                  "archive": archive.name if archive else None,
+                  "rtp": [texts[key] for key in ("rtp", "rtp1", "rtp2", "rtp3") if texts.get(key)],
+                  "for_mkxpz": "mkxp.json" in listed}
+    code = source.find(scripts)
+    if code is None and not archive:
+        game.problems.append(f"The game's scripts ({scripts}) are missing, and there is no encrypted archive that "
+                             "could have them. Choose the complete game folder.")
+    game.facts.update(_look_at_scripts(code) if code else {"scripts_read": False})
+    return game
+
+
+def _settings(source, listed):
+    """(path, {key: text}) of the .ini file that belongs to the game: named like its program, usually Game.ini."""
+    names = [p.stem.lower() for p in source.programs()] + ["game"]
+    names += [Path(name).stem for name in listed if name.endswith(".ini")]
+    for name in dict.fromkeys(names):
+        path = listed.get(name + ".ini")
+        texts = dict(_sections(_read_ini(path))).get("game", {}) if path else {}
+        if re.search(r"RGSS\d", texts.get("library", ""), re.I) or \
+                re.search(r"\.(rxdata|rvdata2?)$", texts.get("scripts", ""), re.I):
+            return path, texts
+    return None
+
+
+def _read_ini(path):
+    data, encoding = _raw_ini(path)
+    return data.decode(encoding, "replace")
+
+
+def _raw_ini(path):
+    try:
+        with open(path, "rb") as f:
+            data = f.read(1 << 18)
+    except OSError:
+        return b"", "utf-8"
+    language = re.search(rb"RGSS\d+([A-Za-z])", data)
+    return data, encoding_of(data, language.group(1).decode().upper() if language else "")
+
+
+def _sections(text):
+    """[(section in lower case, {key in lower case: value})]"""
+    out = [("", {})]
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            out.append((line.strip("[]").strip().lower(), {}))
+        elif "=" in line and not line.startswith((";", "#")):
+            key, value = line.split("=", 1)
+            out[-1][1].setdefault(key.strip().lower(), value.strip())
+    return out
+
+
+def encoding_of(data, letter=""):
+    """The encoding of a text file made on some Windows: UTF-8, or the code page of its language, which nothing in the
+    file names. letter: the one at the end of the library's name (RGSS104J: Japanese), when there is one."""
+    for mark, encoding in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(mark):
+            return encoding
+    try:
+        data.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+    if not re.search(rb"[\x80-\xff]{2}", data):  # single letters with accents between plain ones
+        return "cp1252"
+    if letter == "K":
+        return "cp949"
+    best = (0, "cp1252")
+    for encoding, usual in (("gbk", "gb2312"), ("cp932", "shift_jis"), ("big5", "big5")):
+        try:
+            text = data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+        points = 1 if letter == "J" and encoding == "cp932" else 0
+        for char in filter(lambda c: ord(c) > 127, text):
+            if "\u3041" <= char <= "\u30fe":
+                points += 3 if encoding == "cp932" else 0  # Chinese titles have no kana
+            elif "\uff61" <= char <= "\uff9f":
+                points -= 3  # half-width kana: what Chinese text looks like when it is read as Japanese
+            else:
+                points += 2 if _has(usual, char) else -1
+        if points > best[0]:
+            best = (points, encoding)
+    return best[1]
+
+
+def _has(encoding, char):
+    try:
+        char.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+# ---- reading the scripts (only to look for what won't work) ----------------------------------------------------------
+class NotReadable(Exception):
+    pass
+
+
+def marshal(data):
+    """Read data that Ruby's Marshal wrote, as far as script files need it: arrays, numbers, texts. Texts come back as
+    bytes. Nothing in the data is ever run; anything else in it raises NotReadable."""
+    at, symbols, objects = 2, [], []
+
+    def take(count):
+        nonlocal at
+        if count < 0 or at + count > len(data):
+            raise NotReadable("it ends too early")
+        at += count
+        return data[at - count:at]
+
+    def number():
+        first = struct.unpack("b", take(1))[0]
+        if first == 0:
+            return 0
+        if -5 < first < 5:
+            raw = take(abs(first))
+            return int.from_bytes(raw, "little") - (0 if first > 0 else 1 << 8 * -first)
+        return first - 5 if first > 0 else first + 5
+
+    def value(depth=0):
+        kind = take(1)
+        if depth > 20:
+            raise NotReadable("too deep")
+        if kind in b"0TF":
+            return {b"0": None, b"T": True, b"F": False}[kind]
+        if kind == b"i":
+            return number()
+        if kind == b":":
+            symbols.append(take(number()))
+            return symbols[-1]
+        if kind == b";":
+            return pick(symbols, number())
+        if kind == b"@":
+            return pick(objects, number())
+        if kind == b'"':
+            objects.append(take(number()))
+            return objects[-1]
+        if kind == b"I":  # a value with its encoding
+            out = value(depth + 1)
+            for _ in range(number()):
+                value(depth + 1), value(depth + 1)
+            return out
+        if kind == b"l":  # a big number
+            sign, raw = take(1), take(2 * number())
+            objects.append(int.from_bytes(raw, "little") * (-1 if sign == b"-" else 1))
+            return objects[-1]
+        if kind == b"[":
+            out = []
+            objects.append(out)
+            for _ in range(number()):
+                out.append(value(depth + 1))
+            return out
+        raise NotReadable(f"unexpected {kind!r}")
+
+    def pick(known, index):
+        if not 0 <= index < len(known):
+            raise NotReadable("a reference that leads nowhere")
+        return known[index]
+    if data[:2] != b"\x04\x08":
+        raise NotReadable("not written by Ruby's Marshal")
+    return value()
+
+
+def read_scripts(path):
+    """[(name, source code)] of a Scripts file."""
+    out = []
+    entries = marshal(Path(path).read_bytes())
+    for entry in entries if isinstance(entries, list) else []:
+        if isinstance(entry, list) and len(entry) >= 3 and isinstance(entry[1], bytes) and isinstance(entry[2], bytes):
+            try:
+                code = zlib.decompressobj().decompress(entry[2], 1 << 23)
+            except zlib.error:
+                continue
+            out.append((entry[1].decode("utf-8", "replace"), code.decode("utf-8", "replace")))
+    return out
+
+
+CALL = re.compile(r"""Win32API\s*\.\s*new\s*\(?\s*(["'])(.+?)\1\s*,\s*(["'])(\w+)\3""")
+SYSTEM = {"user32", "kernel32", "gdi32", "winmm", "shell32", "advapi32", "msvcrt", "comdlg32", "comctl32", "ole32",
+          "wininet", "winhttp", "ws2_32", "wsock32", "ntdll", "imm32", "gdiplus", "msimg32", "dinput8", "xinput1_3",
+          "xinput9_1_0", "urlmon", "psapi", "crypt32", "version", "winspool.drv", "wsock32"}
+# what mkxp-z's win32_wrap.rb and our compat.rb answer
+KNOWN_CALLS = {"keybd_event", "getkeystate", "getasynckeystate", "getkeyboardstate", "showcursor", "getcursorpos",
+               "getclientrect", "screentoclient", "findwindow", "getactivewindow", "getforegroundwindow", "getfocus",
+               "getsystemmetrics", "getprivateprofilestring", "getprivateprofileint", "writeprivateprofilestring",
+               "copyfile", "multibytetowidechar", "widechartomultibyte", "gettickcount", "timegettime", "sleep"}
+PICTURE_MEMORY = re.compile(r"(object_id|__id__)\s*\*\s*2\s*\+\s*16")  # RtlMoveMemory for that is answered, too
+
+
+def _look_at_scripts(path):
+    try:
+        scripts = read_scripts(path)
+    except (NotReadable, OSError, RecursionError):
+        return {"scripts_read": False}
+    calls, libraries, dl = set(), set(), False
+    for _name, code in scripts:
+        code = re.sub(r"^=begin\b.*?^=end\b|^\s*#.*?$", "", code, flags=re.M | re.S)
+        for _quote, library, _quote2, function in CALL.findall(code):
+            name = re.split(r"[\\/]+", library)[-1].lower()
+            name = name[:-4] if name.endswith(".dll") else name
+            plain = function.lower()
+            if name not in SYSTEM:
+                libraries.add(library)
+            elif plain not in KNOWN_CALLS and plain[:-1] not in KNOWN_CALLS and \
+                    not (plain == "rtlmovememory" and PICTURE_MEMORY.search(code)):
+                calls.add(function)
+        dl = dl or bool(re.search(r"^\s*require\s*\(?\s*[\"'](dl|fiddle)\b|\bDL(::|\.)\w", code, re.M))
+    return {"scripts_read": bool(scripts), "script_count": len(scripts), "windows_functions": sorted(calls),
+            "windows_libraries": sorted(libraries), "uses_dl": dl}
+
+
+# ---- the checklist ---------------------------------------------------------------------------------------------------
+def needs(game, config):
+    out = [_runtime_need()]
+    out += [need for need in map(lambda name: _rtp_need(game, name, config), _rtp_names(game)) if need]
+    facts = game.facts
+    if not facts["scripts_read"]:
+        out.append(Need("scripts", "Scripts", "plugin", "optional",
+                        "The game's scripts are in its encrypted archive, so they weren't checked for parts that only "
+                        "work on Windows."))
+    if facts.get("windows_functions"):
+        out.append(Need("windows", "Windows functions", "plugin", "warning",
+                        "The game uses functions of Windows that have no Mac version. It is told that they did "
+                        "nothing, so small extras (window handling, for example) may be missing.",
+                        detail=", ".join(facts["windows_functions"][:20])))
+    if facts.get("windows_libraries"):
+        out.append(Need("libraries", "Windows libraries", "plugin", "warning",
+                        "The game brings program files that only work on Windows. What they are for won't work on the "
+                        "Mac.", files=facts["windows_libraries"][:20]))
+    if facts.get("uses_dl"):
+        out.append(Need("dl", "Windows memory access", "plugin", "warning",
+                        "The game reaches directly into the memory of its Windows program (DL). It will probably stop "
+                        "with an error when it gets to that part."))
+    media = _media(game)
+    if media["music"]:
+        out.append(Need("wma", "Windows Media", "plugin", "warning",
+                        "Some of the game's music is in the format Windows Media (WMA) and stays silent on the Mac.",
+                        files=media["music"][:20]))
+    if media["videos"]:
+        out.append(Need("videos", "Videos", "plugin", "warning",
+                        "Some of the game's videos are in a format that can't be played on the Mac and are skipped.",
+                        files=media["videos"][:20]))
+    return out
+
+
+def _runtime_need():
+    if _app(runtimes_dir()):
+        return Need("mkxp-z", "mkxp-z for Mac", "engine", "ready", "The Mac version of the game's engine is ready.",
+                    version_needed=VERSION)
+    folder = _places(runtimes_dir())[0]
+    return Need("mkxp-z", "mkxp-z for Mac", "engine", "missing",
+                "The Mac version of the game's engine (mkxp-z) isn't on this Mac yet. There is no ready-made download "
+                "that works, so it has to be built once.", version_needed=VERSION,
+                action=Action("tool", "Build mkxp-z",
+                              "In Terminal, go to the folder with Game Transfer's source code and run: "
+                              f'scripts/build_mkxpz.sh "{folder}". It needs Xcode, cmake and ninja, downloads the '
+                              "source code and puts the result into that folder. If you have a finished copy, put it "
+                              "there.",
+                              url="https://github.com/mkxp-z/mkxp-z", install_dir=str(folder)))
+
+
+def _rtp_names(game):
+    return [name for name in dict.fromkeys(game.facts["rtp"]) if name.lower() not in ("none", "null")]
+
+
+def rtp_folder(name, config):
+    """Where a standard package (RTP) is on this Mac, or None. Its place is <data folder>/rtp/<name>."""
+    chosen = (config or {}).get("rtp")
+    places = [chosen.get(name)] if isinstance(chosen, dict) else []
+    places.append(data_dir() / "rtp" / name)
+    found = [Path(p) for p in places if p and any((Path(p) / part).is_dir() for part in ("Graphics", "Audio"))]
+    return found[0] if found else None
+
+
+def _rtp_need(game, name, config):
+    """RTP: pictures and music that come with RPG Maker. Games may leave them out and use the player's copy."""
+    if rtp_folder(name, config):
+        return Need(f"rtp-{name}", f"RTP {name}", "package", "ready",
+                    f"RPG Maker's standard package {name} is here and will be put into the app.")
+    parts = ["Graphics/Windowskins"] if game.facts["rgss"] == 1 else ["Graphics/System"]
+    complete = any(p.is_file() for part in parts for p in _in(game.folder, part))
+    known = complete or not game.facts["archive"]
+    action = Action("tool", "Add the standard package",
+                    f"On a Windows PC with this game, look for the folder {name} in C:\\Program Files (x86)\\Common "
+                    f"Files\\Enterbrain, and copy it to {shown(data_dir() / 'rtp')}. RPG Maker's makers offer the "
+                    "package (RTP) as a free download for Windows.", install_dir=str(data_dir() / "rtp" / name))
+    if known and not complete:
+        return Need(f"rtp-{name}", f"RTP {name}", "package", "missing",
+                    f"The game needs RPG Maker's standard package {name} with pictures and music. It isn't in the "
+                    "game's folder.", action=action)
+    return Need(f"rtp-{name}", f"RTP {name}", "package", "warning",
+                f"The game may use files from RPG Maker's standard package {name}, which isn't here. If it stops "
+                "because of a missing picture or sound, add the package and convert it again.", action=action)
+
+
+def _in(folder, part):
+    for name in Path(part).parts:
+        folder = next((p for p in _listing(folder) if p.name.lower() == name.lower()), None)
+        if folder is None:
+            return []
+    return _listing(folder)
+
+
+def _listing(folder):
+    try:
+        return sorted(folder.iterdir())
+    except OSError:
+        return []
+
+
+def _media(game):
+    out = {"music": [], "videos": []}
+    for key, part, endings in (("music", "Audio", (".wma", ".asf")),
+                               ("videos", "Movies", (".avi", ".mpg", ".mpeg", ".wmv", ".mp4", ".mov"))):
+        for top in [p for p in _listing(game.folder) if p.name.lower() == part.lower()]:
+            for folder, _folders, names in os.walk(top):
+                out[key] += [(Path(folder) / n).relative_to(game.folder).as_posix() for n in sorted(names)
+                             if n.lower().endswith(endings)]
+    return out
+
+
+# ---- the runtime -----------------------------------------------------------------------------------------------------
+def _places(runtimes):
+    """The folders where a finished mkxp-z can be: in the cache, or in the standalone app, which brings one along. The
+    app is signed, so that one is only read."""
+    return [Path(folder) / "mkxp-z" / VERSION for folder in (runtimes, paths.ROOT / "runtimes")]
+
+
+def _app(runtimes):
+    """mkxp-z.app with its scripts and Ruby's library beside it (scripts/build_mkxpz.sh), or None."""
+    return next((place / "mkxp-z.app" for place in _places(runtimes) if (place / "mkxp-z.app").is_dir()), None)
+
+
+def prepare(game, ctx):
+    """The path of mkxp-z.app. It can't be downloaded (docs/rpgmaker-xp-vx-ace.md, "The runtime")."""
+    app = _app(ctx.runtimes)
+    if app is None:
+        raise ToolError(_runtime_need().summary)
+    return app
+
+
+# ---- building --------------------------------------------------------------------------------------------------------
+def build(game, runtime, app, ctx):
+    app.start_from(runtime)
+    files = _own_files(game)
+    for i, (src, name) in enumerate(files):
+        ctx.stage("Copying the game", i / len(files))
+        app.copy(src, f"Game/{name}")
+    for font in _fonts(game):
+        app.copy(font, f"Game/Fonts/{font.name}")
+    packages = []
+    for name in _rtp_names(game):
+        folder = rtp_folder(name, ctx.config)
+        if folder:
+            app.copy(folder, f"Resources/{OURS}/rtp/{name}")
+            packages.append(f"../Resources/{OURS}/rtp/{name}")
+    ours = app.resources / OURS
+    for name, data in _scripts(runtime, game):
+        app.write(ours / name, data)
+    app.copy(Path(runtime).parent / "stdlib", ours / "ruby")
+    app.copy(Path(runtime).parent / "LICENSE.txt", app.resources / "mkxp-z license.txt")
+    own = [f"../Game/{name}" for name in _own_preloads(game)]
+    app.write("Game/mkxp.json", _config(game, save_folders.default_folder(game), OURS, own, f"../Resources/{OURS}/ruby",
+                                        packages))
+    app.write(f"Game/{game.facts['name']}.ini", _ini(game))
+    for picture in ("icon.png", "icon.ico"):
+        if (game.folder / picture).is_file():
+            app.icon(game.folder / picture)
+
+
+def _own_files(game):
+    """[(path, path relative to the game's folder)] of the game's own files and folders: everything but the Windows
+    program and library, the saves, and the two files we write ourselves."""
+    seeds = set(_saves_here(game))
+    out = []
+
+    def add(folder, prefix):
+        for path in _listing(folder):
+            low = path.name.lower()
+            if low in JUNK or low.startswith("._") or RGSS_DLL.fullmatch(low) or path in seeds:
+                continue
+            if not prefix and (low.endswith(".exe") or path.name == game.facts["ini"]):
+                continue
+            if path.is_dir() and any(RGSS_DLL.fullmatch(p.name) or p.name.lower() in JUNK for p in _listing(path)):
+                add(path, f"{prefix}{path.name}/")
+            else:
+                out.append((path, prefix + path.name))
+    add(game.folder, "")
+    return out
+
+
+def _fonts(game):
+    """Fonts beside the program, which players are asked to install in Windows. mkxp-z only looks in Fonts."""
+    there = {p.name.lower() for p in _in(game.folder, "Fonts")}
+    return [p for p in _listing(game.folder)
+            if p.suffix.lower() in FONTS and p.is_file() and p.name.lower() not in there]
+
+
+def _scripts(runtime, game):
+    """[(name in our folder, content)] of the scripts that run before the game's."""
+    here, theirs = Path(__file__).parent, Path(runtime).parent / "scripts" / "preload"
+    own = {Path(name).name.lower() for name in _own_preloads(game)}
+    out = [(name, (theirs / name).read_bytes()) for name in _shipped(game) if name not in own]
+    return out + [(name, (here / f"rpgmaker_rgss_{name}").read_bytes()) for name in SCRIPTS]
+
+
+def _shipped(game):
+    uses_kgl = any("kgl2" in name.lower() for name in game.facts.get("windows_libraries", ()))
+    return SHIPPED + (("kgl2_wrap.rb",) if uses_kgl else ())
+
+
+def _mkxp_json(game):
+    """The settings that a game made for mkxp-z brings along, or {}. The file may have comments."""
+    if not game.facts["for_mkxpz"]:
+        return {}
+    try:
+        path = next(p for p in _listing(game.folder) if p.name.lower() == "mkxp.json")
+        text = path.read_text(encoding="utf-8-sig")
+        text = re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or "", text, flags=re.S)
+        found = json.loads(re.sub(r",(\s*[}\]])", r"\1", text))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError, StopIteration):
+        return {}
+
+
+def _own_preloads(game):
+    """Scripts in the game's folder that its own mkxp.json wants to run first."""
+    names = _mkxp_json(game).get("preloadScript")
+    names = [names] if isinstance(names, str) else names if isinstance(names, list) else []
+    return [name for name in names if isinstance(name, str) and (game.folder / name).is_file()]
+
+
+def _config(game, saves, ours, own_scripts, ruby, packages, folder=None):
+    """mkxp.json. saves: the save folder; ours, own_scripts, ruby, packages: paths as mkxp-z finds them from the folder
+    that this file is in; folder: the game's folder when it is another one."""
+    facts, settings = game.facts, _mkxp_json(game)
+    out = {key: value for key, value in settings.items() if key in OWN_SETTINGS}
+    place, name = save_folders.default_folder(game).split("/Application Support/", 1)[1].rsplit("/", 1)
+    names = [n for n, _data in ((n, None) for n in _shipped(game)) if n not in {Path(s).name for s in own_scripts}]
+    sounds = settings.get("midiSoundFont")
+    if not (isinstance(sounds, str) and (game.folder / sounds).is_file()):
+        sounds = INSTRUMENTS
+    out.update({
+        "rgssVersion": facts["rgss"], "execName": facts["name"], "windowTitle": game.title,
+        "dataPathOrg": place, "dataPathApp": name,  # where mkxp-z keeps the player's keys: the same folder
+        "preloadScript": [f"{ours}/{n}" for n in (*names, *SCRIPTS[:2])] + own_scripts + [f"{ours}/{SCRIPTS[2]}"],
+        "rubyLoadpath": [ruby, f"{ruby}/arm64-darwin"], "RTP": packages, "midiSoundFont": sounds,
+    })
+    out["gameTransfer"] = {
+        "saves": str(saves), "encoding": facts["encoding"],
+        "unreachable": translate("The folder with this game's saves can't be used: {}. If it is on another disk, "
+                                 "connect that disk and start the game again."),
+        "hidden": [p.name for p in _saves_here(game)] if folder else []}
+    if folder:
+        out["gameTransfer"]["game"] = str(folder)
+    return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
+
+
+def _ini(game):
+    """The game's .ini file as mkxp-z can read it: UTF-8 without a byte order mark, "\\n" at the end of every line. The
+    game's scripts may keep settings of their own in it, so everything else stays."""
+    path = game.folder / game.facts["ini"] if game.facts["ini"] else None
+    lines = ["[Game]", f"Title={game.title}", f"Scripts={game.facts['scripts']}"]
+    inside = False
+    rest = []
+    for line in _read_ini(path).splitlines() if path else []:
+        if line.strip().startswith("["):
+            inside = line.strip().strip("[]").strip().lower() == "game"
+            if inside:
+                continue
+        if inside and line.split("=")[0].strip().lower() not in ("title", "scripts", ""):
+            lines.append(line.strip())
+        elif not inside and line.strip():
+            rest.append(line.strip())
+    return "\n".join(lines + rest) + "\n"
+
+
+# ---- saves, test start, playing --------------------------------------------------------------------------------------
+def _saves_here(game):
+    """Save files next to the Windows game, where all these games put them. The game's own data is in Data."""
+    return [p for p in _listing(game.folder) if p.is_file() and SAVE_NAME.fullmatch(p.name)]
+
+
+def saves(game):
+    return SaveSpec(save_folders.default_folder(game), seed=_saves_here(game), windows="the game's folder")
+
+
+def boot(game):
+    return BootSpec(
+        env={"GAME_TRANSFER_TEST": "1"},
+        markers=[("running", r"\[game-transfer\] running", "its scripts run and draw the first screen")],
+        failures=[  # "Message:": what mkxp-z shows in a window when it has to stop
+            (r"\[game-transfer\] message: Unable to find file|No such file or directory - (Graphics|Audio|Data|Fonts)/",
+             "it can't find one of its files; it may need RPG Maker's standard package (RTP)"),
+            (r"^Message: Script '", "one of its scripts stopped with an error"),
+            (r"\[game-transfer\] error", "its save folder can't be used"),
+            (r"^Message: (?!Script ')|^Failed to mount", "its scripts or its encrypted archive can't be read")],
+        timeout=60, picture=PictureSpec(files="game-transfer-picture.png"))
+
+
+def run(game, runtime, saves_folder, work):
+    """A copy of mkxp-z whose start folder has only our two files. The game's folder comes in as one more place to look
+    for files, as RPG Maker's standard packages do, so nothing is written there."""
+    from ..paths import load_config
+    app = Path(work) / f"{game.app_name}.app"
+    clone(runtime, app)
+    start, ours = app / "Contents/Game", app / "Contents/Resources" / OURS
+    start.mkdir()
+    ours.mkdir()
+    for name, data in _scripts(runtime, game):
+        (ours / name).write_bytes(data)
+    for font in _fonts(game):
+        clone(font, start / "Fonts" / font.name)
+    places = [str(game.folder / game.facts["archive"])] if game.facts["archive"] else []
+    places.append(str(game.folder))
+    places += [str(folder) for folder in (rtp_folder(name, load_config()) for name in _rtp_names(game)) if folder]
+    own = [str(game.folder / name) for name in _own_preloads(game)]
+    (start / "mkxp.json").write_text(
+        _config(game, saves_folder, str(ours), own, str(Path(runtime).parent / "stdlib"), places, game.folder),
+        encoding="utf-8")
+    (start / f"{game.facts['name']}.ini").write_text(_ini(game), encoding="utf-8")
+    return RunSpec([str(app / "Contents/MacOS" / PROGRAM)], cwd=str(work))

@@ -1,0 +1,635 @@
+"""RPG Maker 2000/2003 with small games made up here: databases, maps, a Windows program and an installer in their real
+formats. No game files, no network. With GAMETRANSFER_TEST_RUNTIMES (a runtimes cache that has EasyRPG Player) one game
+is also converted and started for real, with an empty home folder."""
+import io
+import lzma
+import os
+import plistlib
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+import zipfile
+import zlib
+from pathlib import Path
+from unittest import mock
+
+import fixtures
+from gametransfer import convert, detect, macapp, pipeline
+from gametransfer.engines import rpgmaker_2k as rm
+from gametransfer.model import InputError, Source, ToolError
+
+RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
+JAPANESE = {0x72: "はじめから", 0x73: "つづきから", 0x75: "おわる", 0x7B: "レベル", 0x98: "はい", 0x99: "いいえ"}
+CHINESE = {0x72: "新的游戏", 0x73: "继续游戏", 0x75: "结束游戏", 0x7B: "等级", 0x84: "攻击力", 0x98: "是", 0x99: "否"}
+NAMES = ("タイトル", "ＢＧＭ１", "表～能力―", "未使用")
+
+
+# ---- making games ---------------------------------------------------------------------------------------------------
+def number(n):
+    out = [n & 127]
+    while n > 127:
+        n >>= 7
+        out.append(n & 127 | 128)
+    return bytes(reversed(out))
+
+
+def group(entries):
+    return b"".join(number(k) + number(len(v)) + v for k, v in sorted(entries.items())) + b"\0"
+
+
+def many(groups):
+    return number(len(groups)) + b"".join(number(i) + group(g) for i, g in enumerate(groups, 1))
+
+
+def file(header, content):
+    return number(len(header)) + header.encode() + content
+
+
+def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_page="cp1252",
+         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ"):
+    """A game's folder. names: what its database calls the title picture, the system picture, the chipset of its only
+    map, and one that no map uses; have: those of them that are there as files, or "all"."""
+    folder.mkdir(parents=True)
+    raw = [name.encode(code_page) for name in names]
+    system = {0x11: raw[0], 0x13: raw[1], 0x16: number(1), 0x17: number(1), 0x1F: group({1: b"(OFF)"})}
+    if maker == 2003:
+        system[0x0A] = number(2003)
+    (folder / "RPG_RT.ldb").write_bytes(file("LcfDataBase", group({
+        0x0B: many([{0x01: b"Anna"}]), 0x14: many([{0x01: b"a", 0x02: raw[2]}, {0x01: b"b", 0x02: raw[3]}]),
+        0x15: group({k: v.encode(code_page) for k, v in (terms or {0x72: "New Game"}).items()}), 0x16: group(system)})))
+    places = many([{0x01: b"Top", 0x04: number(0)}, {0x01: b"First", 0x04: number(1), 0x02: number(0)}])
+    start = group({0x01: number(1), 0x02: number(5), 0x03: number(5)})
+    (folder / "RPG_RT.lmt").write_bytes(file("LcfMapTree", places + bytes([2, 0, 1, 1]) + start))
+    (folder / "Map0001.lmu").write_bytes(file("LcfMapUnit", group({1: number(1), 2: number(20), 3: number(15)})))
+    if title is not None:
+        (folder / "RPG_RT.ini").write_bytes(b"[RPG_RT]\r\nGameTitle=" + title + b"\r\nMapEditMode=2\r\nFullPackageFlag="
+                                            + complete + b"\r\n")
+    if exe:
+        (folder / "RPG_RT.exe").write_bytes(exe)
+    for place, name, size in zip(("Title", "System", "ChipSet", "ChipSet"), names,
+                                 ((320, 240), (160, 80), (480, 256), (480, 256))):
+        (folder / place).mkdir(exist_ok=True)
+        if have == "all" or name in have:
+            (folder / place / f"{name}.png").write_bytes(picture(*size))
+    return folder
+
+
+def picture(width, height):
+    """A PNG with a palette, as these games have them, in many colours."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = b"".join(b"\0" + bytes((x // 3 + y // 5) % 251 for x in range(width)) for y in range(height))
+    palette = b"".join(bytes((i, 255 - i, i * 7 % 256)) for i in range(256))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 3, 0, 0, 0)) + \
+        chunk(b"PLTE", palette) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def program(tree):
+    """A Windows program with resources, {type: {name: data}} by number or name. The engine of these games keeps its
+    opening pictures (type XYZ) and its symbols (a bitmap called EXFONT) there."""
+    leaves = sum(map(len, tree.values()))
+    names_at = 16 + 8 * len(tree)
+    languages_at = names_at + 16 * len(tree) + 8 * leaves
+    entries_at = languages_at + 24 * leaves
+    rest = b""
+
+    def put(data):
+        nonlocal rest
+        rest += data + bytes(-len(data) % 4)
+        return entries_at + 16 * leaves + len(rest) - len(data) - (-len(data) % 4)
+
+    def folder(items):
+        out = struct.pack("<IIHHHH", 0, 0, 0, 0, *(sum(isinstance(n, kind) for n, _to in items) for kind in (str, int)))
+        for name, to in items:
+            if isinstance(name, str):
+                name = 0x80000000 | put(struct.pack("<H", len(name)) + name.encode("utf-16-le"))
+            out += struct.pack("<II", name, to)
+        return out
+    first, second, third, entries = [], b"", b"", b""
+    for kind, items in tree.items():
+        first.append((kind, 0x80000000 | names_at + len(second)))
+        level = []
+        for name, data in items.items():
+            level.append((name, 0x80000000 | languages_at + len(third)))
+            third += folder([(1033, entries_at + len(entries))])
+            entries += struct.pack("<IIII", 0x2000 + put(data), len(data), 0, 0)
+        second += folder(level)
+    section = folder(first) + second + third + entries + rest
+    out = bytearray(fixtures.exe(machine=0x14C, sections=[(".rsrc", section)]))
+    struct.pack_into("<II", out, 200, 0x2000, len(section))  # where the resources are
+    return bytes(out)
+
+
+ENGINE = program({"XYZ": {"LOGO1": b"XYZ1"}, 2: {"EXFONT": b"BM"}})
+
+
+def installer(files, product="RPG MAKER 2000 Runtime Package"):
+    """An installer as NSIS 2 makes them: {(folder or None, name): content}. A folder of None is a temporary one."""
+    def packed(data):
+        settings = [{"id": lzma.FILTER_LZMA1, "dict_size": 1 << 16, "lc": 3, "lp": 0, "pb": 2}]
+        data = b"\x5d" + struct.pack("<I", 1 << 16) + lzma.compress(data, lzma.FORMAT_RAW, filters=settings)
+        return struct.pack("<I", 0x80000000 | len(data)) + data
+    commands, texts, content = b"", b"\0" + product.encode() + b"\0", b""
+
+    def text(raw):
+        nonlocal texts
+        texts += raw + b"\0"
+        return len(texts) - len(raw) - 1
+    for (folder, name), data in files.items():
+        place = b"\xfd\x9f\x80\\" + folder.encode() if folder else b"\xfd\x9a\x80"  # the program's folder, or another
+        commands += struct.pack("<7I", 11, text(place), 1, 0, 0, 0, 0)
+        commands += struct.pack("<7I", 20, 0, text(name.encode("cp1252")), len(content), 0, 0, 0)
+        content += packed(data) if len(content) % 2 else struct.pack("<I", len(data)) + data  # small ones aren't packed
+    at = 4 + 8 * 8
+    blocks = [(0, 0), (0, 0), (at, 2 * len(files)), (at + len(commands), 0), (at + len(commands) + len(texts), 1)]
+    header = struct.pack("<I", 0) + b"".join(struct.pack("<II", *b) for b in blocks + [(0, 0)] * 3) + commands + texts
+    return b"MZ" + bytes(514) + b"\xef\xbe\xad\xdeNullsoftInst" + bytes(8) + packed(header) + content
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(os.path.realpath(tmp.name))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.support = self.home / "Library/Application Support/Game Transfer"
+        patch = mock.patch.dict(os.environ, {"HOME": str(self.home), "GAMETRANSFER_DATA_DIR": str(self.tmp / "data"),
+                                             "GAMETRANSFER_LANG": "en"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def make(self, name="game", **options):
+        return make(self.tmp / name, **options)
+
+    def look(self, path=None, **options):
+        game = rm.inspect(Source(path or self.make(**options)))
+        if game:
+            game.app_name = "The App"
+        return game
+
+    def needs(self, game):
+        return {need.id: need for need in rm.needs(game, {})}
+
+    def files(self, folder):
+        return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+
+
+class RecognisingTests(Base):
+    def test_which_maker(self):
+        for maker in (2000, 2003):
+            game = self.look(name=str(maker), maker=maker)
+            self.assertEqual((game.engine, game.engine_name, game.title, game.problems),
+                             (f"rpgmaker-{maker}", f"RPG Maker {maker}", "A Test", []))
+            self.assertIn(game.engine, (rm.ID, *rm.ALSO))
+
+    def test_through_the_common_detection(self):
+        game, backend = detect.identify(self.make())
+        self.assertEqual((game.title, game.app_name, backend.ID), ("A Test", "A Test", "rpgmaker-2000"))
+
+    def test_any_case(self):
+        folder = self.make(exe=fixtures.exe(version={"FileVersion": "1, 0, 9, 1"}))
+        for path in list(folder.iterdir()):
+            path.rename(folder / path.name.upper())
+        game = self.look(folder)
+        self.assertEqual((game.title, game.engine_version), ("A Test", "1.0.9.1"))
+        self.assertEqual(game.facts["missing"], ["ChipSet/unused"])
+
+    def test_other_folders(self):
+        folder = self.make()
+        (folder / "RPG_RT.lmt").unlink()
+        self.assertIsNone(rm.inspect(Source(folder)))
+
+    def test_titles(self):
+        for i, (title, raw, code_page) in enumerate((
+                ("ソフト～能力", None, "cp932"), ("测试游戏：繁花", None, "gbk"), ("測試遊戲：繁花", None, "cp950"),
+                ("테스트 게임", None, "cp949"), ("Тестовая игра", None, "cp1251"), ("Übergrößenträger", None, "cp1252"),
+                ("ゆめの中", "ゆめの中".encode("utf-8"), None), ("ゆめの中", "ゆめの中".encode("utf-8-sig"), None))):
+            game = self.look(name=str(i), title=raw or title.encode(code_page))
+            self.assertEqual(game.title, title)
+            self.assertIsNone(game.facts["encoding"], "nothing proves it, so the player finds out itself")
+
+    def test_the_texts_tell_a_short_title(self):
+        self.assertEqual(self.look(title="夢2kki".encode("cp932"), terms=JAPANESE, code_page="cp932").title, "夢2kki")
+
+    def test_no_title(self):
+        self.assertEqual(self.look(self.make("The Folder", title=None)).title, "The Folder")
+
+    def test_damaged_and_encrypted(self):
+        folder = self.make()
+        data = (folder / "RPG_RT.ldb").read_bytes()
+        for broken in (b"", data[:20], data[:12] + bytes(range(64, 128))):
+            (folder / "RPG_RT.ldb").write_bytes(broken)
+            game = self.look(folder)
+            self.assertEqual((game.title, len(game.problems)), ("A Test", 1), broken)
+        for name in ("RPG_RT.ldb", "RPG_RT.lmt"):
+            (folder / name).unlink()
+        (folder / "RPG_RT.rs1").write_bytes(b"?")
+        self.assertIn("encrypted", self.look(folder).problems[0])
+
+    def test_a_renamed_engine(self):
+        folder = self.make(exe=None)
+        (folder / "Config.exe").write_bytes(fixtures.exe(machine=0x14C))
+        self.assertEqual(self.look(folder).exe.name, "Config.exe", "the only one")
+        (folder / "Play.exe").write_bytes(ENGINE)
+        self.assertEqual(self.look(folder).exe.name, "Play.exe")
+        self.assertEqual(self.look(folder / "Config.exe").exe.name, "Play.exe")
+        (folder / "Play2.exe").write_bytes(program({2: {"EXFONT": b"BM"}}))
+        self.assertEqual(self.look(folder / "Play2.exe").exe.name, "Play2.exe", "the user chose this one")
+        (folder / "RPG_RT.exe").write_bytes(b"MZ")
+        self.assertEqual(self.look(folder).exe.name, "RPG_RT.exe")
+
+
+class FileNameTests(Base):
+    """File names that a program for unpacking has read in the wrong code page."""
+
+    def check(self, change, garbled=True, names=NAMES, code_page="cp932", terms=JAPANESE):
+        """change: what became of a file's name. Is the game recognised, and are the names right again in the app?"""
+        folder = self.make(f"game {len(list(self.tmp.iterdir()))}", names=names, have="all", code_page=code_page,
+                           terms=terms)
+        right = self.files(folder)
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / change(path.name))
+        before, game = self.files(folder), self.look(folder)
+        self.assertEqual((game.facts["code_page"], game.facts["encoding"]), (code_page, rm.CODE_PAGES[code_page]))
+        self.assertEqual((game.facts["names_garbled"], game.facts["missing"]), (garbled, []), before)
+        self.assertEqual("names" in self.needs(game), garbled)
+        copy = self.tmp / f"copy of {folder.name}"
+        rm._copy(game, copy)
+        self.assertEqual((self.files(copy), self.files(folder)), (right, before))
+
+    def test_right_names_stay(self):
+        def same(name):
+            return name
+        self.check(same, garbled=False)
+        self.check(same, garbled=False, names=("系统", "Ω", "标题～1", "奴"), code_page="gbk", terms=CHINESE)
+        self.check(same, garbled=False, names=("Tür", "Öl", "Straße", "é"), code_page="cp1252", terms=None)
+        self.check(same, garbled=False, names=("Игра", "Ящик", "Лес", "ж"), code_page="cp1251", terms=None)
+
+    def test_read_as_western_text(self):
+        for wrong in ("mac_roman", "cp437", "latin-1"):
+            self.check(lambda name: name.encode("cp932").decode(wrong))
+        self.check(lambda name: name.encode("gbk").decode("mac_roman"), names=("标题", "系统二", "世界", "龍"),
+                   code_page="gbk", terms=CHINESE)
+
+    def test_finder_takes_some_names_for_utf_8(self):
+        def finder(name):
+            raw = name.encode("gbk")
+            try:
+                return raw.decode("utf-8")
+            except UnicodeDecodeError:
+                return raw.decode("mac_roman")
+        names = ("标题画面", "系统", "酶", "世界")
+        self.assertEqual([finder(name) for name in names[1:3]], ["ϵͳ", "ø"])
+        self.check(finder, names=names, code_page="gbk", terms=CHINESE)
+        names = ("标题画面", "系统", "学校", "世界")
+        self.assertEqual([finder(name) for name in names[1:3]], ["ϵͳ", "ѧУ"])
+        self.check(lambda name: finder(name) if name[:2] in names[1:3] else name, names=names, code_page="gbk",
+                   terms=CHINESE)
+
+    def test_finder_on_a_chinese_mac(self):
+        def finder(name):
+            raw = name.encode("cp932")
+            if name == "ＢＧＭ１.png":  # it has a character for each of these bytes; the other names are no text for it
+                return raw.decode("latin-1").replace("\x82", "\uf881")
+            return "".join("\\\\" if b == 92 else chr(b) if b < 127 else f"\\{b:03o}" for b in raw)
+        self.assertEqual(finder("表.png"), "\\225\\\\.png")
+        self.check(finder)
+
+    def test_finder_on_a_japanese_mac(self):
+        self.check(lambda name: name.replace("～", "〜").replace("―", "—"))
+
+    def test_unpacked_on_a_chinese_pc(self):
+        self.check(lambda name: name.encode("cp932").decode("gbk"), names=("タイトル", "システム", "基本", "未使用"))
+
+    def test_a_name_leads_to_no_other_folder(self):
+        """Finder writes numbers only for bytes from 128 up. A crafted archive could have them for a slash."""
+        for name in (r"\212\212\057..\057..\057evil", r"\212\212\000evil"):
+            right = rm._right_name(name, {"code_page": "cp932", "names_read_as": "cp932"})
+            self.assertNotRegex(right, "[/\0]")
+
+    def test_translated_games(self):
+        """English texts with Japanese names; Chinese texts with names as a Chinese PC shows the Japanese ones."""
+        self.check(lambda name: name, garbled=False, terms={0x72: "New Game", 0x73: "Continue", 0x75: "Quit"})
+        names = tuple(name.encode("cp932").decode("gbk") for name in ("タイトル", "システム", "基本", "未使用"))
+        self.check(lambda name: name, garbled=False, names=names, code_page="gbk", terms=CHINESE)
+
+    def test_other_folders_and_the_game_s_name(self):
+        def wrong(name):
+            return name.encode("cp932").decode("mac_roman")
+        folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE, title=None)
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / wrong(path.name))
+        (folder / wrong("素材")).mkdir()
+        (folder / wrong("素材") / wrong("説明")).write_text("")
+        game = self.look(folder.rename(folder.parent / wrong("夢の中")))
+        rm._copy(game, self.tmp / "copy")
+        self.assertEqual(game.title, "夢の中")
+        self.assertIn("素材/説明", self.files(self.tmp / "copy"))
+
+
+class NeedsTests(Base):
+    def test_when_the_rtp_is_needed(self):
+        for i, (complete, have, needed) in enumerate((
+                (b"1", ("title", "system", "world"), False), (b"1", ("title", "system", "unused"), True),
+                (b"0", ("title", "system", "world"), True), (b"0", "all", False))):
+            game = self.look(name=str(i), complete=complete, have=have)
+            self.assertEqual(game.facts["needs_rtp"], needed, (complete, have))
+            self.assertEqual("rtp" in self.needs(game), needed)
+            self.assertEqual(self.needs(game)["easyrpg"].status, "ready")
+
+    def test_the_original_rtp(self):
+        game = self.look(have=(), maker=2003)
+        need = self.needs(game)["rtp"]
+        self.assertEqual((need.status, need.blocking), ("warning", False))
+        self.assertEqual(need.files, ["ChipSet/world", "System/system", "Title/title", "ChipSet/unused"])
+        self.assertEqual((need.action.kind, need.action.url), (rm.PACKAGES[1], rm.ORIGINAL_RTP_PAGE))
+        Path(os.path.expanduser(need.action.install_dir)).mkdir(parents=True)
+        self.assertEqual(self.needs(game)["rtp"].status, "ready")
+
+    def test_files_named_by_the_database_and_the_maps(self):
+        def sound(name):
+            return group({1: name})
+        found = rm._names({
+            0x0B: many([{0x03: b"hero", 0x0F: b"face"}]), 0x0C: many([{0x10: sound(b"spell")}]),
+            0x0E: many([{0x02: b"slime"}]),
+            0x10: many([{0x04: b"field", 0x0F: sound(b"steps"), 0x15: b"front", 0x1F: b"back"}]),
+            0x13: many([{0x02: b"cut", 0x06: many([{0x02: sound(b"hit")}])}, {0x02: b"big", 0x03: b"\1"}]),
+            0x14: many([{0x02: b"world"}]),
+            0x20: many([{0x0A: many([{0x02: b"pose"}, {0x02: b"no", 0x04: b"\1"}]), 0x0B: many([{0x02: b"sword"}])}]),
+            0x16: group({0x0B: b"boat", 0x11: b"title", 0x12: b"over", 0x13: b"system", 0x14: b"system2",
+                         0x1F: sound(b"theme"), 0x20: sound(b"(OFF)"), 0x29: sound(b"cursor")})},
+            [{0x0B: b"\2", 0x0C: sound(b"town"), 0x15: b"\2", 0x16: b"cave"}, {0x0C: sound(b"the parent's")}],
+            [{0x1F: b"\1", 0x20: b"sky"}, {0x20: b"no"}], 2003)
+        self.assertEqual(sorted(f"{place}/{name.decode()}" for place, name in found), sorted((
+            "CharSet/hero FaceSet/face Sound/spell Monster/slime Backdrop/field Sound/steps Frame/front Frame/back "
+            "Battle/cut Sound/hit Battle2/big ChipSet/world BattleCharSet/pose BattleWeapon/sword CharSet/boat "
+            "Title/title GameOver/over System/system System2/system2 Music/theme Sound/cursor Music/town "
+            "Backdrop/cave Panorama/sky").split()))
+
+    def test_a_file_in_another_folder(self):
+        folder = self.make(names=("../Picture/Night", "system", "world", "world"), have=("system", "world"))
+        self.assertTrue(self.look(folder).facts["needs_rtp"])
+        (folder / "PICTURE").mkdir()
+        (folder / "PICTURE/night.png").write_bytes(b"")
+        self.assertFalse(self.look(folder).facts["needs_rtp"])
+
+    def test_patches(self):
+        folder = self.make()
+        self.assertEqual(set(self.needs(self.look(folder))), {"easyrpg"})
+        for files, expected in (
+                (["Harmony.dll", "ultimate_rt_eb.dll"], {}), (["accord.dll"], {"maniacs": "warning"}),
+                (["Destiny.dll"], {"destiny": "unsupported"}), (["dynloader.dll"], {"dynrpg": "warning"}),
+                (["dynloader.dll", "DynPlugins/DynParams.dll"], {"dynrpg": "warning"}),
+                (["dynloader.dll", "DynPlugins/other.dll"], {"dynrpg": "unsupported"}),
+                (["Movie/a.avi"], {"videos": "warning"}), (["steam_api.dll"], {"libraries": "optional"})):
+            for name in files:
+                (folder / name).parent.mkdir(exist_ok=True)
+                (folder / name).write_bytes(b"")
+            needs = self.needs(self.look(folder))
+            self.assertEqual({k: v.status for k, v in needs.items() if k != "easyrpg"}, expected, files)
+            self.assertFalse(any(need.blocking and not need.overridable for need in needs.values()))
+            for name in files:
+                (folder / name).unlink()
+
+
+class RuntimeTests(Base):
+    """What prepare() makes of a download. The made-up player isn't signed, so its check is what fails here."""
+
+    def context(self, files):
+        def download(url, dst, checksum=None, message=None):
+            self.asked.append((url, checksum))
+            with zipfile.ZipFile(dst, "w") as z:
+                for name, content in files.items():
+                    z.writestr(name, content)
+        self.asked = []
+        context = pipeline.Context(self.tmp, {})
+        context.download = download
+        return context
+
+    def test_the_free_rtp(self):
+        context = self.context({f"RTP-{rm.RTP_COMMIT}/CharSet/a.png": "a", f"RTP-{rm.RTP_COMMIT}/AUTHORS.md": "b"})
+        with mock.patch.object(rm, "_player", lambda runtimes: self.tmp):
+            for _again in range(2):
+                runtime = rm.prepare(self.look(self.tmp / "game" if _again else self.make(have=())), context)
+                self.assertEqual(self.files(runtime["rtp"]), ["AUTHORS.md", "CharSet/a.png"])
+            self.assertEqual(self.asked, [(rm.RTP_URL, rm.RTP_SHA256)])
+            self.assertEqual([p.name for p in runtime["rtp"].parent.iterdir()], [runtime["rtp"].name])
+            self.assertIsNone(rm.prepare(self.look(self.make("complete")), context)["rtp"])
+
+    def test_a_player_that_somebody_else_has_signed(self):
+        info = {"CFBundleExecutable": "EasyRPG Player", "CFBundleShortVersionString": rm.VERSION,
+                "CFBundleIdentifier": "org.easyrpg.player"}
+        context = self.context({"EasyRPG Player.app/Contents/Info.plist": plistlib.dumps(info),
+                                "EasyRPG Player.app/Contents/MacOS/EasyRPG Player": "#!/bin/sh"})
+        with self.assertRaisesRegex(ToolError, "signature"):
+            rm.prepare(self.look(), context)
+        self.assertEqual(self.asked, [(rm.URL, None)])
+        self.assertEqual(self.files(self.tmp / "data"), [])
+
+
+class OriginalRtpTests(Base):
+    FILES = {(None, "helper.dll"): b"MZ", ("CharSet", "Höld1.png"): b"one" * 99, ("Music", "Town.mid"): b"two" * 999,
+             ("Sound", "../../evil"): b"no"}
+
+    def setUp(self):
+        super().setUp()
+        self.download = self.tmp / "setup.exe"
+        self.download.write_bytes(installer(self.FILES))
+        self.target = self.support / "RTP/2000"
+
+    def test_unpacked(self):
+        out = rm.install_package("rpgmaker-2000-rtp", self.download)
+        self.assertEqual((out["ok"], out["source"], out["installed_to"]), (True, "setup.exe", str(self.target)))
+        self.assertEqual(self.files(self.target), ["CharSet/Höld1.png", "Music/Town.mid"])
+        self.assertEqual((self.target / "Music/Town.mid").read_bytes(), b"two" * 999)
+        self.assertEqual([p.name for p in self.target.parent.iterdir()], ["2000"])
+        self.assertEqual(self.needs(self.look(have=()))["rtp"].status, "ready")
+
+    def test_in_a_zip(self):
+        self.download.write_bytes(installer(self.FILES, "RPG MAKER 2003 Runtime Package"))
+        with zipfile.ZipFile(self.tmp / "setup.zip", "w") as z:
+            z.write(self.download, "RTP/setup.EXE")
+        rm.install_package("rpgmaker-2003-rtp", self.tmp / "setup.zip")
+        self.assertEqual(len(self.files(self.support / "RTP/2003")), 2)
+
+    def test_files_that_are_there_stay(self):
+        (self.target / "Music").mkdir(parents=True)
+        (self.target / "Music/Town.mid").write_text("mine")
+        rm.install_package("rpgmaker-2000-rtp", self.download)
+        self.assertEqual(self.files(self.target), ["CharSet/Höld1.png", "Music/Town.mid"])
+        self.assertEqual((self.target / "Music/Town.mid").read_text(), "mine")
+
+    def test_something_else(self):
+        good, empty = self.download.read_bytes(), io.BytesIO()
+        zipfile.ZipFile(empty, "w").close()
+        for name, data in (("x.exe", b"MZ"), ("x.exe", good[:-900]), ("x.exe", good[:600]), ("x.zip", empty.getvalue()),
+                           ("x.exe", installer(self.FILES, "RPG MAKER 2003 Runtime Package")), ("x.zip", b"PK\3\4"),
+                           ("x.exe", installer({(None, "a"): b""}))):
+            (self.tmp / name).write_bytes(data)
+            with self.assertRaisesRegex(InputError, "isn't the official RTP installer for RPG Maker 2000"):
+                rm.install_package("rpgmaker-2000-rtp", self.tmp / name)
+            self.assertEqual(self.files(self.home), [])
+            self.assertFalse(self.target.exists())
+
+
+class BuildTests(Base):
+    PLAYER = '#!/bin/sh\npwd > "$HOME/got"\nfor a in "$@"; do printf "%s\\n" "$a" >> "$HOME/got"; done\n'
+
+    def setUp(self):
+        super().setUp()
+        contents = self.tmp / "EasyRPG Player.app/Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "MacOS/EasyRPG Player").write_text(self.PLAYER)
+        (contents / "MacOS/EasyRPG Player").chmod(0o755)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "EasyRPG Player"}))
+        (contents / "CodeResources").write_text("")
+        self.runtime = {"player": contents.parent, "rtp": None}
+
+    def build(self, game):
+        app = macapp.AppBuilder(self.tmp / "out" / f"{game.app_name}.app", game.app_name, game.title, "local.test")
+        rm.build(game, self.runtime, app, pipeline.Context(self.tmp, {}))
+        app.finish()
+        return app
+
+    def start(self, app, *args, change=lambda script: script):
+        """Run the app's program as Finder does: (its exit code, the player's folder and arguments)."""
+        script, got = app.macos / app.executable, self.home / "got"
+        script.write_text(change(script.read_text(encoding="utf-8")), encoding="utf-8")
+        got.unlink(missing_ok=True)
+        done = subprocess.run([str(script), *args], cwd="/", env={"HOME": str(self.home)}, capture_output=True,
+                              text=True)
+        self.assertEqual((done.stdout, done.stderr), ("", ""))
+        return done.returncode, got.read_text(encoding="utf-8").splitlines() if got.exists() else None
+
+    def test_the_app(self):
+        folder = self.make(have=(), maker=2003, exe=None)
+        for name in ("Play.exe", "Setup.exe", "helper.dll", "accord.dll", "Save01.lsd", "Save01.dyn", "readme.txt",
+                     "Thumbs.db", "run.bat", "Font/Font.fon"):
+            (folder / name).parent.mkdir(exist_ok=True)
+            (folder / name).write_bytes(ENGINE if name == "Play.exe" else b"?")
+        (folder / "readme.txt").chmod(0o444)
+        self.runtime["rtp"] = self.tmp / "free rtp"
+        self.runtime["rtp"].mkdir()
+        app = self.build(self.look(folder))
+        self.assertEqual(self.files(app.resources / "game"), [
+            "Font/Font.fon", "Map0001.lmu", "RPG_RT.exe", "RPG_RT.ini", "RPG_RT.ldb", "RPG_RT.lmt", "accord.dll",
+            "readme.txt"])
+        self.assertTrue(os.access(app.resources / "game/readme.txt", os.W_OK))
+        self.assertEqual(self.files(app.macos), ["The App", "start"])
+        self.assertFalse((app.contents / "CodeResources").exists())
+        info = macapp.info(app.path)
+        self.assertEqual((info["CFBundleExecutable"], info["LSMinimumSystemVersion"], info["LSArchitecturePriority"]),
+                         ("start", "11.0", ["arm64", "x86_64"]))
+        about = (app.resources / "About.txt").read_text(encoding="utf-8")
+        self.assertIn("General Public License", about)
+        self.assertIn("Creative Commons", about)
+        code, got = self.start(app, "--more")
+        self.assertEqual((code, got[0]), (0, str(app.resources)))
+        self.assertEqual(got[1:], [
+            "--project-path", "game", "--save-path", f"{self.support}/Saves/The App", "--config-path",
+            f"{self.support}/Profiles/The App", "--log-file", f"{self.home}/Library/Logs/Game Transfer/The App.log",
+            "--no-log-color", "--rtp-path", f"{self.support}/RTP/2003:rtp", "--more"])
+
+    def test_the_player_s_settings_are_kept(self):
+        app = self.build(self.look())
+        config = self.support / "Profiles/The App/config.ini"
+        self.start(app)
+        self.assertEqual(config.read_text(), rm.SETTINGS)
+        config.write_text("changed")
+        self.start(app)
+        self.assertEqual(config.read_text(), "changed")
+
+    def test_odd_names(self):
+        for i, name in enumerate(("Bob's \"App\" $HOME `id` $(id) & 100% \\ ~ ;", "It's ソフト $HOME `id`")):
+            game = self.look(name=str(i), names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
+            game.app_name = game.title = name
+            code, got = self.start(self.build(game))
+            self.assertEqual((code, got[4]), (0, f"{self.support}/Saves/{name}"))
+            self.assertEqual(got[-2:], ["--encoding", "ibm-943_P15A-2003"])
+            self.assertTrue(Path(got[4]).is_dir())
+
+    def test_the_folder_with_the_saves_is_gone(self):
+        game = self.look(title="It's \"夢\" $HOME".encode("cp932"), terms=JAPANESE, code_page="cp932")
+        app = self.build(game)
+        (self.home / "alert").write_text(self.PLAYER)
+        (self.home / "alert").chmod(0o755)
+        link, elsewhere = self.support / "Saves/The App", self.home / "other disk/saves"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(elsewhere)
+        code, got = self.start(app, change=lambda script: script.replace("/usr/bin/osascript", '"$HOME/alert"'))
+        self.assertEqual((code, got[-3:]), (1, ["", str(elsewhere), "It's \"夢\" $HOME"]))
+        self.assertIn("connect the disk", got[-4])
+        self.assertFalse(elsewhere.parent.exists() or (self.support / "Profiles").exists())
+        elsewhere.mkdir(parents=True)
+        self.assertEqual(self.start(app)[0], 0)
+        elsewhere.chmod(0o500)
+        self.addCleanup(elsewhere.chmod, 0o700)
+        self.assertEqual(self.start(app)[0], 1)
+
+
+class PlayingTests(Base):
+    def test_saves(self):
+        folder = self.make()
+        for name in ("Save02.lsd", "save01.LSD", "Save01.dyn", "Save.lgs", "Saved.txt"):
+            (folder / name).write_text("")
+        spec = rm.saves(self.look(folder))
+        self.assertEqual(spec.folder, "~/Library/Application Support/Game Transfer/Saves/The App")
+        self.assertEqual({p.name.lower() for p in spec.seed}, {"save.lgs", "save01.dyn", "save01.lsd", "save02.lsd"})
+
+    def test_the_messages_of_a_start(self):
+        spec = rm.boot(self.look())
+        started = ["[2026-12-26 14:02:38] Debug: Engine configured as: 2k=true 2k3=false MajorUpdated=true Eng=true",
+                   "[2026-12-26 14:02:39] Debug: Resolution changed to 320x240"]
+        for key, pattern, _text in spec.markers:
+            self.assertTrue(any(re.search(pattern, line) for line in started), key)
+        self.assertTrue(re.search(spec.failures[0][0], "Error: Couldn't find a database"))
+        self.assertFalse(any(re.search(spec.failures[0][0], line) for line in started))
+
+    def test_playing_without_converting(self):
+        folder = self.make(exe=None, have=())
+        (folder / "Play.exe").write_bytes(ENGINE)
+        before, runtime = self.files(folder), {"player": Path("/P.app"), "rtp": Path("/rtp")}
+        argv = rm.run(self.look(folder), runtime, "/saves", self.tmp / "work").argv
+        self.assertEqual(argv[:5], ["/P.app/Contents/MacOS/EasyRPG Player", "--project-path", str(folder),
+                                    "--save-path", "/saves"])
+        self.assertEqual(argv[-2:], ["--engine-path", "Play.exe"])
+        self.assertIn(f"{self.support}/RTP/2000:/rtp", argv)
+        self.assertEqual((self.support / "Profiles/The App/config.ini").read_text(), rm.SETTINGS)
+        self.assertEqual(self.files(folder), before)
+
+    def test_playing_with_garbled_names(self):
+        folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
+        right = self.files(folder)
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / path.name.encode("cp932").decode("cp437"))
+        before = self.files(folder)
+        argv = rm.run(self.look(folder), {"player": Path("/P.app"), "rtp": None}, "/saves", self.tmp / "work").argv
+        self.assertEqual(argv[2], str(self.tmp / "work/game"))
+        self.assertEqual((self.files(self.tmp / "work/game"), self.files(folder)), (right, before))
+
+
+@unittest.skipUnless(RUNTIMES and rm._player(RUNTIMES).is_dir(), "GAMETRANSFER_TEST_RUNTIMES has no EasyRPG Player")
+class RealPlayerTests(Base):
+    def test_convert_and_start(self):
+        """The whole way with the real player: it finds the pictures, whose names were garbled, and draws them."""
+        folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE, exe=None,
+                           title="夢の～ゲーム".encode("cp932"))
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / path.name.encode("cp932").decode("mac_roman"))
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
+        events = []
+        convert.convert(folder, self.tmp / "out", emit=events.append)
+        self.assertEqual((events[-1]["result"], events[-1]["evidence"]), ("built", "boot-tested"), events[-1])
+        self.assertEqual([e["state"] for e in events if e["event"] == "check" and e["name"] == "picture"], ["passed"])
+        log = next((self.tmp / "out").glob("*-test-mode/boot-test/console.txt")).read_text(encoding="utf-8")
+        self.assertIn("Loading game 夢の～ゲーム", log)
+        self.assertNotIn("Image not found", log)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,81 @@
+# Game Transfer · 通用游戏转换器
+
+把 Windows 小游戏变成 Mac 上双击就能玩的游戏。不装虚拟机，不用 Wine，也不用懂技术：把游戏拖进来，选“直接玩”或“转换成 Mac App”。
+
+> 只用于你自己拥有的游戏。转换结果里有游戏本身的内容，请自己留着玩，不要分享或上传。
+
+## 现在能做什么
+
+@@TABLE@@
+
+“已验证”的意思是：用真实游戏完整转换、启动过。“实验性”的意思是：功能写好了，也用测试工程跑通了，但还缺真实游戏的验证。
+
+## 怎么用
+
+### 图形界面
+
+```sh
+zsh app/build_app.sh                    # 第一次使用：编译 App（需要 Apple 的命令行工具：xcode-select --install）
+open app/build/GameTransfer.app
+```
+
+1. 把游戏的 `.exe` 或整个游戏文件夹拖进窗口。
+2. App 会认出它是用什么引擎做的，并列出还缺什么。
+3. 点“直接玩”马上开始；或点“转换成 Mac App”，得到一个以后双击就能打开的 `.app`（默认放在 `~/Applications/Games`）。
+4. 想把存档放到别的地方（移动硬盘、iCloud 云盘……）？在“存档”那一行选一个文件夹就行，转换前后都可以改，原来的存档会一起搬过去。
+
+界面有中文和英文，跟随系统语言，也可以在菜单里切换。
+
+### 命令行
+
+```sh
+./game-transfer check   "游戏文件夹或.exe"                       # 这是什么引擎？能转换吗？
+./game-transfer play    "游戏文件夹或.exe"                       # 不转换，直接玩
+./game-transfer convert "游戏文件夹或.exe" output                # 转换成 output/游戏名.app
+./game-transfer saves   "游戏.app"                               # 存档在哪里？
+./game-transfer saves   "游戏.app" --move-to "/Volumes/我的硬盘/存档"   # 换个地方放存档
+./game-transfer saves   "游戏.app" --default                     # 放回默认位置
+```
+
+转换时加 `--saves "文件夹"` 可以一开始就指定存档位置。
+
+第一次遇到某个引擎版本时，会从引擎的官方网站下载它的 Mac 版（几十到两百 MB，只下载一次，放在 `tools/`）。
+
+## 原理
+
+大多数小游戏由两部分组成：游戏自己的数据，和游戏引擎的 Windows 程序。数据本身不分平台，所以我们保留数据，把引擎换成同一版本的官方 Mac 版，再打包、签名成 Mac App。没有模拟，所以速度和原生游戏一样。
+
+每次转换后会自动试运行一次：断网、用空白的家目录、读不到你的文件，确认游戏真的能启动，再把结果写进报告。
+
+## 项目需求
+
+1. **通用**：一个工具处理各种引擎的 Windows 小游戏，自动识别，用户不需要知道引擎是什么。
+2. **直接能玩**：结果是普通的 Mac App，双击就开；也可以不转换直接运行。
+3. **先做好 RPG Maker**：全系列（2000 到 MZ）的转换和直接运行。
+4. **融合 Unity 转换**：并入已有的 game-porter 项目，用同一个界面、同一套命令。
+5. **存档可以自定义位置**：任何引擎都可以，随时能改，不丢存档。
+6. **安全**：原游戏只读不改；已有的文件和存档不覆盖、不删除；不破解任何加密或版权保护。
+7. **说实话**：做不到的明确说明原因和下一步；没有验证过的不说“支持”。
+8. **知识沉淀**：踩过的坑记在 [agent.md](agent.md)（英文），重大原则在 [CLAUDE.md](CLAUDE.md)，技术细节在 [docs/](docs/)。
+
+## 项目目标
+
+- **第一阶段（现在）**：RPG Maker 全系列、Godot、Unity 共用一套识别、转换、存档和检查流程。
+- **第二阶段**：用真实游戏逐个验证每个引擎，把“实验性”变成“已验证”；补上常见插件和字体的问题。
+- **第三阶段**：更多引擎。已经能认出但还不能转换的有：Ren'Py、KiriKiri、GameMaker、Wolf RPG Editor、NScripter、LÖVE、XNA/MonoGame、Electron 等。
+
+**不做的事**：不破解加密的游戏包，不绕过正版验证和反作弊，不分发任何游戏或引擎文件，不做大型 3D 商业游戏。
+
+## 目录
+
+| 位置 | 内容 |
+|---|---|
+| `game-transfer` | 命令行入口 |
+| `app/` | Mac 图形界面（SwiftUI） |
+| `converter/` | 识别、转换、运行、存档（Python 标准库，兼容 3.9） |
+| `engines/unity/` | 导入的 game-porter（Unity 转换），原样保留 |
+| `scripts/` | 维护脚本：更新 Unity 部分、编译 RPG Maker XP/VX/Ace 的运行时 |
+| `docs/` | 技术文档，按主题分开 |
+| `tools/`、`output/` | 下载的引擎和转换结果，不进版本库 |
+
+开发和测试见 [docs/testing.md](docs/testing.md)，整体结构见 [docs/architecture.md](docs/architecture.md)。

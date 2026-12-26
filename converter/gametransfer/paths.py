@@ -1,0 +1,73 @@
+"""Where things are. The converter runs from two places with the same layout below converter/:
+
+- a checkout: <repo>/converter/gametransfer, the Unity backend in <repo>/engines/unity, downloads in <repo>/tools/;
+- the standalone app: GameTransfer.app/Contents/Resources/converter/gametransfer. The app is signed and may be
+  read-only, so downloads and settings are in ~/Library/Application Support/Game Transfer.
+
+$GAMETRANSFER_DATA_DIR names another folder for downloads and settings. Everything is looked up when it is called.
+"""
+import json
+import os
+import pwd
+import stat
+import subprocess
+from pathlib import Path
+
+CONVERTER = Path(__file__).resolve().parents[1]
+ROOT = CONVERTER.parent  # the checkout, or the standalone app's Contents/Resources
+
+
+def real_home():
+    """The user's home folder from the user database, not $HOME (tests and test starts change that)."""
+    return Path(os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir))
+
+
+def expand(folder, home=None):
+    """"~/..." as a path below `home` (default: $HOME, as every Mac program sees it)."""
+    text = str(folder)
+    if text == "~" or text.startswith("~/"):
+        return Path(home or os.environ.get("HOME") or real_home()) / text[2:]
+    return Path(text)
+
+
+def shown(path, home=None):
+    """A path as messages show it: with ~ for the home folder."""
+    path, home = Path(path), Path(home or os.environ.get("HOME") or real_home())
+    try:
+        return "~/" + path.relative_to(home).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def unlock(copy):
+    """Files from a CD are read-only, and Finder can lock files. A copy of one must be neither: an app has to be signed
+    and may be deleted, and a game writes to its saves. Never use this on the user's own files."""
+    state = os.lstat(copy)
+    if stat.S_ISDIR(state.st_mode) or state.st_flags & stat.UF_IMMUTABLE or not state.st_mode & stat.S_IWUSR:
+        subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(copy)], capture_output=True)
+        subprocess.run(["/bin/chmod", "-R", "u+rwX", str(copy)], capture_output=True)
+
+
+def data_dir():
+    value = os.environ.get("GAMETRANSFER_DATA_DIR", "").strip()
+    if value:
+        return Path(value).expanduser().absolute()
+    if any(part.endswith(".app") for part in ROOT.parts):
+        return real_home() / "Library/Application Support/Game Transfer"
+    return ROOT / "tools"
+
+
+def runtimes_dir():
+    """The cache of downloaded Mac engines. It can be deleted at any time."""
+    return data_dir() / "runtimes"
+
+
+def unity_dir():
+    """The imported game-porter (engines/unity)."""
+    return Path(os.environ.get("GAMETRANSFER_UNITY_DIR") or ROOT / "engines" / "unity")
+
+
+def load_config(path=None):
+    """The settings: <data folder>/settings.json, or {} when there is none."""
+    path = Path(path) if path else data_dir() / "settings.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}

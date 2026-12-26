@@ -1,0 +1,53 @@
+# Unity games: the imported game-porter
+
+`engines/unity/` is an unchanged export of the user's own project **game-porter** (commit in `engines/unity.commit`).
+Everything about converting Unity games is documented there: start with `engines/unity/README.md`, details in
+`engines/unity/converter/README.md`. This page only covers how it is tied in.
+
+## Rules
+
+- **Never edit files in `engines/unity/`.** Fix Unity bugs in the game-porter repository, commit there, then run
+  `zsh scripts/update_unity.sh <game-porter checkout>`. The script takes only committed work, refuses to run when
+  something in `engines/unity/` was changed here, and records the commit.
+- Its helper programs are built once with `zsh engines/unity/setup.sh` into `engines/unity/tools/` (not tracked, about
+  32 MB, needs Apple's Command Line Tools and internet). Set `PYTHON=<path>` when the default `python3` is broken
+  (agent.md, "Python").
+
+## The bridge
+
+`converter/gametransfer/engines/unity.py` recognises a Unity game (a `*_Data` folder with `globalgamemanagers` or
+`data.unity3d`) and hands the rest to `python3 -m gameport.preflight` / `gameport.convert` in a process of its own:
+
+- game-porter needs Python 3.10 (3.11 for IL2CPP games); the rest of this project runs on 3.9. `python.py` finds a
+  Python that works by trying it. `$GAMETRANSFER_UNITY_PYTHON` chooses one.
+- Its events and exit codes are the protocol of the whole project ([app-protocol.md](app-protocol.md)), so they pass
+  through unchanged; the bridge only adds `saves` to the `done` event.
+- Ctrl-C and SIGTERM are passed on as SIGINT. game-porter then removes what it made and sends its own `done`.
+- Data (downloaded Unity players, Steam and FMOD packages, `local.json`): `engines/unity/tools/` in a checkout,
+  `~/Library/Application Support/Game Transfer/unity/` for the standalone app (`$GAMEPORT_DATA_DIR`).
+
+There is no "play without converting" for Unity games: the shaders have to be translated first.
+
+## Saves
+
+Unity's save folder can't be chosen, so the converter links it ([saves.md](saves.md)):
+
+| Unity | Folder below `~/Library/Application Support/` |
+|---|---|
+| 6000.0 | the app's bundle identifier, `local.gameporting.<company>.<product>` |
+| others | `<company>/<product>` |
+| older games that already have it | `unity.<company>.<product>` |
+
+After a conversion the folder is taken from the test start (where the game really wrote). `PlayerPrefs` are a file in
+`~/Library/Preferences`, which can't be linked: macOS replaces the file when it saves.
+
+## What is proven
+
+game-porter's own table of tested games is in `engines/unity/README.md`. In this project:
+
+- the import passes game-porter's test suite (docs/testing.md names the known exceptions);
+- the bridge is tested with a stand-in process: events, exit codes, cancelling, save folders (`tests/test_unity.py`);
+- `check` was run on a real Windows game (Unity 6000.3.10f1, Mono, an MIT-licensed one from GitHub): ready to convert;
+- a game of Unity 2019.3 is refused with the reason, as it should be.
+
+**No Unity game was converted from start to end through this project yet.** Do that before calling it "supported" here.

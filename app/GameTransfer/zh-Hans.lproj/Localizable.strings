@@ -1,0 +1,137 @@
+/* Simplified Chinese. The keys are the English texts in the code; app/tests/strings.py finds missing and unused ones.
+   Same words as the converter's own texts (converter/gametransfer/languages/): 存档, 转换, 试运行, 测试模式. */
+
+/* Choosing a game */
+"Drop a Windows game here" = "把 Windows 游戏拖到这里";
+"Its .exe file, or the folder it is in." = "它的 .exe 文件，或它所在的文件夹。";
+"Choose Game…" = "选择游戏…";
+"Game Transfer knows games made with Godot, RPG Maker and Unity. It looks at the game first and tells you whether it can be converted." = "Game Transfer 认识用 Godot、RPG Maker 和 Unity 做的游戏。它会先查看游戏，再告诉你能不能转换。";
+"Choose the Windows game: its .exe file or the folder it is in." = "选择 Windows 游戏：它的 .exe 文件，或它所在的文件夹。";
+"Choose…" = "选择…";
+"Choose" = "选择";
+"Experimental" = "实验性";
+"Support for this engine is new. The game may not start, or parts of it may not work." = "对这个引擎的支持还很新：游戏可能启动不了，或者有些部分不能正常工作。";
+"Play Now" = "直接玩";
+"Plays the Windows game right away, without making an app." = "不做成 App，马上开始玩这个 Windows 游戏。";
+"Convert to Mac App" = "转换成 Mac App";
+"Convert Anyway" = "仍然转换";
+
+/* What the game needs */
+"What this game needs" = "这个游戏需要什么";
+"This game can't be converted" = "这个游戏不能转换";
+"Check Again" = "重新检查";
+"Looking at the game…" = "正在查看游戏…";
+"Nothing else is needed." = "不需要别的东西。";
+"Problem" = "问题";
+"Ready" = "就绪";
+"Missing" = "缺少";
+"Not possible" = "做不到";
+"Warning" = "提醒";
+"Not needed" = "不需要";
+"%lld unknown Windows plug-ins (features that need them may not work)" = "%lld 个未知的 Windows 插件（需要它们的功能可能不能用）";
+"%lld warnings" = "%lld 条提醒";
+"1 Windows helper that a Mac doesn't need" = "1 个 Mac 上用不到的 Windows 组件";
+"%lld Windows helpers that a Mac doesn't need" = "%lld 个 Mac 上用不到的 Windows 组件";
+"Convert anyway, without the missing parts" = "仍然转换，不包含缺少的部分";
+"What needs them, such as sound or Steam, won't work in the Mac app." = "需要它们的功能（例如声音或 Steam）在 Mac App 里不能用。";
+"Download…" = "下载…";
+"Learn More…" = "了解更多…";
+"Choose the package you downloaded (%@)." = "选择你下载的文件包（%@）。";
+"Add" = "添加";
+"Adding the package…" = "正在添加文件包…";
+"Added %@." = "已添加 %@。";
+"%@ couldn't be added" = "无法添加 %@";
+"Get Python…" = "下载 Python…";
+
+/* Where things go */
+"Put the Mac app in" = "Mac App 放在";
+"Choose where to put the Mac app." = "选择把 Mac App 放在哪里。";
+"Test-start the Mac app after converting" = "转换后试运行一次 Mac App";
+"A window opens for a few seconds. The test is protected, so it can't change your saves." = "会弹出窗口几秒钟。试运行受到保护，不会改动你的存档。";
+
+/* Saves */
+"Game saves" = "游戏存档";
+"Saves:" = "存档：";
+"Choose Folder…" = "选择文件夹…";
+"Move Saves…" = "移动存档…";
+"Open Folder" = "打开文件夹";
+"Use Default" = "改回默认";
+"Will be used from the next time you play or convert." = "下次玩或转换时开始使用。";
+"The normal place for this game. There are no saves yet." = "这个游戏的默认位置，还没有存档。";
+"The normal place for this game. 1 file is there." = "这个游戏的默认位置，里面有 1 个文件。";
+"The normal place for this game. %lld files are there." = "这个游戏的默认位置，里面有 %lld 个文件。";
+"The folder you chose. There are no saves yet." = "你选择的文件夹，还没有存档。";
+"The folder you chose. 1 file is there." = "你选择的文件夹，里面有 1 个文件。";
+"The folder you chose. %lld files are there." = "你选择的文件夹，里面有 %lld 个文件。";
+"This folder can't be reached now. Connect its disk, or choose another place." = "现在访问不到这个文件夹。请接上它所在的磁盘，或换一个位置。";
+"Choose where to keep the saves of “%@”. The game gets a folder of its own in there." = "选择《%@》的存档放在哪里。会在里面给这个游戏单独建一个文件夹。";
+"Nothing can be written into “%@”. Choose another folder." = "无法写入“%@”。请换一个文件夹。";
+"The folder isn't there yet. The game makes it when it saves for the first time." = "这个文件夹还不存在。游戏第一次存档时会创建它。";
+"The save folder couldn't be read or changed" = "无法读取或更改存档文件夹";
+
+/* Converting and playing */
+"Converting “%@”…" = "正在转换《%@》…";
+"Getting “%@” ready…" = "正在准备《%@》…";
+"Starting…" = "正在开始…";
+"Stopping…" = "正在停止…";
+"Cancel" = "取消";
+"Details" = "详细信息";
+"“%@” is running" = "《%@》正在运行";
+"It has its own window. You can close this one; the game keeps running." = "游戏有自己的窗口。关掉这个窗口，游戏也会继续运行。";
+"Stop Game" = "停止游戏";
+"Closes it right away, so save in the game first." = "会立即关闭，请先在游戏里存档。";
+"“%@” was closed." = "《%@》已关闭。";
+"Stopped before the game started." = "已停止，游戏还没有启动。";
+"The conversion was cancelled." = "转换已取消。";
+"The conversion was cancelled. The output folder may contain unfinished files." = "转换已取消。输出文件夹里可能有没做完的文件。";
+"The game was closed." = "游戏已关闭。";
+
+/* Quitting */
+"“%@” is still running" = "《%@》还在运行";
+"Quitting Game Transfer closes the game. What wasn't saved in the game is lost." = "退出 Game Transfer 会关闭游戏，没有存档的进度会丢失。";
+"Keep Playing" = "继续玩";
+"The conversion isn't finished" = "转换还没有完成";
+"Quitting Game Transfer stops it. You can start it again later." = "退出 Game Transfer 会停止转换，以后可以重新开始。";
+"Keep Converting" = "继续转换";
+"Quit" = "退出";
+
+/* The result */
+"What was done" = "做了什么";
+"Checks on this Mac" = "在这台 Mac 上的检查";
+"Passed" = "通过";
+"Failed" = "未通过";
+"Not available" = "无法检查";
+"Skipped" = "已跳过";
+"What to know" = "需要知道的";
+"Next steps" = "接下来";
+"Open Game" = "打开游戏";
+"Show in Finder" = "在访达中显示";
+"Play in Test Mode" = "用测试模式玩";
+"Plays with separate, empty saves. Your own saves stay as they are." = "使用单独的空存档，不会动你自己的存档。";
+"Report" = "报告";
+"Convert Another Game" = "转换别的游戏";
+"Back" = "返回";
+"The Mac app was made" = "Mac App 已经做好";
+"The conversion couldn't start" = "转换没能开始";
+"The conversion stopped unexpectedly" = "转换意外停止了";
+"This game couldn't be converted" = "这个游戏没能转换";
+"The game couldn't be started" = "游戏没能启动";
+"This game couldn't be played" = "这个游戏没能运行";
+"Playing stopped unexpectedly" = "游戏意外停止了";
+"The converter quit before it finished. Open Details to see what it reported." = "转换程序没有完成就退出了。打开“详细信息”可以看到它的输出。";
+
+/* Open Game, when there already are saves */
+"“%@” already has saves on this Mac" = "这台 Mac 上已经有《%@》的存档";
+"This game already has saves on this Mac" = "这台 Mac 上已经有这个游戏的存档";
+"Found:\n%@\n\nThe Mac app may use the same saves, and playing changes them. Back them up first if you want to keep them as they are." = "找到：\n%@\n\n做好的 Mac App 可能会使用这些存档，玩的时候会改动它们。想原样保留的话，请先备份。";
+"Found:\n%@\n\nThe Mac app may use the same saves, and playing changes them. Test mode plays with separate, empty saves and leaves yours as they are." = "找到：\n%@\n\n做好的 Mac App 可能会使用这些存档，玩的时候会改动它们。测试模式使用单独的空存档，不会动你原来的存档。";
+"Play With My Saves" = "用我的存档玩";
+
+/* Problems with the converter itself */
+"Game Transfer needs Python 3.9 or newer, and this Mac has none. Install it from python.org, then choose Check Again." = "Game Transfer 需要 Python 3.9 或更新的版本，但这台 Mac 上没有。请从 python.org 安装，然后点“重新检查”。";
+"Game Transfer needs Python 3.9 or newer, and none on this Mac works. Install it from python.org, then choose Check Again. Tried: %@" = "Game Transfer 需要 Python 3.9 或更新的版本，但这台 Mac 上的都不能用。请从 python.org 安装，然后点“重新检查”。试过：%@";
+"The converter wasn't found at %@ (set by GAMETRANSFER_CONVERTER_PATH)." = "在 %@ 没有找到转换程序（由 GAMETRANSFER_CONVERTER_PATH 指定）。";
+"The converter's files couldn't be found. Build Game Transfer again with app/build_app.sh." = "找不到转换程序的文件。请用 app/build_app.sh 重新编译 Game Transfer。";
+"The check of this game didn't finish" = "没能完成对这个游戏的检查";
+"%@ (exit code %lld): %@" = "%@（退出代码 %lld）：%@";
+"%@ (exit code %lld)." = "%@（退出代码 %lld）。";

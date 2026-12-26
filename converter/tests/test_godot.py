@@ -1,0 +1,678 @@
+"""Godot: packs made up here in every format, alone and in an .exe, as Godot's own exporters write them. No game files,
+no network, no engine. GAMETRANSFER_TEST_GODOT_GAME names a real game to read as well; with GAMETRANSFER_TEST_RUNTIMES
+(a runtimes cache) it is also started for some seconds, with an empty home folder."""
+import hashlib
+import io
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+import fixtures
+from gametransfer import detect, macapp, pipeline, run
+from gametransfer.engines import godot
+from gametransfer.godot_pck import ENCRYPTED, FILE_ENCRYPTED, FILE_REMOVED, RELATIVE, NoPack, Pack, PackError, Settings
+from gametransfer.model import Source, ToolError
+from gametransfer.remotezip import RemoteZipError
+
+# (engine version, pack format, pack flags): what the official exporters write into an .exe
+KINDS = [((3, 0, 6), 1, 0), ((3, 6, 3), 1, 0), ((4, 0, 4), 2, 0), ((4, 2, 2), 2, 0), ((4, 3, 0), 2, RELATIVE),
+         ((4, 4, 1), 2, RELATIVE), ((4, 5, 2), 3, RELATIVE), ((4, 6, 1), 3, RELATIVE), ((4, 8, 0), 4, RELATIVE)]
+
+
+# ---- making packs ---------------------------------------------------------------------------------------------------
+def variant(value, major):
+    def text(s):
+        data = s.encode()
+        return struct.pack("<I", len(data)) + data + bytes(-len(data) % 4)
+    if isinstance(value, bool):
+        return struct.pack("<II", 1, value)
+    if isinstance(value, int):
+        return struct.pack("<Ii", 2, value)
+    if isinstance(value, float):
+        return struct.pack("<I", 3 | 1 << 16) + struct.pack("<d", value)
+    if isinstance(value, str):
+        return struct.pack("<I", 4) + text(value)
+    return struct.pack("<II", 34 if major >= 4 else 23, len(value)) + b"".join(map(text, value))
+
+
+def project(values, major=4):
+    out = b"ECFG" + struct.pack("<I", len(values))
+    for key, value in values.items():
+        key, value = key.encode(), variant(value, major)
+        out += struct.pack("<I", len(key)) + key + struct.pack("<I", len(value)) + value
+    return out
+
+
+def pack(files, kind=KINDS[-2], at=0, file_flags=(), pack_flags=0, md5=None):
+    """A pack that begins at byte `at` of the file it is in. file_flags: {name: flags}."""
+    version, number, flags = kind
+    flags, file_flags = flags | pack_flags, dict(file_flags)
+    head = b"GDPC" + struct.pack("<4I", number, *version)
+    places, body = [], b""
+    for data in files.values():
+        body += bytes(-len(body) % 32)
+        places.append(len(body))
+        body += data
+
+    def directory(base):
+        out = struct.pack("<I", len(files))
+        for (name, data), place in zip(files.items(), places):
+            path = (name if number >= 3 else "res://" + name).encode()
+            path += bytes(-len(path) % 4)  # the length counts the filling as well
+            out += struct.pack("<I", len(path)) + path + struct.pack("<QQ", base + place, len(data))
+            out += md5 or hashlib.md5(data).digest()
+            out += struct.pack("<I", file_flags.get(name, 0)) if number >= 2 else b""
+        return out
+    length = len(directory(0))
+    if number == 1:
+        start = (84 + length + 31) // 32 * 32
+        return (head + bytes(64) + directory(at + start)).ljust(start, b"\0") + body
+    if number == 2:
+        start = (96 + length + 31) // 32 * 32
+        base = start if flags & RELATIVE else at + start
+        return (head + struct.pack("<IQ", flags, base) + bytes(64) + directory(0)).ljust(start, b"\0") + body
+    body += bytes(-len(body) % 32)
+    return (head + struct.pack("<IQQ", flags, 128, 128 + len(body)) + bytes(64)).ljust(128, b"\0") + body + directory(0)
+
+
+def embedded(files, kind=KINDS[-2], program=None, signature=b"", **more):
+    """An .exe with the pack behind it, as "Embed PCK" makes it; signature: the program was signed after that."""
+    exe = program or fixtures.exe(sections=[("pck", bytes(8))])
+    exe += bytes(-len(exe) % 8)
+    made = pack(files, kind, at=len(exe), **more)
+    made += bytes(-(len(made) + 12) % 8)
+    whole = exe + made + struct.pack("<Q", len(made)) + b"GDPC"
+    if signature:
+        whole += bytes(-len(whole) % 8)
+        at = struct.unpack_from("<I", whole, 0x3C)[0] + 24 + 112 + 4 * 8  # the fifth directory: certificates
+        whole = whole[:at] + struct.pack("<II", len(whole), len(signature)) + whole[at + 8:] + signature
+    return whole
+
+
+def game(kind=KINDS[-2], more=(), **files):
+    """The files of a small game. more: further project settings; files: name with __ for / and ___ for . """
+    major = kind[0][0]
+    values = {"application/config/name": "Small: game", "application/run/main_scene": "res://main.tscn"}
+    values.update(more)
+    out = {"main.tscn.remap": b'[remap]\n\npath="res://.godot/exported/1/export-ab-main.scn"\n',
+           ".godot/exported/1/export-ab-main.scn": b"RSRC" + bytes(100), "project.binary": project(values, major)}
+    out.update({name.replace("___", ".").replace("__", "/"): data for name, data in files.items()})
+    return out
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        self.temp = Path(os.path.realpath(tempfile.mkdtemp()))
+        self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
+        cache = mock.patch.dict(os.environ, {"GAMETRANSFER_DATA_DIR": str(self.temp / "data")})
+        cache.start()
+        self.addCleanup(cache.stop)
+
+    def file(self, name, data):
+        path = self.temp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def identify(self, path):
+        found, backend = detect.identify(path)
+        self.assertIs(backend, godot)
+        return found
+
+    def problem(self, path):
+        found = self.identify(path)
+        self.assertEqual(len(found.problems), 1, found.problems)
+        return found.problems[0]
+
+
+# ---- godot_pck.py ---------------------------------------------------------------------------------------------------
+class PackTests(Files):
+    FILES = game(a__B___TXT="ä".encode() * 5000, empty=b"")
+
+    def test_every_format_alone_and_in_a_program(self):
+        for kind in KINDS:
+            alone, exe = self.file("a.pck", pack(self.FILES, kind)), self.file("a.exe", embedded(self.FILES, kind))
+            for path in (alone, exe):
+                with self.subTest(kind=kind, file=path.name), Pack(path) as found:
+                    self.assertEqual((found.version, found.format, found.embedded), (kind[0], kind[1], path == exe))
+                    self.assertEqual({n: found.read(n) for n in found.names()}, self.FILES)
+                    self.assertEqual((found.damaged(), found.checkable(), found.linkable), ([], len(self.FILES), True))
+                    self.assertEqual(found.names(".txt", ".scn"), [".godot/exported/1/export-ab-main.scn", "a/B.TXT"])
+                    self.assertEqual(found.settings().get("application/config/name"), "Small: game")
+                    self.assertEqual(found.resolve("res://main.tscn"), ".godot/exported/1/export-ab-main.scn")
+                    self.assertEqual(found.read("a/B.TXT", 4), "ää".encode())
+                    self.assertIsNone(found.read("nothing"))
+
+    def test_taking_a_pack_out_of_a_program(self):
+        """It has to be the pack the engine would have written as a file of its own: also its places are the same."""
+        for kind in KINDS:
+            with self.subTest(kind=kind):
+                exe, out, steps = self.file("a.exe", embedded(self.FILES, kind)), self.temp / "out.pck", []
+                with Pack(exe) as found:
+                    found.write(out, lambda done, total: steps.append((done, total)))
+                    plain = bytes(found.data[found.start:found.end])
+                self.assertEqual(out.read_bytes().rstrip(b"\0"), pack(self.FILES, kind).rstrip(b"\0"))
+                self.assertEqual(out.read_bytes() == plain, kind[0] >= (4, 3))  # older ones can't just be cut out
+                self.assertEqual(steps[-1], (len(plain), len(plain)))
+
+    def test_a_program_that_was_signed_after_the_export(self):
+        for size in (1, 2, 3):  # behind the pack there may be some filling
+            files = dict(self.FILES, last=b"x" * size)
+            for kind in (KINDS[1], KINDS[7]):
+                with Pack(self.file("a.exe", embedded(files, kind, signature=b"certificate" * 9))) as found:
+                    self.assertEqual({n: found.read(n) for n in found.names()}, files)
+                    self.assertFalse(found.linkable)  # the engine looks for the pack at the very end of a file
+
+    def test_damage(self):
+        exe = embedded(self.FILES)
+        at = exe.index("ä".encode() * 100)
+        with Pack(self.file("a.exe", exe[:at] + b"?" + exe[at + 1:])) as found:
+            self.assertEqual(found.damaged(threads=2), ["a/B.TXT"])
+        with Pack(self.file("a.pck", pack(self.FILES, md5=bytes(16)))) as found:  # as Godot 3's PCKPacker does
+            self.assertEqual((found.damaged(), found.checkable()), ([], 0))
+
+    def test_not_a_pack(self):
+        whole = pack(self.FILES)
+        for name, data, error in (("a.exe", fixtures.exe(), NoPack), ("a.pck", b"AKPK" + bytes(99), NoPack),
+                                  ("b.pck", b"", NoPack), ("c.pck", whole[:300], PackError),
+                                  ("d.pck", whole[:25], PackError), ("e.pck", whole[:-9], PackError),
+                                  ("f.pck", b"GDPC" + struct.pack("<4I", 9, 5, 0, 0) + bytes(99), PackError)):
+            with self.subTest(name), self.assertRaises(PackError) as caught:
+                Pack(self.file(name, data))
+            self.assertIs(type(caught.exception), error)
+
+    def test_files_that_cant_be_read(self):
+        flags = {"a/B.TXT": FILE_ENCRYPTED, "empty": FILE_REMOVED}
+        with Pack(self.file("a.pck", pack(self.FILES, file_flags=flags))) as found:
+            self.assertEqual([found.read("a/B.TXT"), found.read("empty")], [None, None])
+            self.assertEqual(found.damaged(), [])
+        with Pack(self.file("a.pck", pack({}, pack_flags=ENCRYPTED))) as found:
+            self.assertEqual((found.encrypted, found.names(), found.settings()), (True, [], None))
+            with self.assertRaises(PackError):
+                found.write(self.temp / "out.pck")
+
+    def test_uid_of_the_main_scene(self):
+        uid, path = "uid://c5tt0cv6w1b2h", b"res://main.tscn"
+        number = 0
+        for char in uid[6:]:
+            number = number * 34 + (ord(char) - 97 if char >= "a" else ord(char) - 48 + 25)
+        table = struct.pack("<I", 2) + struct.pack("<QI", 7, 1) + b"x" + struct.pack("<QI", number, len(path)) + path
+        with Pack(self.file("a.pck", pack(game(___godot__uid_cache___bin=table)))) as found:
+            self.assertEqual(found.path_of(uid), "main.tscn")
+            self.assertEqual(found.resolve(uid), ".godot/exported/1/export-ab-main.scn")
+            self.assertEqual([found.resolve("uid://a"), found.resolve("uid://!"), found.resolve("")], [None] * 3)
+
+    def test_settings(self):
+        values = {"_custom_features": "product, demo", "a": True, "b": -5, "c": 1.5, "d": "とう", "e": ["x", "yy"],
+                  "s": "plain", "s.windows": "no", "s.macos": "first", "s.demo": "last"}
+        for major, chosen in ((4, "first"), (3, "last")):
+            found = Settings(project(values, major), major)
+            self.assertEqual([found.get(k) for k in "abcde"], [True, -5, 1.5, "とう", ["x", "yy"]])
+            self.assertEqual((found.custom, found.get("s"), found.get("t", 7)), (["product", "demo"], chosen, 7))
+        self.assertEqual(Settings(project(values)[:-9], 4).get("s.macos"), "first")  # cut off: what is there is used
+
+
+# ---- recognising ----------------------------------------------------------------------------------------------------
+class RecogniseTests(Files):
+    def test_the_ways_a_game_can_come(self):
+        whole, only_program = embedded(game()), fixtures.exe(sections=[("pck", bytes(8))])
+        one = self.file("one/Small.exe", whole)
+        self.file("one/readme.txt", b"")
+        two = self.file("two/Small.exe", only_program)
+        beside = self.file("two/Small.pck", pack(game()))
+        wrapper = self.file("two/Small.console.exe", fixtures.exe())
+        self.file("two/libfoo.dll", b"")
+        three = self.file("three/data.pck", pack(game()))
+        for path, exe, data in ((one, one, one), (one.parent, one, one), (two, two, beside), (beside, two, beside),
+                                (two.parent, two, beside), (wrapper, two, beside), (three, None, three),
+                                (three.parent, None, three)):
+            with self.subTest(str(path.relative_to(self.temp))):
+                found = self.identify(path)
+                self.assertEqual((found.exe, found.facts["pack"], found.problems), (exe, str(data), []))
+                self.assertEqual((found.title, found.engine_version, found.support),
+                                 ("Small: game", "4.6.1", "experimental"))
+                self.assertEqual(found.app_name, "Small" if exe else "Small game")
+                self.assertFalse(found.whole_folder)  # a single .exe may lie among other downloads
+
+    def test_not_godot(self):
+        for name, data in (("a/Game.exe", fixtures.exe()), ("b/music.pck", b"AKPK" + bytes(99)), ("c/Game.exe", b"")):
+            self.assertIsNone(godot.inspect(Source(self.file(name, data))), name)
+
+    def test_what_the_program_tells(self):
+        for text, version, template, build in (
+                (b"v4.6.1.stable.official\0", "4.6.1", "4.6.1-stable", "official"),
+                (b"\x004.3.rc2.custom_build\0", "4.3 rc2", "4.3-rc2", "custom_build"),
+                (b"\x004.2.rc.custom_build\0", "4.2", "4.2-stable", "custom_build"),  # made between two releases
+                (b"\x003.5.3.stable.mono.official\0", "3.5.3", "3.5.3-stable", "official")):
+            exe = fixtures.exe(sections=[(".rdata", b"1.2.3.stable.x " + text), ("pck", bytes(8))],
+                               imports=["KERNEL32.dll", "steam_api64.dll"],
+                               version={"ProductName": "Small", "CompanyName": "Me"})
+            found = self.identify(self.file("a.exe", embedded(game(), program=exe)))
+            self.assertEqual((found.engine_version, found.facts["template"], found.facts["build"], found.facts["steam"],
+                              found.company), (version, template, build, True, "Me"))
+
+    def test_title_without_a_name_in_the_project(self):
+        files = game(more={"application/config/name": ""})
+        for product, title in (("Real title", "Real title"), ("Godot Engine", "my_game")):
+            exe = fixtures.exe(sections=[("pck", bytes(8))], version={"ProductName": product})
+            found = self.identify(self.file("my_game.exe", embedded(files, program=exe)))
+            self.assertEqual(found.title, title)
+            self.assertEqual(godot.saves(found).folder[-34:], "/Godot/app_userdata/[unnamed project]"[-34:])
+        self.assertEqual(self.identify(self.file("Godot Engine.pck", pack(files))).title, "Godot Engine")
+
+    def test_games_that_cant_be_converted(self):
+        old, new = KINDS[1], KINDS[7]
+        cases = [
+            ("encrypted", pack({}, pack_flags=ENCRYPTED)),
+            ("encrypted", pack(game(a___gd=b"x"), file_flags={"a.gd": FILE_ENCRYPTED})),
+            ("encrypted", pack(game(old, a___gde=b"x"), old)),
+            ("C#", pack(game(a___cs=b"\n"), new)),
+            ("C#", pack(game(more={"application/config/features": ["4.2", "C#"]}), new)),
+            ("C#", pack(game(old, ___mono__assemblies__Release__a___dll=b"x"), old)),
+            ("Godot 2", pack(game(old), ((2, 1, 6), 0, 0))),
+            ("only extra files", pack({"a.txt": b"x"})),
+            ("can't be read", pack(game())[:-9]),
+            ("can't be read", b"GDPC" + struct.pack("<4I", 5, 4, 9, 0) + bytes(99)),
+        ]
+        for word, data in cases:
+            with self.subTest(word):
+                self.assertIn(word, self.problem(self.file("a.pck", data)))
+        self.assertIn("Alone.pck", self.problem(self.file("x/Alone.exe", fixtures.exe(sections=[("pck", b"")]))))
+        self.assertIn("double precision", self.problem(self.file("a.exe", embedded(game(), program=fixtures.exe(
+            sections=[(".rdata", b"\x004.6.1.stable.double.custom_build\0")])))))
+
+    def test_folder_with_more_than_one(self):
+        self.file("a.exe", embedded(game()))
+        self.file("extra.pck", pack({"a.txt": b"x"}))
+        self.assertEqual(self.identify(self.temp).problems, [])  # an extra pack isn't a second game
+        self.file("b.exe", embedded(game(more={"application/config/name": "Other"})))
+        self.assertIn("a.exe, b.exe", self.problem(self.temp))
+        self.assertEqual(self.identify(self.temp / "b.exe").title, "Other")
+
+    def test_facts_from_the_project(self):
+        def facts(kind, **more):
+            return self.identify(self.file("a.pck", pack(game(kind, more={k.replace("__", "/"): v for k, v in
+                                                                         more.items()}), kind))).facts
+        old, new = facts(KINDS[1]), facts(KINDS[7])
+        self.assertEqual((old["renderer"], new["renderer"]), ("GLES3", "forward_plus"))
+        self.assertEqual(new["main_scene"], ["res://main.tscn", "res://.godot/exported/1/export-ab-main.scn"])
+        self.assertFalse(old["microphone"] or new["microphone"])
+        self.assertTrue(facts(KINDS[1], audio__enable_audio_input=True)["microphone"])
+        self.assertTrue(facts(KINDS[7], audio__driver__enable_input=True)["microphone"])
+        sharp, size, stretch = "every_pixel", "display__window__size__", "display__window__stretch__mode"
+        self.assertFalse(old[sharp] or new[sharp])
+        self.assertTrue(facts(KINDS[1], display__window__dpi__allow_hidpi=True)[sharp])  # chosen by its makers
+        for more, wanted in (({size + "mode": 3}, False), ({size + "mode": 3, stretch: "canvas_items"}, True),
+                             ({stretch: "canvas_items"}, False), ({size + "viewport_width": 1920}, True),
+                             ({size + "viewport_height": 1080, "display__window__dpi__allow_hidpi": False}, False),
+                             ({size + "viewport_width": 1920, size + "window_width_override": 1280}, False)):
+            self.assertEqual(facts(KINDS[7], **more)[sharp], wanted, more)
+
+
+# ---- the checklist --------------------------------------------------------------------------------------------------
+class NeedsTests(Files):
+    def needs(self, files, kind=KINDS[7], program=None):
+        found = self.identify(self.file("a.exe", embedded(files, kind, program=program)))
+        with mock.patch.object(godot, "_editors_copy", lambda facts: None):
+            return {need.id: need for need in godot.needs(found, {})}
+
+    def test_the_mac_program(self):
+        needs = self.needs(game())
+        self.assertEqual(list(needs), ["engine"])
+        self.assertIn("downloaded once (about 126 MB)", needs["engine"].summary)
+        self.assertFalse(needs["engine"].blocking)
+        self.file("data/runtimes/godot/4.6.1-stable/godot", b"1234")
+        self.file("data/runtimes/godot/4.6.1-stable/runtime.json", b'{"size": 4, "sha256": "x"}')
+        self.assertIn("on this Mac already", self.needs(game())["engine"].summary)
+        self.file("data/runtimes/godot/4.6.1-stable/godot", b"123")  # cut off
+        self.assertIn("downloaded", self.needs(game())["engine"].summary)
+
+    def test_rosetta(self):
+        for kind, wanted in ((((3, 2, 3), 1, 0), True), (((3, 3, 0), 1, 0), False)):
+            for there in (True, False):
+                with mock.patch.object(godot, "ROSETTA", self.temp if there else self.temp / "nothing"):
+                    need = self.needs(game(kind), kind).get("rosetta")
+                self.assertEqual(bool(need), wanted)
+                if need:
+                    self.assertEqual((need.status, need.overridable, bool(need.action)),
+                                     ("ready", False, False) if there else ("missing", False, True))
+
+    def test_parts_without_a_mac_version(self):
+        text = (b'[configuration]\nentry_symbol = "x"\n\n[libraries]\nwindows.debug.x86_64 = "res://steam.debug.dll"\n'
+                b'windows.release.x86_64 = "res://bin/steam.dll"\nmacos.release = "res://bin/steam.framework"\n')
+        mac_only = b'[libraries]\n\nmacos.release = "res://bin/x.framework"\n'
+        for name in ("Steam.dll", "lab.dll"):
+            self.file(name, b"")
+        needs = self.needs(game(addons__steam___gdextension=text, b___gdextension=mac_only))
+        self.assertEqual(list(needs), ["engine", "add-on-steam"])
+        need = needs["add-on-steam"]
+        self.assertTrue(need.blocking and need.overridable)
+        self.assertIn("steam.dll", need.summary)
+        self.assertTrue(need.detail)
+        old = b'[general]\n\nsingleton=false\n\n[entry]\n\nWindows.64="res://bin/x64/lab.dll"\nX11.64="res://lab.so"\n'
+        needs = self.needs(game(KINDS[1], lab___gdnlib=old), KINDS[1])
+        self.assertEqual((list(needs), needs["add-on-lab"].detail), (["engine", "add-on-lab"], None))
+        (self.temp / "lab.dll").unlink()  # a download without the library: the game does without it on Windows, too
+        need = self.needs(game(KINDS[1], lab___gdnlib=old), KINDS[1])["add-on-lab"]
+        self.assertEqual((need.status, need.blocking), ("warning", False))
+        (self.temp / "Steam.dll").unlink()
+        need = self.needs(game(addons__steam___gdextension=text))["add-on-steam"]
+        self.assertIn("without steam.dll", need.summary)
+
+    def test_special_builds(self):
+        def program(text, *dlls):
+            return fixtures.exe(sections=[(".rdata", text)], imports=dlls)
+        needs = self.needs(game(), program=program(b"\x004.6.1.stable.custom_build\0", "steam_api64.dll"))
+        self.assertEqual((list(needs), needs["steam"].status), (["engine", "steam"], "unsupported"))
+        needs = self.needs(game(), program=program(b"\x004.6.1.stable.custom_build\0"))
+        self.assertEqual((list(needs), needs["build"].status), (["engine", "build"], "warning"))
+        self.assertEqual(list(self.needs(game(), program=program(b"\x004.6.1.stable.official\0"))), ["engine"])
+
+    def test_pictures_that_godot_3_shows_black(self):
+        def texture(number):
+            return b"GDST" + struct.pack("<4H", 4, 0, 4, 0) + struct.pack("<II", 3, number | 1 << 20) + bytes(32)
+        layers = b"GDAT" + struct.pack("<6I", 4, 4, 2, 0, 24, 2) + bytes(32)
+        files = game(KINDS[1], a___stex=texture(22), b___stex=texture(19), c___stex=texture(0), d___texarr=layers)
+        self.assertIn("2 of the game's pictures", self.needs(files, KINDS[1])["bptc"].summary)
+        self.assertNotIn("bptc", self.needs(files))  # Godot 4 unpacks them where the Mac can't show them
+
+
+# ---- saves ----------------------------------------------------------------------------------------------------------
+class SavesTests(unittest.TestCase):
+    def folder(self, version, name, custom=None):
+        values = {"application/config/name": name}
+        if custom is not None:
+            values.update({"application/config/use_custom_user_dir": True,
+                           "application/config/custom_user_dir_name": custom})
+        return godot.user_folder(lambda key, default=None: values.get(key, default), version)
+
+    def test_names(self):
+        """OS.get_safe_dir_name() and OS.get_user_data_dir() in the source of each version (docs/godot.md)."""
+        ways = [([3, 6, 3], "A/B\\C: x?*|<>\" ", "A-B-C- x------"), ([4, 2, 2], " A/B\\C.", "A-B-C."),
+                ([4, 3, 0], " A/B\\C.", "A-B-C"), ([3, 6, 3], "..", ".."), ([4, 6, 1], "..", "twodots"),
+                ([4, 6, 1], ".", "dot"), ([4, 6, 1], "\u3000とう\u3000", "\u3000とう\u3000"),
+                ([4, 6, 1], "...", "[unnamed project]"), ([4, 6, 1], "", "[unnamed project]")]
+        for version, name, wanted in ways:
+            self.assertEqual(self.folder(version, name), f"Godot/app_userdata/{wanted}", (version, name))
+
+    def test_folder_of_its_own(self):
+        for version, custom, wanted in (([4, 6, 1], "Studio\\Game", "Studio/Game"), ([4, 6, 1], "", "Name"),
+                                        ([4, 6, 1], "a//b/../c.", "a/b/-/c"), ([4, 2, 2], "a//b.", "a//b."),
+                                        ([3, 6, 3], "Studio/Ga:me", "Studio/Ga-me")):
+            self.assertEqual(self.folder(version, "Name", custom), wanted)
+
+
+# ---- the test start -------------------------------------------------------------------------------------------------
+class BootTests(Files):
+    # what the engines really wrote on an Apple M4 with --verbose (docs/godot.md)
+    GL3, GL4 = "OpenGL ES 3.0 Renderer: Apple M4", \
+        "OpenGL API 4.1 Metal - 90.5 - Compatibility - Using Device: Apple - Apple M4"
+    SEEN = {
+        KINDS[0]: (GL3, "load resource: res://main.tscn"),
+        KINDS[1]: ("Godot Engine v3.6.3.stable.official.a3378686f - https://godotengine.org", GL3,
+                   "Loading resource: res://main.tscn"),
+        KINDS[7]: ("Godot Engine v4.6.1.stable.official.14d19694e - https://godotengine.org",
+                   "Metal 4.0 - Forward+ - Using Device #0: Apple - Apple M4 (Apple9)",
+                   "Loading resource: res://.godot/exported/1/export-ab-main.scn"),
+        KINDS[3]: ("Godot Engine v4.2.2.stable.official.15073afe3 - https://godotengine.org",
+                   "Vulkan API 1.2.231 - Forward+ - Using Vulkan Device #0: Apple - Apple M4"),
+    }
+
+    def spec(self, kind, **more):
+        return godot.boot(self.identify(self.file("a.pck", pack(game(kind, more={k.replace("__", "/"): v for k, v in
+                                                                                 more.items()}), kind))))
+
+    def test_markers(self):
+        for kind, lines in self.SEEN.items():
+            spec, first = self.spec(kind), 0 if lines[0].startswith("Godot Engine") else 1
+            self.assertEqual([[key for key, regex, _text in spec.markers if re.search(regex, line)] for line in lines],
+                             [["engine"], ["graphics"], ["scene"]][first:first + len(lines)], kind)
+            self.assertEqual(len(spec.markers), len(lines))
+            for line in (*lines, self.GL4, "ERROR: Could not load global script cache."):
+                self.assertFalse(any(re.search(regex, line) for regex, _text in spec.failures), line)
+        self.assertRegex(self.GL4, self.spec(KINDS[7]).markers[1][1])
+
+    def test_time_for_the_first_start(self):
+        gl = self.spec(KINDS[7], rendering__renderer__rendering_method="gl_compatibility")
+        self.assertEqual([self.spec(KINDS[7]).timeout, gl.timeout, self.spec(KINDS[1]).timeout], [180, 60, 60])
+
+    def test_a_quiet_game(self):
+        """A project can turn the messages off; then nothing is waited for."""
+        self.assertEqual(self.spec(KINDS[7], application__run__disable_stdout=True).markers, [])
+        self.assertEqual([m[0] for m in self.spec(KINDS[7], application__run__print_header=False).markers], ["scene"])
+
+    def test_failures(self):
+        spec = self.spec(KINDS[7])
+        for line in ("ERROR: Failed loading scene: res://main.tscn.",
+                     "Error: Couldn't load project data at path \".\". Is the .pck file missing?",
+                     "ERROR: Pack version unsupported: 4."):
+            self.assertTrue(any(re.search(regex, line) for regex, _text in spec.failures), line)
+
+    def test_picture(self):
+        self.assertIsNone(self.spec(KINDS[1]).picture)
+        picture = self.spec(KINDS[7], application__config__name="A [x]").picture
+        home, folder = self.temp / "home", "home/Library/Application Support/Godot/app_userdata/A [x]/game-transfer"
+        made = [self.file(folder + end, b"") for end in ("00000000.png", "00000059.png", ".wav")]
+        self.assertEqual(sorted(home.glob(picture.files)), sorted(made))
+        self.assertEqual(sorted(home.glob(picture.files))[-1], made[1])  # the last picture, not the sound
+        self.assertNotIn("--quit-after", self.spec(KINDS[2]).picture.args)  # Godot 4.0 doesn't know it
+
+
+# ---- the Mac program ------------------------------------------------------------------------------------------------
+class FakeTemplates:
+    """Stands for the archive on the server. macOS's own /usr/bin/true, a universal program, plays the engine."""
+    def __init__(self, url):
+        FakeTemplates.asked.append(url)
+        self.members = {"templates/windows.zip": None, "templates/" + self.name: None}
+
+    def fetch(self, name, dst, progress=None):
+        with zipfile.ZipFile(dst, "w") as z:
+            z.writestr("osx_template.app/Contents/MacOS/godot_osx_debug.fat", b"no")
+            for program in (self.program, *self.others):
+                z.write("/usr/bin/true", program)
+            z.writestr("osx_template.app/Contents/Resources/icon.icns", b"icns1234")
+        progress(1, 1)
+
+
+class ProgramTests(Files):
+    def setUp(self):
+        super().setUp()
+        FakeTemplates.asked, FakeTemplates.name, FakeTemplates.others = [], "macos.zip", []
+        FakeTemplates.program = "macos_template.app/Contents/MacOS/godot_macos_release.universal"
+        self.ctx = pipeline.Context(self.file("work/x", b"").parent)
+        for name, value in (("RemoteZip", FakeTemplates), ("_editors_copy", lambda facts: None)):
+            patch = mock.patch.object(godot, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def game(self, kind=KINDS[7]):
+        return self.identify(self.file("a.exe", embedded(game(kind), kind)))
+
+    def test_first_time_and_later(self):
+        folder = godot.prepare(self.game(), self.ctx)
+        self.assertEqual(folder, self.temp / "data/runtimes/godot/4.6.1-stable")
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["godot", "icon.icns", "runtime.json"])
+        self.assertEqual(subprocess.run(["/usr/bin/codesign", "--verify", folder / "godot"]).returncode, 0)
+        self.assertEqual(list(godot.macho.slices(folder / "godot")), ["arm64"])
+        self.assertTrue(FakeTemplates.asked[0].endswith("/4.6.1-stable/Godot_v4.6.1-stable_export_templates.tpz"))
+        self.assertEqual(godot.prepare(self.game(), self.ctx), folder)
+        self.assertEqual(len(FakeTemplates.asked), 1)
+        data = (folder / "godot").read_bytes()
+        (folder / "godot").write_bytes(data[:-1] + b"?")  # damaged later: fetched again
+        godot.prepare(self.game(), self.ctx)
+        self.assertEqual(((folder / "godot").read_bytes(), len(FakeTemplates.asked)), (data, 2))
+        self.assertEqual([p.name for p in folder.parent.iterdir()], ["4.6.1-stable"])
+
+    def test_the_oldest_versions(self):
+        FakeTemplates.name, FakeTemplates.program = "osx.zip", "osx_template.app/Contents/MacOS/godot_osx_release.fat"
+        kind = KINDS[0]
+        folder = godot.prepare(self.game(kind), self.ctx)
+        self.assertEqual((folder.name, list(godot.macho.slices(folder / "godot"))), ("3.0.6-stable", ["x86_64"]))
+
+    def test_a_program_for_each_processor(self):
+        """As in Godot 4.8, whatever their order in the archive."""
+        first = "macos_template.app/Contents/MacOS/godot_macos_release"
+        FakeTemplates.program, FakeTemplates.others = f"{first}.x86_64", [f"{first}.arm64"]
+        folder = godot.prepare(self.game(KINDS[8]), self.ctx)
+        self.assertIn('"member": "' + first + '.arm64"', (folder / "runtime.json").read_text())
+
+    def test_what_can_go_wrong(self):
+        def failing(text):
+            def zip_of(url):
+                raise RemoteZipError(text)
+            return mock.patch.object(godot, "RemoteZip", zip_of)
+        for text, message in (("The server answered 404 for x", "no official Mac version"),
+                              ("x can't be reached: nothing there", "didn't work: x can't be reached")):
+            with failing(text), self.assertRaises(ToolError) as caught:
+                godot.prepare(self.game(), self.ctx)
+            self.assertIn(message, str(caught.exception))
+        FakeTemplates.program = "macos_template.app/Contents/MacOS/something_else"
+        with self.assertRaises(ToolError):
+            godot.prepare(self.game(), self.ctx)
+        self.assertEqual(list((self.temp / "data/runtimes/godot").iterdir()), [])  # nothing half-done stays
+
+    def test_the_editors_copy(self):
+        FakeTemplates("").fetch("macos.zip", self.temp / "macos.zip", lambda done, total: None)
+        with mock.patch.object(godot, "_editors_copy", lambda facts: self.temp / "macos.zip"):
+            FakeTemplates.asked = []
+            self.assertTrue((godot.prepare(self.game(), self.ctx) / "godot").is_file())
+        self.assertEqual(FakeTemplates.asked, [])
+
+
+# ---- the app --------------------------------------------------------------------------------------------------------
+class BuildTests(Files):
+    def setUp(self):
+        super().setUp()
+        self.runtime = self.file("runtime/godot", b"#!/bin/sh\necho engine\n").parent
+        self.file("runtime/icon.icns", b"icns-of-the-engine")
+        self.ctx = pipeline.Context(self.temp)
+
+    def build(self, path, name="Small"):
+        found = self.identify(path)
+        app = macapp.AppBuilder(self.temp / "out.app", name, found.title, "x.y")
+        godot.build(found, self.runtime, app, self.ctx)
+        app.finish(extra_icons=[found.exe] if found.exe else [])
+        return app
+
+    def test_app(self):
+        for kind in (KINDS[1], KINDS[7]):
+            files = game(kind, more={"display/window/dpi/allow_hidpi": True, "audio/driver/enable_input": True,
+                                     "display/window/size/viewport_width": 1920})
+            app = self.build(self.file("a.exe", embedded(files, kind)), name="Ver. 1.2")
+            made = sorted(p.relative_to(app.contents).as_posix() for p in app.contents.rglob("*") if p.is_file())
+            self.assertEqual(made, ["Info.plist", "MacOS/Ver- 1-2", "PkgInfo", "Resources/Ver- 1-2.pck"])
+            with Pack(app.resources / "Ver- 1-2.pck") as found:
+                self.assertEqual({n: found.read(n) for n in found.names()}, files)
+                self.assertFalse(found.embedded)
+            info = macapp.info(app.path)
+            self.assertEqual((info["CFBundleExecutable"], info["NSHighResolutionCapable"]), ("Ver- 1-2", True))
+            self.assertEqual("NSMicrophoneUsageDescription" in info, kind == KINDS[7])
+            shutil.rmtree(app.path)
+        self.assertEqual(self.ctx.warnings, [])
+
+    def test_a_name_that_programs_cant_have(self):
+        """codesign crashes on a program called "é", Godot 3 on one called "e" with a separate mark."""
+        app = self.build(self.file("a.exe", embedded(game())), name="Caf\u00e9 1.2")
+        self.assertEqual((app.executable, (app.resources / "Godot.pck").is_file()), ("Godot", True))
+
+    def test_files_beside_the_program(self):
+        exe, more = self.file("g/a.exe", embedded(game())), pack({"new.txt": b"x"})
+        self.file("g/override.cfg", b"[display]\n")
+        self.file("g/more.pck", more)
+        self.file("g/other.pck", pack(game(more={"application/config/name": "Another game"})))
+        self.file("g/music.pck", b"AKPK")
+        app = self.build(exe)
+        self.assertEqual(sorted(p.name for p in app.resources.iterdir()), ["Small.pck", "more.pck", "override.cfg"])
+        for name, data in (("override.cfg", b"[display]\n"), ("more.pck", more)):
+            self.assertEqual((app.macos / name).read_bytes(), data)
+            self.assertEqual(os.readlink(app.macos / name), f"../Resources/{name}")
+        work = self.temp / "work"
+        work.mkdir()
+        how = godot.run(self.identify(exe), self.runtime, self.temp / "saves", work)
+        self.assertEqual(os.path.realpath(Path(how.argv[0]).with_name("more.pck")), str(self.temp / "g/more.pck"))
+
+    def test_damaged_files_are_a_warning(self):
+        data = embedded(game(a___txt=b"0123456789"))
+        self.build(self.file("a.exe", data.replace(b"0123456789", b"0123456780")))
+        self.assertEqual(len(self.ctx.warnings), 1)
+        self.assertIn("1 of the game's 4 files", self.ctx.warnings[0])
+
+    def test_a_bad_copy_is_an_error(self):
+        def bad_disk(pack_, dst, progress=None):
+            whole(pack_, dst, progress)
+            dst.write_bytes(dst.read_bytes().replace(b"0123456789", b"012345678?"))
+        whole = Pack.write
+        with mock.patch.object(Pack, "write", bad_disk), self.assertRaises(godot.TransferError):
+            self.build(self.file("a.exe", embedded(game(a___txt=b"0123456789"))))
+
+    def test_icons(self):
+        """The first of: the project's Mac icon, its Windows icon, the .exe's (unless it is Godot's own), the project's
+        picture, the .exe's in any case, the engine's when there is no .exe."""
+        red, green, blue = (fixtures.png(64, (*colour, 255)) for colour in ((255, 0, 0), (0, 255, 0), (0, 0, 255)))
+        both = {"application/config/icon": "res://p.png", "application/config/windows_native_icon": "res://w.png"}
+
+        def icon(product, settings, alone=False, **files):
+            exe = fixtures.exe(sections=[("pck", bytes(8))], icons=[(64, 32, green)], version={"ProductName": product})
+            files = game(more=settings, **files)
+            app = self.build(self.file("alone.pck", pack(files)) if alone else
+                             self.file("a.exe", embedded(files, program=exe)))
+            data = (app.resources / "AppIcon.icns").read_bytes()
+            shutil.rmtree(app.path)
+            return next((name for name, png in (("red", red), ("green", green), ("blue", blue)) if png in data), data)
+        self.assertEqual(icon("Mine", both, p___png=red, w___png=blue), "blue")
+        self.assertEqual(icon("Mine", {"application/config/icon": "res://p.png"}, p___png=red), "green")
+        self.assertEqual(icon("Godot Engine", {"application/config/icon": "res://p.png"}, p___png=red), "red")
+        self.assertEqual(icon("Godot Engine", {}), "green")
+        self.assertEqual(icon("", {}, alone=True), b"icns-of-the-engine")
+
+    def test_playing_without_converting(self):
+        for signature in (b"", b"certificate"):
+            work = self.temp / f"work{len(signature)}"
+            work.mkdir()
+            exe = self.file("a.exe", embedded(game(), signature=signature))
+            found = self.identify(exe)
+            how = godot.run(found, self.runtime, self.temp / "saves", work)
+            self.assertEqual(subprocess.run(how.argv, capture_output=True).stdout, b"engine\n")
+            data = Path(how.argv[0]).parents[1] / "Resources/a.pck"
+            self.assertEqual(os.path.realpath(data) == str(exe), not signature)  # a link, where the engine can use it
+            with Pack(data) as linked:
+                self.assertEqual(linked.damaged(), [])
+
+
+# ---- a real game ----------------------------------------------------------------------------------------------------
+@unittest.skipUnless(os.environ.get("GAMETRANSFER_TEST_GODOT_GAME"), "GAMETRANSFER_TEST_GODOT_GAME names no game")
+class RealGameTests(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(os.environ["GAMETRANSFER_TEST_GODOT_GAME"]).expanduser()
+
+    def test_read(self):
+        found, backend = detect.identify(self.path)
+        self.assertIs(backend, godot)
+        self.assertEqual(found.problems, [])
+        with Pack(found.facts["pack"]) as whole:
+            self.assertGreater(whole.checkable(), 10)
+            self.assertEqual(whole.damaged(), [])
+            self.assertIsNotNone(whole.resolve(whole.settings().get("application/run/main_scene")))
+
+    @unittest.skipUnless(os.environ.get("GAMETRANSFER_TEST_RUNTIMES"), "GAMETRANSFER_TEST_RUNTIMES names no cache")
+    def test_play(self):
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "CFFIXED_USER_HOME": home}
+            real = pipeline.Context.__init__
+
+            def with_cache(ctx, *args, **more):
+                real(ctx, *args, **dict(more, runtimes=os.environ["GAMETRANSFER_TEST_RUNTIMES"]))
+            with mock.patch.dict(os.environ, env), mock.patch.object(pipeline.Context, "__init__", with_cache):
+                code, lines = run.play(self.path, limit=8)
+        self.assertTrue(code is None and any("Godot Engine v" in line for line in lines), (code, lines[-5:]))
+
+
+if __name__ == "__main__":
+    unittest.main()

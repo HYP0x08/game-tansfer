@@ -1,0 +1,19 @@
+#!/bin/zsh
+# Game Transfer on the command line. Picks a Python that works (3.9 or newer; every Mac with Apple's Command Line Tools
+# has one) and starts converter/gametransfer/cli.py. "game-transfer --help" shows the commands.
+# GAMETRANSFER_PYTHON=<path> chooses the Python.
+root=${0:A:h}
+works() { [[ -x $1 ]] && "$1" -I -c 'import sys, plistlib, ssl, zlib; sys.exit(sys.version_info < (3, 9))' 2> /dev/null }
+
+candidates=(${GAMETRANSFER_PYTHON:-} /opt/homebrew/bin/python3(N) /usr/local/bin/python3(N) \
+  /opt/homebrew/bin/python3.<9->(N) /usr/local/bin/python3.<9->(N))
+# /usr/bin/python3 is only a stub that asks to install the Command Line Tools when they are missing
+/usr/bin/xcode-select -p > /dev/null 2>&1 && candidates+=(/usr/bin/python3)
+for python in $candidates; do
+  if works "$python"; then
+    export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root/converter" PYTHONSAFEPATH=1
+    exec "$python" -m gametransfer.cli "$@"
+  fi
+done
+print -u2 "Game Transfer needs Python 3.9 or newer. Run: xcode-select --install"
+exit 1
