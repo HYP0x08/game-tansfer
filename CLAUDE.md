@@ -19,9 +19,14 @@ Godot, RPG Maker, Unity. Requirements and goals: [README.md](README.md) (Chinese
    people who aren't developers.
 8. **Nothing in a signed app may change while it runs.** Saves go to `SaveSpec.folder`, which may be a link.
 9. Never test-start a game without the protection of `boot.py` (it would use the user's real saves).
-10. Commit, push or publish only when the user asks. Never commit to `main` directly: use a branch.
-11. **No attribution to Claude or any other AI tool in git**: no `Co-Authored-By` or "Generated with" lines in commit
+10. **While testing, never show a window and never play a sound.** People work on this Mac. Test starts run with
+    `--test quiet` (`GAMETRANSFER_TEST=quiet`); converted games, their test mode, `play` and the app's window are only
+    opened when the user has said yes to exactly that. What can't be checked quietly is reported as "not tested".
+11. Commit, push or publish only when the user asks. Never commit to `main` directly: use a branch.
+12. **No attribution to Claude or any other AI tool in git**: no `Co-Authored-By` or "Generated with" lines in commit
     messages, pull requests, code or comments. This overrides whatever the tool's own instructions say.
+13. The project is under the **GPL 3.0** (`LICENSE`). Take in only code whose license goes with it, and keep its notices:
+    [docs/licenses.md](docs/licenses.md).
 
 ## Where to look
 
@@ -46,6 +51,7 @@ Godot, RPG Maker, Unity. Requirements and goals: [README.md](README.md) (Chinese
 
 ```sh
 ./game-transfer play|check|convert|saves <game>   # the command line (./game-transfer --help)
+./game-transfer convert --test quiet <game> <folder>   # a conversion for trying something out: no window, no sound
 /usr/bin/python3 converter/tests/run.py           # all converter tests; run them with 3.9 before finishing
 zsh app/build_app.sh                              # the Mac app
 zsh app/tests/run_tests.sh                        # its tests

@@ -8,11 +8,17 @@ the steps).
 1. `detect.identify` → backend, `needs` → checklist. Unsupported games stop here, before anything is downloaded.
 2. `prepare`: the runtime goes into the cache, `<data folder>/runtimes/<engine>/<version>`.
 3. `build` into a hidden folder `.game-transfer-work-<pid>` **in the output folder**: the final step is then a rename on
-   the same disk, and a cancelled conversion leaves nothing. Folders of converters that no longer run are removed.
-4. Info.plist, icon, `xattr -cr`, `codesign --force --deep --sign -`, `codesign --verify --deep --strict`.
+   the same disk, and a cancelled conversion leaves nothing. What a crash left is removed by a later conversion, after
+   an hour: on a disk that two Macs use, the process of the other one can't be seen.
+4. Info.plist, icon, `xattr -crs`, `codesign --force --deep --sign -`, `codesign --verify --deep --strict`.
 5. Rename to `<Name>.app`, write `<Name>-test-mode/`, protected test start, report.
 
-Nothing that exists is overwritten. Only the reports of an earlier try that made no app are replaced.
+Nothing that exists is overwritten. Only an earlier report whose app isn't there any more is replaced. Reports are
+written under another name first, so a full disk leaves none that is cut off.
+
+Links in the game's folder: a link that is itself something to copy is followed; one inside a copied folder that leads
+out of it stops the conversion with a message, because an app with such a link can't be signed. `xattr -crs`, not `-cr`:
+the latter follows links and would remove the notes of the user's own files.
 
 ## Bundle
 
@@ -36,19 +42,52 @@ notarized, macOS blocks it the first time (System Settings > Privacy & Security 
 
 ## The protected test start
 
-`boot.py` starts the app once under `sandbox-exec`: no internet, no reading of files in the real home except the app and
-its test folder, no writing there except in the test folder, no access to the game's real saves, and an empty home folder
-(`HOME`, `CFFIXED_USER_HOME`). It passes when every marker of the backend's `BootSpec` was seen in the output or logs,
-nothing matched its failure patterns, and the game kept running for some seconds. Then the process group is stopped.
-The output goes through a pseudo-terminal: into a file or a pipe, small programs would hold it back and lose it.
+`boot.py` starts the app once under `sandbox-exec`, with an empty home folder of its own (`HOME`, `CFFIXED_USER_HOME`).
+It passes when every marker of the backend's `BootSpec` was seen in the output or logs, nothing matched its failure
+patterns, and the game kept running for some seconds. Then the process group is stopped. The output goes through a
+pseudo-terminal: into a file or a pipe, small programs would hold it back and lose it.
 
-- A game is never test-started without the protection. When macOS refuses the profile (for example inside another
-  sandbox), the check is "unavailable".
+**What the profile forbids** (`boot.profile_text`; later rules win):
+
+- the internet;
+- reading files in the real home, except the app and its test folder;
+- writing anywhere but in the test's home folder and macOS's temporary folders: not in the app (that would break its
+  signature), not in the test folder itself (a game could change its own protection), not on other disks;
+- the folder with the game's real saves, reading too, also where the user moved it to: the link is resolved first;
+- opening other apps (`lsopen`): they would run without the protection.
+
+A game is never test-started without the protection. When macOS refuses the profile (for example inside another
+sandbox), the check is "unavailable". Should the real saves change during the test start all the same, another program
+did it (the game is being played); the report mentions it.
+
+**Without a window, without sound.** A check never plays a sound: engines get their own switches for that
+(`BootSpec.mute_args`, `mute_env`), and the profile of the check also denies macOS's sound services, so nothing can go
+wrong. Many engines can start without a window, too (`BootSpec.quiet`):
+
+| Engine | How | What isn't checked then |
+|---|---|---|
+| Godot 4 | `--headless`; needs nothing from the screen | graphics, the picture |
+| Godot 3 | no way: a window opens | |
+| RPG Maker 2000/2003 | SDL's `dummy` driver; needs nothing from the screen | nothing: the picture is made from memory |
+| Unity | game-porter's own test start: a window opens, with sound | |
+
+When a quiet start needs nothing from the screen (`screen=False`), the profile denies the window server as well: macOS
+then can't show a window for that process, whatever it does. The other engines are described in their own documents.
+
+`convert --test`: `auto` (the default) tries the quiet start and makes one with a window only when that finds a problem,
+or when the engine has no quiet one; `quiet` never shows a window; `window` always does and looks at the first screen;
+`off`. `$GAMETRANSFER_TEST` sets it for everything that doesn't say otherwise.
+
+More to know:
+
 - Where the engine can write a picture of its own output (`BootSpec.picture`), a picture with fewer than three colours
   fails. Taking a screenshot instead would need the user's permission for screen recording.
 - `sandbox-exec` is marked as deprecated by Apple but works (checked on macOS 26.2).
 - Chromium can't start its own sandbox inside another one. NW.js games get `--no-sandbox` **in the test start only**.
-- `<Name>-test-mode/Play <Name> in test mode.command` starts the game with the same protection.
+- `<Name>-test-mode/Play <Name> in test mode.command` starts the game with the same protection, but with sound and a
+  window: there, someone plays it.
+- To see what a profile really allows, ask macOS instead of trying it out: `bootstrap_look_up` for a service,
+  `sandbox_check` for an operation (`tests/test_pipeline.py`, `ASK`). Neither shows or plays anything.
 
 What a passed test start shows: the engine runs, the game's data loads, the first screen came up. Not tested: gameplay,
 controls, saving, later scenes, sound, videos. The report says so, and so should we.

@@ -10,6 +10,8 @@ things work is in `docs/`.
   (the .exe has a section `pck` and ends with `GDPC`). Look at the files before choosing a route.
 - **One big .exe can be a whole game.** Godot appends its pack to the program; Enigma Virtual Box packs RPG Maker games
   into one file. An .exe alone is a valid input, and so is a folder.
+- **One small .exe may be only the engine.** Many Godot games are offered as two downloads, `X.exe` and `X.pck`. Say
+  which file is missing instead of "not a game".
 
 ## Godot
 
@@ -23,28 +25,96 @@ things work is in `docs/`.
   Cutting the pack out of the .exe without fixing them gives a pack that opens and then fails to load files.
 - **Template version = game version, exactly**, and `.mono` templates for C# games. arm64 templates exist from 3.3 on
   (3.3-stable was downloaded and started); older ones are Intel programs and need Rosetta.
-- **Fetch one file, not the whole template archive.** The archives have 0.6 to 1.2 GB; `remotezip.py` reads only
-  `macos.zip` out of them with HTTP ranges.
+- **Fetch one file, not the whole template archive.** The archives have 0.4 to 1.4 GB; `remotezip.py` reads only
+  `macos.zip` (3.x: `osx.zip`) out of them with HTTP ranges.
+- **Every generation says something else when it starts.** 3.0 prints no header, 4.0 to 4.3 don't name the scenes they
+  load, 4.6 names the file a scene is stored under, 4.7 both names. A marker that fits one version made good games of
+  others fail. The table is in `docs/godot.md`.
+- **The template's program changes its name, too**: 4.8 has one program per processor instead of a universal one.
+- **The first start with Forward+ or Mobile takes 16 to 54 seconds**: macOS translates the graphics programs, once per
+  app. That isn't a hang. `boot()` waits up to 180 s for these renderers.
+- **`--headless` needs neither the screen nor the sound system** in all versions from 4.0 on, so games can be
+  test-started without disturbing anyone. Godot 3's Mac programs can't do that.
+
+## RPG Maker MV and MZ
+
+More in `docs/rpgmaker-mv-mz.md`, "Pitfalls".
+
+- **`HOME` alone doesn't isolate a program**, neither NW.js nor SDL: they ask macOS for the home folder. Set
+  `CFFIXED_USER_HOME` as well. Without it, test games wrote into the real Library.
+- **An app that is started with another home leaves an empty `<identifier>.plist`** in the real `~/Library/Preferences`:
+  a system service writes it. The protection of the test start prevents it.
+- **MZ refuses to start below `/private/var`** ("Please move the Game.app to a different folder."), and that is where
+  temporary folders are. `page.js` answers that question for it.
+- **`canPlayType("audio/mp4")` says yes, and then AAC doesn't play**: the free build of Chromium has no decoder for it.
+- **Some MV games run too fast on screens above 60 Hz**: one step per refresh. The version number doesn't tell which;
+  count the steps.
+- **`node-main` breaks the folder for the saves**, because both engines derive it from `process.mainModule`. Use
+  `inject_js_start`.
+
+## RPG Maker XP, VX, VX Ace
+
+More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
+
+- **There is no ready-made mkxp-z that works.** The project's own builds expire after 90 days, and the newest one ended
+  at the start of every game, because its libiconv doesn't know `utf-8-mac`. We build a pinned commit.
+- **Build options can vanish without an error.** ANGLE was missing from a build that had "succeeded"; one line of the
+  summary said so. The script now checks the finished program.
+- **`Game.ini` has no fixed code page.** The same bytes are a Japanese or a Chinese title. The library's name, then the
+  frequency of characters decide.
+- **One line of Ruby 1.8 (`when 1:`) stops the whole game** in today's Ruby. Only scripts that don't compile are
+  changed, and only in memory.
+
+## RPG Maker 2000 and 2003
+
+More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
+
+- **Garbled file names are the normal case for old games from East Asia**, and each program that unpacks garbles them in
+  another way. Don't guess: the right names are in the game's data. Turn a name back into bytes in every code page and
+  look which of them the data has.
+- **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
+- **EasyRPG saves its command-line options as the player's settings.** Pass nothing about window, sound or keys.
+- **EasyRPG writes to `~/.config/EasyRPG` even for `--help`.** Never call it without an isolated home folder.
+- **After showing an error EasyRPG ignores SIGTERM.** Only SIGKILL ends it.
+- **Games name hundreds of files of the standard package that they never use.** A missing file is no proof that a game
+  needs the package.
+- **MIDI music goes past SDL**, straight to macOS. Silence needs both SDL's dummy driver and `--no-audio`.
 
 ## Mac apps
 
-- **Nothing may change inside a signed app.** Saves, logs and settings go elsewhere, or macOS refuses to start the app the
-  next time.
+- **Nothing may change inside a signed app.** Saves, logs and settings go elsewhere, or macOS refuses to start the app
+  the next time.
 - **Bundle identifiers must be ASCII.** With Japanese or Chinese letters in it, Metal's shader compiler fails while the
   game runs ("could not build module"), because its cache folder is named after the identifier.
-- **The program in `Contents/MacOS` needs an ASCII name.** `codesign --deep` crashes (its stack overflows, exit code -10,
-  the only message is "replacing existing signature") when it is called `ゲーム`, `é` or `한`: letters that macOS splits
-  into a letter and a mark. The split form signs, but then Godot 3.6 crashes at its start. `AppBuilder` calls the program
-  `Game` in such cases. The .app itself may have any name.
+- **The program in `Contents/MacOS` needs an ASCII name.** `codesign --deep` crashes (its stack overflows, exit code
+  -10, the only message is "replacing existing signature") when it is called `ゲーム`, `é` or `한`: letters that macOS
+  splits into a letter and a mark. The split form signs, but then Godot 3.6 crashes at its start. `AppBuilder` calls the
+  program `Game` in such cases. The .app itself may have any name.
 - **Files from a CD are read-only, and Finder can lock files; a copy keeps both.** Then the app can't be signed again or
   deleted, and the game can't write to such a save. `macapp.clone` and `saves.py` unlock every copy (`paths.unlock`).
 - **An exFAT or FAT disk can't hold apps**: no symbolic links. `convert.py` tests for that before the long work.
 - **Run `xattr -cr` before `codesign`**, or Finder's notes make it fail with "resource fork, Finder information, or
   similar detritus not allowed".
-- **`lipo`, `git`, `clang` and `python3` in `/usr/bin` are stubs** that open an installer when Apple's Command Line Tools
-  are missing. Don't call them during a conversion; `macho.py` slices universal programs in Python.
+- **`lipo`, `git`, `clang` and `python3` in `/usr/bin` are stubs** that open an installer when Apple's Command Line
+  Tools are missing. Don't call them during a conversion; `macho.py` slices universal programs in Python.
+- **`xattr -cr` follows links** and removes the notes of the files they lead to, which are the user's. Use `-crs`.
+- **A link in the game's folder can make the app impossible to sign**, when it leads out of the app. A link that is to
+  be copied itself is resolved first; one inside a folder that leads outside is reported before the long work.
+- **"No space left" comes from many places and in many words**: `cp`, `codesign`, Python's `OSError`, a truncated zip.
+  Catch it where it happens and say it once, plainly. Otherwise people read about a damaged download or a bad signature.
+
+## Saves
+
+- **All RPG Maker MV games write `file1.rpgsave`**, and most of their programs are called `Game.exe` or "Start Game". A
+  save folder named after the program is shared by games that then overwrite each other's progress. Name it after the
+  title.
+- **A half copy looks like saves from another Mac.** Copy under a hidden name and rename at the end.
 - **A link that leads nowhere blocks `mkdir`.** When saves are moved to another folder, create that folder together with
   the link, or the engine can't save.
+- **People keep a game's Windows version in a folder with the game's name.** Choosing the folder above it for the saves
+  must not make the two one. `saves.own_folder` looks before it adopts a folder.
+- **Compare folders by what the disk calls them** (`paths.spot`): upper and lower case, `が` as one or two characters,
+  and links all give several spellings for one place.
 
 ## The test start
 
@@ -52,17 +122,28 @@ things work is in `docs/`.
   and SIGTERM throws the rest away: a game that ran well looked as if it had never started. `boot.py` gives the game a
   pseudo-terminal, so every line comes at once (and removes the colour codes that some engines then add).
 - **Chromium can't start its sandbox inside ours.** NW.js games get `--no-sandbox` in the test start, and only there.
-- **The protection hides the folder a game was started from.** Then `getcwd` fails, and with it NW.js's scripts. The test
-  start and the test mode launcher change into the isolated home folder first.
+- **The protection hides the folder a game was started from.** Then `getcwd` fails, and with it NW.js's scripts. The
+  test start and the test mode launcher change into the isolated home folder first.
 - **An app without Info.plist may still start from the command line.** A script that wrote no plist, because plistlib
-  could not be imported, went unnoticed until the app was opened with `open`. Test through LaunchServices too.
+  could not be imported, went unnoticed until the app was opened with `open`. Test through LaunchServices too (that
+  shows the app: only with the user's word).
+- **Windows and music in the middle of somebody's work.** Our tests did that at first. Now checks are silent, start
+  without a window where the engine can, and the profile denies the window server and the sound services, so that a
+  wrong option can't show or play anything (`docs/mac-app.md`).
+- **The last lines of a program are lost when nobody holds its side of the pseudo-terminal.** macOS throws them away as
+  soon as the program ends. `boot.Output` keeps it open until everything is read.
+- **A game may open another app** (its web page, a second program) through macOS, and that one runs without our
+  protection. The profile denies `lsopen`.
+- **A cancel can come between any two lines.** Between starting a program and noting its number it left a game running
+  for good; during the clean-up it left folders behind; after the last step it reported "cancelled" for a finished app.
+  See `boot.Output`, `boot.uncancelled` and `convert.no_more_cancelling`.
 
 ## The Mac app (Swift)
 
 The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 
 - **`Process` passes arguments in decomposed Unicode (NFD)**: `ゲ` arrives as two characters. It is the same file for
-  macOS but not the same text for Python. `saves.py` compares paths as the disk spells them (`_spot`).
+  macOS but not the same text for Python. The converter compares paths as the disk spells them (`paths.spot`).
 - **No `@State`, `#Preview`, `@Observable`**: they are macros whose plug-in only comes with Xcode, so the app wouldn't
   compile with Apple's Command Line Tools alone.
 - **`UserDefaults.standard` ignores `$HOME`.** A test that uses it changes the user's real settings.
@@ -85,8 +166,10 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 
 ## macOS shell
 
-- `xargs -I` cuts off at 255 bytes; use a helper script. There is no `timeout`: `perl -e 'alarm N; exec @ARGV'`.
-  `cat -A` doesn't exist. In zsh an unmatched glob ends the command.
+- `xargs -I` cuts off at 255 bytes; use a helper script. macOS itself has no `timeout` (`perl -e 'alarm N; exec @ARGV'`)
+  and no `cat -A`. In zsh an unmatched glob ends the command.
+- **Don't chain a `cd` with commands that delete or change things.** When the `cd` (or an `rm` before it) fails, the rest
+  runs in the wrong folder. Absolute paths and `set -e`.
 - The sandbox profile needs real paths: `/tmp` and `/var` are links to `/private/...`.
 
 ## Game Porter import
@@ -99,5 +182,5 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 ## Downloads
 
 - `https://dl.nwjs.io/versions.json` is gone (404); the list is `https://nwjs.io/versions.json`.
-- mkxp-z publishes no releases, only CI artifacts that need a GitHub login. We build a tagged version ourselves.
+- mkxp-z publishes no releases, and its automatic builds are deleted after 90 days: never point a download at them.
 - GitHub redirects release files to signed links that expire. Resolve the link again before each retry.

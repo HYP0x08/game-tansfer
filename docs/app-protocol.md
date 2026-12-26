@@ -26,9 +26,18 @@ game: { engine "godot|rpgmaker-mv|rpgmaker-mz|nwjs|rpgmaker-xp|rpgmaker-vx|rpgma
 
 ## convert `<game> <output folder> --progress-json`
 
-Options: `--no-boot-test`, `--allow-missing-packages`, `--saves <folder>` (keep the saves there).
-Events, one per line; exactly one `done` at the end. Exit codes: 0 built (also when a check failed), 1 not supported,
-2 failed or cancelled (SIGINT or SIGTERM).
+Options: `--allow-missing-packages`, `--saves <folder>` (keep the saves there), and `--test` for the test start:
+
+- `auto` (default): without a window and without sound where the engine can do that; with a window for a few seconds
+  only when that finds a problem or isn't possible.
+- `window`: with a window, for a look at the first screen. `quiet`: never with a window (for developers).
+- `off`: none. `--no-boot-test` is the same.
+
+`$GAMETRANSFER_TEST` has the same values and counts when neither option is given.
+
+Events, one per line; exactly one `done`, always the last. Exit codes: 0 built (also when a check failed), 1 not
+supported, 2 failed or cancelled (SIGINT, SIGTERM or SIGHUP). A cancel that comes when everything is in place already
+is ignored.
 
 ```
 {"event": "stage", "stage": "...", "message": "...", "progress": 0..1}
@@ -47,14 +56,14 @@ Events, one per line; exactly one `done` at the end. Exit codes: 0 built (also w
 
 Plays the Windows game with the Mac runtime, without making an app. Option `--saves <folder>`. Same `stage` events
 while the runtime is prepared, then `{"event": "playing", "pid": N}`, and when the game has ended
-`{"event": "done", "result": "played|unsupported|failed", "headline", "message"}`. SIGINT or SIGTERM closes the game.
-The saves are the same ones the converted app uses.
+`{"event": "done", "result": "played|unsupported|failed", "headline", "message"}`. SIGINT, SIGTERM or SIGHUP closes the
+game (`played`); before `playing` it is a cancel (`failed`). The saves are the same ones the converted app uses.
 
 ## saves `<converted .app or game> --json`
 
 Without options it only looks. `--move-to <folder>` keeps the saves in that folder from now on; `--default` brings them
 back to the normal place. Existing saves are never deleted: they move along when the new folder has none, otherwise the
-new folder's are used and the old ones are kept aside.
+new folder's are used and the old ones are kept aside. Which folder inside the chosen one it is: [saves.md](saves.md).
 
 ```
 {"ok": true, "game": "<title>", "folder": "<where the engine looks>", "location": "<where the files really are>",

@@ -6,12 +6,19 @@ python3 converter/tests/run.py saves mv   # only tests with one of these words i
 zsh app/tests/run_tests.sh                # the Mac app
 ```
 
+**No test may show a window or play a sound.** People work on the Mac where the tests run. `tests/run.py` sets
+`GAMETRANSFER_TEST=quiet` for everything; do the same when you convert something by hand to try it
+(`GAMETRANSFER_TEST=quiet ./game-transfer convert ...`, or `--test quiet`). Never start a converted app, its test mode
+or `play` just to look. What can't be checked quietly is reported as "not tested", and the user decides.
+
 They need no internet and no game: every game file is made up in the test (`tests/fixtures.py` builds Windows programs
 with sections, icons and version texts). `test_pipeline.py` really signs an app and starts it under the protection,
 with a shell script as the "engine".
 
 **Run them with `/usr/bin/python3` (3.9) before finishing**: that is the oldest Python we support, and the one a Mac with
 only Apple's Command Line Tools has.
+
+**A test that can't fail proves nothing.** After writing one, break the code on purpose and see it fail.
 
 Tests that need a real runtime or a real game are skipped unless the environment names one:
 
@@ -27,8 +34,10 @@ upstream ("steam or fmod" vs. "steam, fmod or unity_player").
 ## Before saying that a kind of game works
 
 1. Convert a real game of that engine and version and read its report.
-2. The test start passed, and the picture (`<Name>-test-mode/boot-test/picture.png`) shows the title screen.
-3. Open the app normally (Finder or `open`), play into the game, save, quit, load.
+2. The test start passed, and the picture (`<Name>-test-mode/boot-test/picture.png`; Godot makes one only with
+   `--test window`) shows the title screen.
+3. Someone opens the app normally (Finder or `open`), plays into the game, saves, quits, loads. That shows windows and
+   plays sound: it is the user's part, or needs their word.
 4. Only then does README.md list it as "supported". Until then it is "experimental", whatever the tests say.
 
 Never put a game's files, pictures or scripts into the repository, not even as a test fixture.

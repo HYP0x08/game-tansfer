@@ -41,9 +41,10 @@ A backend is a module in `converter/gametransfer/engines/`, listed in `engines/_
 | `needs(game, config) -> [Need]` | The checklist: the runtime (ready, or "will be downloaded", with its size when known) and everything without a Mac version. Must work offline. |
 | `prepare(game, ctx) -> runtime` | Get the runtime into the cache (`ctx.runtimes / "<engine>" / "<version>"`), checked and ready to copy. Returns whatever `build` and `run` want. |
 | `build(game, runtime, app, ctx)` | Fill `app` (an `AppBuilder`, below). Not signed yet, not at its final place. |
-| `saves(game) -> SaveSpec` | The one folder with the Mac app's saves. |
+| `saves(game) -> SaveSpec` | The one folder with the Mac app's saves. None when the game doesn't say where it is (Unity only). |
 | `boot(game) -> BootSpec` | How the protected test start knows that the game runs. |
 | `run(game, runtime, saves_folder, work) -> RunSpec` | Optional: play the Windows game as it is. `work` is an empty temporary folder. |
+| `PACKAGES`, `install_package(kind, path)` | Optional: the kinds of files that the user can add by hand (`Need.action.kind`), and what is done with one. |
 
 Things that are easy to miss:
 
@@ -51,6 +52,9 @@ Things that are easy to miss:
   Godot .exe in Downloads). The output folder may not be inside a game's own folder.
 - `Game.app_name` may stay None: `detect.py` fills it in before the other functions are called.
 - `BootSpec.picture` lets an engine write a picture of its first screen, which is then checked for being empty.
+- `BootSpec.quiet` is a second `BootSpec`: the same start without a window. It is tried first, and a normal one is only
+  made when it finds a problem (`sure`: not even then). `mute_args` and `mute_env` make every check silent; they must
+  not be in `args`, or the test mode would be silent, too. `docs/mac-app.md` has the details.
 - A backend that does everything itself (Unity) has `preflight(game)` and `convert(game, output, emit, log, ...)`
   instead of `prepare`, `build` and `boot`.
 
@@ -79,8 +83,8 @@ The app is signed, so **nothing in it may change when the game runs**.
 ## Saves
 
 Every backend names exactly one folder (`SaveSpec.folder`). Runtimes that can keep saves anywhere use
-`saves.default_folder(game)`: `~/Library/Application Support/Game Transfer/Saves/<app name>`. Engines with a fixed
-place (Godot, Unity) name that.
+`saves.default_folder(game)`: `~/Library/Application Support/Game Transfer/Saves/<title>`. Engines with a fixed place
+(Godot, Unity) name that.
 
 The user can keep the saves anywhere (another disk, a synced folder): `saves.py` then moves them there and leaves a
 **link** at `SaveSpec.folder`. So this works the same for every engine, can be changed at any time without converting
@@ -97,3 +101,8 @@ English, for bug reports.
 
 `convert --progress-json` and `preflight --json` speak the protocol of game-porter (docs/unity.md), so one app window
 serves all engines. Exit codes: 0 built, 1 not supported, 2 failed or cancelled.
+
+A cancel (Ctrl-C, SIGTERM, a closed Terminal window) raises `KeyboardInterrupt` once. From the moment everything is in
+place, or while things are being tidied up, no cancel is accepted any more (`convert.no_more_cancelling`): the result
+that is reported is the one that is on the disk. Code that starts a program uses `boot.Output`, which can't lose it when
+a cancel comes at the wrong moment.
