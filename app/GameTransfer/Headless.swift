@@ -12,7 +12,8 @@ enum Headless {
                GameTransfer --headless --which-python                      the Python the converter runs with
         <game> is a Windows game's .exe or .pck file, or its folder.
         options: --saves <folder>            keep the game's saves in this folder
-                 --no-boot-test              don't test-start the Mac app
+                 --test auto|window|off      test-start the Mac app in the background (default), with its window, or not
+                 --no-boot-test              the same as --test off
                  --allow-missing-packages    convert without the parts that have no Mac version
 
         """
@@ -36,11 +37,11 @@ enum Headless {
             source.resume()
             return source
         }
+        let start = Date(), events = converter.run(job)  // the signals above are handled from dispatchMain() on
         Task.detached {
-            let start = Date()
             var collector = ResultCollector(job)
             do {
-                for try await event in converter.run(job) {
+                for try await event in events {
                     print(String(format: "%6.2fs  ", Date().timeIntervalSince(start)) + describe(event))
                     collector.add(event)
                 }
@@ -63,7 +64,10 @@ enum Headless {
         while let argument = rest.popFirst() {
             switch argument {
             case "--play": play = true
-            case "--no-boot-test": job.bootTest = false
+            case "--test":
+                guard let test = rest.popFirst().flatMap(TestStart.init) else { return nil }
+                job.testStart = test
+            case "--no-boot-test": job.testStart = .off
             case "--allow-missing-packages": job.allowMissingPackages = true
             case "--saves":
                 guard let folder = rest.popFirst() else { return nil }

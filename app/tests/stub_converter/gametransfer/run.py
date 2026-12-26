@@ -31,7 +31,8 @@ def cancel(signum, frame):
     raise KeyboardInterrupt
 
 
-def play(args):
+def play(args, playing):
+    """The id of the "game" is added to `playing` once it runs."""
     for message, progress in (("Looking at the game", 0.01), ("Getting the Mac version of Godot (62 MB)", 0.4)):
         emit(event="stage", stage="tools", message=message, progress=progress)
         time.sleep(20 if MODE == "slow" else 0.2)
@@ -48,6 +49,7 @@ def play(args):
         if stub.folder():
             (stub.folder() / "game.pid").write_text(str(game.pid))
         emit(event="playing", pid=game.pid)
+        playing.append(game.pid)
         game.wait()
     finally:
         if game.poll() is None:
@@ -65,10 +67,11 @@ def main():
         return 2
     signal.signal(signal.SIGTERM, cancel)
     signal.signal(signal.SIGINT, cancel)
+    playing = []
     try:
-        return play(args)
+        return play(args, playing)
     except KeyboardInterrupt:
-        return done("played", "The game was closed.")
+        return done("played", "The game was closed.") if playing else done("failed", "Cancelled before the game was started.")
 
 
 if __name__ == "__main__":

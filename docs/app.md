@@ -20,12 +20,13 @@ It shows what the converter answers, so a new backend needs no change here.
 
 | File | What it does |
 |---|---|
-| `GameTransferApp.swift` | entry point (`--headless`, or the window), menus, closing and quitting |
+| `GameTransferApp.swift` | entry point (`--headless`, or the window), menus, closing, quitting and restarting |
 | `AppModel.swift` | the state of the window and everything the buttons do |
 | `SetupView`, `RunningViews`, `ResultView` | the screens: game and checklist; converting and playing; the result |
 | `Converter.swift` | starts Python, reads events, cancels; the converter's folder and environment |
 | `PythonFinder.swift` | finds a Python that works |
 | `Preflight.swift`, `SavesInfo.swift`, `ConversionResult.swift`, `JSON.swift` | the converter's answers as Swift values |
+| `Language.swift` | the language chosen for this app, and the menu for it |
 | `Headless.swift` | the same work without a window, for scripts and tests |
 | `zh-Hans.lproj/` | the Chinese texts; `en.lproj` is empty on purpose, because the keys are the English texts |
 | `make_icon.swift` (in `app/`) | draws the icon; `build_app.sh` runs it when it has changed |
@@ -43,7 +44,15 @@ It shows what the converter answers, so a new backend needs no change here.
 | `can_run: true` and no `blockers` | **Play Now** |
 | `requirements[].action` | its instructions, a button for `url` ("Learn More…" for `kind: tool`, else "Download…"), and one to add the downloaded file when it has `accept_extensions` |
 
+- **Test-start the Mac app** is the converter's `--test`: in the background (`auto`, the default), with the game's
+  window (`window`), or `off`. The default isn't passed on as an option, because an option beats `$GAMETRANSFER_TEST`,
+  and the tests need `quiet` in there to count. Settings key: `testStart`; where that is missing, an older `bootTest`
+  that was switched off still means off. Only `window` announces a window for sure. When one opens after all, the
+  converter's stage message says so.
 - **Playing** ends on the setup screen with a line of text. Only a problem gets the result screen.
+- **Cancel**: the app knows that it asked for it, so a game that was cancelled before it started is no error, although
+  the converter answers `failed`. A cancel that comes too late changes nothing: the answer is `built`, and the result is
+  shown (`ResultCollector`).
 - **The result screen** takes everything from the `done` event; `report.json` isn't read. A sentence that comes as a
   warning, a check and in the summary is shown once. Next steps that only name the save folder are left out: the row
   "Game saves" shows it, and stays right when the saves are moved from there.
@@ -84,10 +93,30 @@ every game gets a folder of its own.
 | Variable | For |
 |---|---|
 | `GAMETRANSFER_CONVERTER_PATH` | another converter folder (the tests' stand-in) |
-| `GAMETRANSFER_DATA_DIR` | the converter's downloads and settings |
+| `GAMETRANSFER_DATA_DIR` | the converter's downloads and settings; `build_app.sh --bundle` takes mkxp-z from there |
 | `GAMETRANSFER_PYTHONS` | Pythons to try instead, separated by colons |
 | `GAMETRANSFER_DEFAULTS` | a settings file instead of the user's: a path without `.plist` |
+| `GAMETRANSFER_TEST` | passed on to the converter, for when the setting is the default. `quiet`: a test start never opens a window |
 | `GAMETRANSFER_BUILD_DIR` | where `build_app.sh` and `build_dmg.sh` put their results |
+
+## The standalone app
+
+`build_app.sh --bundle` puts these into `Contents/Resources`, laid out like a checkout, because the converter finds
+everything from its own place (`paths.ROOT`):
+
+| Where | What |
+|---|---|
+| `converter/gametransfer/` | the converter |
+| `engines/unity/` | the Unity backend with its `LICENSE` and `THIRD_PARTY_NOTICES.txt`; its helper programs are in `bin/`, iced-x86 in `pydeps/` |
+| `runtimes/mkxp-z/<version>/` | everything `scripts/build_mkxpz.sh` made, also `LICENSE.txt` and `BUILD.txt` (its source code and what we changed). The version is `VERSION` in `engines/rpgmaker_rgss.py` |
+| `LICENSE.txt` | the GPL 3.0. The development build has it as well, and the About window names it |
+
+- mkxp-z and iced-x86 may be missing: the build prints a note, and the app does without. Half an mkxp-z stops the build,
+  because the app would call that engine ready.
+- Every program is signed first, the app last. From then on nothing in it may change: the converter only reads there,
+  and downloads and settings go to `~/Library/Application Support/Game Transfer`.
+- `build_dmg.sh` puts `LICENSE.txt` next to the app and refuses a Game Transfer without one. With mkxp-z inside it says
+  what has to go along when the dmg is passed on ([licenses.md](licenses.md)).
 
 ## Languages
 
@@ -95,8 +124,15 @@ Write the English sentence in the code; SwiftUI and `String(localized:)` look it
 `zh-Hans.lproj/Localizable.strings`. `run_tests.sh` compiles the texts out of the code and fails when one is missing
 or not used any more (`texts-zh-Hans`). Use the words of the converter's translations: 存档, 转换, 试运行, 测试模式.
 
-Texts from the converter are shown with `Text(verbatim:)`. They arrive translated, because every command gets
-`GAMETRANSFER_LANG`; one without a translation stays English. Names in the checklist and engine names stay English.
+Texts from the converter are shown with `Text(verbatim:)`. They arrive translated, the names in the checklist as well,
+because every command gets the window's language as `GAMETRANSFER_LANG`; one without a translation stays English. Names
+such as Godot, RPG Maker VX Ace or mkxp-z are the same in every language.
+
+**Game Transfer > Language** writes the entry `AppleLanguages` into the app's own settings; System Default removes it.
+macOS's System Settings change the same entry. macOS reads it only when an app starts, so the window, and with it the
+converter's messages, stay as they are until then. The app says so at once, in the language that was chosen. **Restart
+Now** opens the app a second time and then quits the first, which stays when that fails. It is offered only while
+nothing runs that it would break off (`canRestart`).
 
 ## Tests
 
@@ -105,25 +141,42 @@ Texts from the converter are shown with `Text(verbatim:)`. They arrive translate
 | Part | What it shows |
 |---|---|
 | headless runs with the stand-in converter (`tests/stub_converter`) | arguments, environment, events as they happen, results, exit codes, cancelling, a broken first Python |
-| `tests/UISnapshots.swift` | the window's model through every kind of answer; every screen as a picture, without opening a window |
+| `tests/UISnapshots.swift` | the window's model through every kind of answer; both menus (test start, language) and the questions; every screen as a picture, without opening a window |
 | the same with the real converter | the app understands what the real one says, and really moves saves and back |
 | texts, Command Line Tools | every text has a translation; it compiles without Xcode |
-| the standalone app, moved to another folder | complete, signed, no path of this Mac in it, still signed after running; the Unity part answers |
+| the standalone app, moved to another folder | complete with all licenses, signed, no path of this Mac in it, still signed after running; the Unity part answers; a VX Ace game (made up) is converted with the mkxp-z inside (made up, too) |
+| builds without mkxp-z and with half of one | a note and an app that works; no app |
 | `GAMETRANSFER_TEST_GAME=<game>` | a real conversion with both kinds of app, without the test start |
 
 The stand-in's modes are listed at the top of `stub_converter/gametransfer/convert.py`, `preflight.py` and `run.py`.
-When the protocol changes, change the stand-in in the same step.
+When the protocol changes, change the stand-in in the same step. At the end, nothing that was started may still be
+running (`nothing-left-running`).
 
-**Not covered by the script**, because it would open windows: the real window. On 2026-12-26 it was driven from inside
-its own process, on macOS 26.2:
+`app/tests/test_build_dmg.sh` tests the dmg script on its own.
+
+### No window, no sound
+
+The user's rule for every test: nothing may show up on the screen, and nothing may be heard. The scripts keep to it like
+this, and new tests have to:
+
+- Views and alerts are drawn into pictures and never put on the screen. The bundle that does it is `LSBackgroundOnly`.
+- The app asks every question through `AppModel.ask`. The tests answer it, and one they don't expect fails the test.
+- The stand-in's game is `/bin/sleep`, and its test mode launcher only writes a line into a file.
+- Every program gets `GAMETRANSFER_TEST=quiet`, and real conversions get `--no-boot-test` on top of that.
+- Dmgs are attached with `-nobrowse`.
+
+**The real window is therefore not covered. Open it only after asking the user**; until then say "not tested". On
+2026-12-26, before that rule, it was driven from inside its own process, on macOS 26.2:
 
 - with the real converter, `Natsumajo.exe` (Godot) and an open-source RPG Maker MV game: check, Play Now, Stop, convert
   with the test start, move the saves and back, test mode;
 - with the stand-in: a file and a folder dropped on it (with a made-up pasteboard), closing it while a game or a
   conversion runs, opening it again from the Dock, the question before quitting, the window in Chinese.
 
-Not tried yet: a hand on the mouse, the open panels, Open Game, games of RPG Maker MZ, XP, VX, VX Ace and Unity in the
-window, another Mac, macOS 13 to 15, an account without Homebrew.
+Not tried yet: a test start of a real game since there are three kinds of it (`auto` and `window` have only been given
+to the stand-in so far), its pop-up button, the menu Language and Restart Now in the real app, the About window, a hand
+on the mouse, the open panels, Open Game, games of RPG Maker MZ, XP, VX, VX Ace and Unity in the window, another Mac,
+macOS 13 to 15, an account without Homebrew.
 
 ## Pitfalls
 
@@ -134,6 +187,8 @@ window, another Mac, macOS 13 to 15, an account without Homebrew.
 - **`-module-cache-path` must be absolute**, or swiftc reports system modules as defined twice.
 - **`swiftc -emit-localized-strings` needs `-c`.** With `-typecheck` it writes nothing and says nothing.
 - **`Text("a" + "b")` isn't translated**: that is a String, not a key. The same goes for a String variable.
+- **A `@Published` property with a default value calls its `didSet` when `init` sets it**, and then stores a setting
+  that nobody chose. Declare it without a default: then `init` only gives it its first value.
 
 **Processes**
 
@@ -142,6 +197,8 @@ window, another Mac, macOS 13 to 15, an account without Homebrew.
   that is gone, so look for the program itself.
 - **`Process` passes arguments in decomposed form (NFD)**: `ゲ` arrives as two characters. It names the same file but
   isn't the same text. Python code that compares names has to normalize them first.
+- **Call `converter.run(job)` before the `Task` that reads its events, not in it.** That call begins the job; a cancel
+  that came before the task had begun was lost. The window said "Stopping…", and the conversion went on.
 - **Read stdout and stderr on threads of their own.** `FileHandle.bytes` runs all reads one after another: events then
   wait for the next line on stderr.
 - **A `__pycache__` in the app breaks its signature.** `PYTHONDONTWRITEBYTECODE=1` belongs in the environment of
@@ -151,10 +208,14 @@ window, another Mac, macOS 13 to 15, an account without Homebrew.
 
 - **A plain argument on the command line is opened as a document**, and then SwiftUI doesn't show the window. Tests of
   the window pass what they need in environment variables.
-- **`UserDefaults.standard` ignores `$HOME` and `CFFIXED_USER_HOME`.** A test that uses it writes into the user's
-  settings; `UserDefaults(suiteName: "<absolute path>")` is a file of its own. AppKit itself saves the window's
-  position there: give a test app that opens a real window its own bundle identifier, and call
+- **`UserDefaults.standard` ignores `$HOME`, `CFFIXED_USER_HOME` and `__CFPREFERENCES_AVOID_DAEMON`.** A test that uses
+  it writes into the user's settings; `UserDefaults(suiteName: "<absolute path>")` is a file of its own. AppKit itself
+  saves the window's position there: give a test app that opens a real window its own bundle identifier, and call
   `window.setFrameAutosaveName("")` first.
+- **Looking up `AppleLanguages` always finds something**: without an entry of the app's own it goes on to the system's
+  languages. `persistentDomain(forName:)` has the app's own entry, or nothing.
+- **A menu can be tested without a window**: `NSHostingMenu(rootView:)` (macOS 14.4) makes the NSMenu. To choose an
+  item, send its `action` to its `target`: `performActionForItem(at:)` does nothing unless an app is running.
 - **`NSHomeDirectory()` leaves out `/private`**: compare it with `/var/...`, not `/private/var/...`.
 - **NSOpenPanel and `.bundle`**: `UTType(filenameExtension: "bundle")` alone is a made-up type that no real bundle
   has. Ask for the type that conforms to `.package` as well.

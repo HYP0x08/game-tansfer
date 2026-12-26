@@ -6,12 +6,22 @@ import Foundation
 /// what they do while they do it (run); checking a game, adding a package and the save folder give one answer (ask).
 /// Foundation only, so the app window and the headless mode share it.
 
+/// How a converted app is test-started (`--test`). The converter also knows "quiet", for developers: never with a window.
+/// That is set with $GAMETRANSFER_TEST, which only counts without the option, so the default isn't passed on as one.
+enum TestStart: String, Sendable {
+    case auto  // without a window or sound; with a window only when that finds a problem, or the engine can't do it
+    case window  // always with a window, for a look at the first screen too
+    case off
+
+    var arguments: [String] { self == .auto ? [] : ["--test", rawValue] }
+}
+
 /// What takes long and reports its progress: a conversion, or playing the Windows game without one.
 struct ConverterJob: Sendable {
     var game: URL  // a file (.exe, .pck) or a folder, passed on as it was chosen
     var output: URL?  // where the Mac app goes; nil: play
     var saves: URL?  // keep the game's saves in this folder (--saves)
-    var bootTest = true  // off: --no-boot-test
+    var testStart = TestStart.auto
     var allowMissingPackages = false  // convert without the parts that have no Mac version (--allow-missing-packages)
 
     var isPlay: Bool { output == nil }
@@ -20,7 +30,7 @@ struct ConverterJob: Sendable {
         let options = saves.map { ["--saves", $0.path] } ?? []
         guard let output else { return ["gametransfer.run", game.path] + options + ["--progress-json"] }
         return ["gametransfer.convert", game.path, output.path] + options
-            + (bootTest ? [] : ["--no-boot-test"])
+            + testStart.arguments
             + (allowMissingPackages ? ["--allow-missing-packages"] : [])
             + ["--progress-json"]
     }
@@ -119,7 +129,8 @@ final class Converter: @unchecked Sendable {
 
     // MARK: Converting and playing
 
-    /// Starts one conversion or game. Throws (through the stream) only if the converter could not be started.
+    /// Starts one conversion or game. Throws (through the stream) only if the converter could not be started. From this call
+    /// on, cancel() is meant for this job.
     func run(_ job: ConverterJob) -> AsyncThrowingStream<ConverterEvent, Error> {
         lock.withLock { cancelRequested = false }
         return AsyncThrowingStream { continuation in

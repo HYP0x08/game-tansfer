@@ -18,7 +18,8 @@ Usage:
   zsh app/build_dmg.sh <input.app|input.zip> [output.dmg]
 
 With no input, app/build/GameTransfer.dmg is made from the standalone app (app/build_app.sh --bundle), which is
-built first when app/build/GameTransfer.app is missing or is a development build.
+built first when app/build/GameTransfer.app is missing or is a development build. Game Transfer's license is put next
+to it.
 
 Options:
   --rebuild   Always rebuild the standalone app first
@@ -216,6 +217,16 @@ done
 if (( ${#game_apps[@]} > 0 )); then
   echo "build_dmg.sh: warning: ${(j:, :)game_apps} looks like a converted game, so this DMG contains third-party game files; keep it private (don't share or upload it)." >&2
 fi
+
+# Game Transfer itself: its license goes next to it. mkxp-z has one as well, which wants more when it is passed on.
+for app in "${apps[@]}"; do
+  [[ -d $app/Contents/Resources/converter/gametransfer ]] || continue
+  [[ -f $app/Contents/Resources/LICENSE.txt ]] || die "$app has no LICENSE.txt; build it again with: zsh app/build_app.sh --bundle"
+  [[ -e $stage/LICENSE.txt ]] || cp "$app/Contents/Resources/LICENSE.txt" "$stage/LICENSE.txt"
+  if [[ -d $app/Contents/Resources/runtimes/mkxp-z ]]; then
+    echo "build_dmg.sh: note: this DMG contains mkxp-z (GNU GPL). Whoever passes it on has to pass on mkxp-z's source code and its build script as well: docs/licenses.md." >&2
+  fi
+done
 
 if [[ -e $stage/Applications || -L $stage/Applications ]]; then
   echo "build_dmg.sh: warning: the zip already has an item named Applications at its top, so no /Applications link was added." >&2

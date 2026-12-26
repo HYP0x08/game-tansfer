@@ -5,8 +5,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// Drives the window's AppModel through real runs of the stub converter, checks what the window would show and do, and
-/// renders the screens as pictures. No window is opened and no window server is needed. Built by run_tests.sh from the
-/// app's sources (minus its entry point) into a small app bundle, so that it finds the app's translations.
+/// renders the screens as pictures. No window is opened and no window server is needed: keep it that way. Whoever runs
+/// the tests is working on this Mac. Built by run_tests.sh from the app's sources (minus its entry point) into a small app
+/// bundle, so that it finds the app's translations.
 ///   UISnapshots <game.exe> <work folder> <picture folder>              every check, pictures in English
 ///   UISnapshots --pictures <game.exe> <work folder> <picture folder>   only pictures, in the language it is started with
 ///   UISnapshots --real <game.exe> <work folder> <converted app>        a few checks with the real converter: does the
@@ -24,7 +25,7 @@ enum UISnapshots {
         let mode = ["--pictures", "--real"].contains(args[0]) ? args.removeFirst() : ""
         let game = URL(fileURLWithPath: args[0])
         (work, pictures, stub) = (args[1], args[2], ProcessInfo.processInfo.environment["GAMETRANSFER_STUB_DIR"] ?? "")
-        let model = AppModel(defaults: settings("main"))
+        let model = newModel()
         model.showDetails = true  // render the log expanded
         if mode == "--pictures" {
             tour(model, game)
@@ -37,18 +38,29 @@ enum UISnapshots {
             checkSaves(model, game)
             checkRequirements(model, game)
             checkQuestions(model)
+            checkLanguage(game)
         }
+        let left = { ["preflight", "convert", "run", "saves"].flatMap(processes).filter { !gone($0) } }
+        check("ui-nothing-left-running", wait(3) { left().isEmpty }, "every converter that was started has ended \(left())")
         exit(failures == 0 ? 0 : 1)
     }
 
-    /// An empty settings file of its own; the user's settings are never touched.
-    static func settings(_ name: String) -> UserDefaults { UserDefaults(suiteName: "\(work)/settings-\(name)")! }
+    /// A model with a settings file of its own; the user's settings are never touched. A question that nobody expected fails
+    /// the test: the real one would open a window.
+    @MainActor static func newModel(_ settings: String = "main") -> AppModel {
+        let model = AppModel(settings: "\(work)/settings-\(settings)")
+        model.ask = { alert in
+            check("ui-unexpected-question", false, alert.messageText)
+            return .abort
+        }
+        return model
+    }
 
     // MARK: - Choosing a game
 
     @MainActor static func checkChoosing(_ model: AppModel, _ game: URL) {
-        check("ui-start", model.preflightState == .idle && !model.canConvert && !model.offersPlay && model.bootTest,
-              "no game chosen: nothing to check, convert or play; the test start is on")
+        check("ui-start", model.preflightState == .idle && !model.canConvert && !model.offersPlay && model.testStart == .auto,
+              "no game chosen: nothing to check, convert or play; the test start is in the background")
         check("ui-output-default", model.outputFolder.path == NSHomeDirectory() + "/Applications/Games" && !exists(model.outputFolder),
               "\(model.outputFolder.path), made by the converter when it is needed")
         render(SetupView(model: model), "1-welcome")
@@ -69,7 +81,7 @@ enum UISnapshots {
         render(SetupView(model: model), "2-setup-drop-target", height: 620)
         model.isDropTarget = false
 
-        let again = AppModel(defaults: settings("main"))
+        let again = newModel()
         check("ui-remembered", again.game == game && settle(again)?.ok == true,
               "a new window starts with the last game, also when that is a file, and checks it")
     }
@@ -98,13 +110,7 @@ enum UISnapshots {
             settle(model)
         }
 
-        model.bootTest = false
-        let skipped = convert(model, "boot-tested")
-        check("ui-no-test-start", calls("convert").last?.contains("--no-boot-test") == true && skipped?.evidence == "built"
-                  && skipped?.checks.first?.state == .skipped, skipped?.checks.first?.message ?? "no check")
-        check("ui-no-test-start-remembered", !AppModel(defaults: settings("main")).bootTest, "a new window starts with it off")
-        model.bootTest = true
-        goBack(model)
+        checkTestStart(model)
 
         mode(convert: "slow")
         model.convert()
@@ -116,11 +122,63 @@ enum UISnapshots {
         check("ui-cancel", stopping && model.screen == .setup && model.notice?.isEmpty == false && gone(pid), model.notice ?? "still running")
         settle(model)
         render(SetupView(model: model), "3-setup-after-cancel", height: 660)
+
+        mode(convert: "late")
+        model.setOutputFolder(URL(fileURLWithPath: "\(work)/out-late"))
+        model.convert()
+        wait { model.progress >= 1 }
+        model.stop()
+        let asked = model.isStopping
+        wait { model.screen != .converting }
+        check("ui-cancel-too-late", asked && model.result?.outcome == .built && model.result?.app != nil,
+              "the app was finished already, so it is shown: \(model.result?.headline ?? model.notice ?? "nothing")")
+        goBack(model)
+    }
+
+    /// What each kind of test start passes on, says and leaves behind. The default passes on nothing, so that the tests'
+    /// $GAMETRANSFER_TEST counts: "quiet", never a window.
+    @MainActor static func checkTestStart(_ model: AppModel) {
+        let expected: [(TestStart, String, [String], String, String)] = [
+            (.auto, "In the background", [], "boot=passed picture=skipped", "Test-starting the game (without a window or sound)"),
+            (.window, "With its window, to check the first screen too", ["--test", "window"], "boot=passed picture=passed",
+             "Test-starting the game (a window opens for a few seconds)"),
+            (.off, "Off", ["--test", "off"], "boot=skipped", "Skipping the test start")]
+        for (choice, title, arguments, states, stage) in expected {
+            if #available(macOS 14.4, *) {
+                let picker = Choices(TestStartPicker(model: model))
+                picker.click(title)
+                check("ui-test-\(choice)-chosen", picker.titles == expected.map(\.1) && picker.chosen == [title] && model.testStart == choice,
+                      "\(picker.titles.joined(separator: ", ")); chosen: \(picker.chosen.joined())")
+            } else { model.testStart = choice }
+            if choice != .auto { render(SetupView(model: model), "2-setup-test-\(choice)", height: 620) }
+            let result = convert(model, "boot-tested")
+            let argv = calls("convert").last ?? []
+            check("ui-test-\(choice)", Array(argv.dropFirst(2)) == arguments + ["--progress-json"] && result.map(Self.states) == states
+                      && result?.evidence == (choice == .off ? "built" : "boot-tested") && model.log.contains("▸ \(stage)"),
+                  "\(argv.dropFirst(2).joined(separator: " ")): \(result.map(Self.states) ?? "no result")")
+            check("ui-test-\(choice)-remembered", newModel().testStart == choice, "a new window starts with it")
+            goBack(model)
+        }
+        model.testStart = .auto
+
+        // The setting was only on or off at first.
+        let old = UserDefaults(suiteName: "\(work)/settings-old")
+        let found = [false, true].map { on -> TestStart in
+            old?.set(on, forKey: "bootTest")
+            return newModel("old").testStart
+        }
+        old?.set(false, forKey: "bootTest")
+        newModel("old").testStart = .window
+        check("ui-test-old-setting", found == [.off, .auto] && newModel("old").testStart == .window,
+              "off: \(found[0]), on: \(found[1]), and a new choice wins: \(newModel("old").testStart)")
+    }
+
+    static func states(_ result: ConversionResult) -> String {
+        result.checks.map { "\($0.name)=\($0.state.rawValue)" }.joined(separator: " ")
     }
 
     @MainActor static func checkResult(_ mode: String, _ model: AppModel, _ result: ConversionResult) {
-        let states = result.checks.map { "\($0.name)=\($0.state.rawValue)" }.joined(separator: " ")
-        let icon = ResultView.icon(for: result).symbol
+        let states = states(result), icon = ResultView.icon(for: result).symbol
         let detail = "checks [\(states)] evidence=\(result.evidence ?? "nil") attention=\(result.attention) icon=\(icon)"
         let tested = "checkmark.circle.fill", untested = "checkmark.circle", warning = "exclamationmark.triangle.fill"
         switch mode {
@@ -135,7 +193,7 @@ enum UISnapshots {
         case "no-summary":  // an empty headline and no lists: the app has words of its own
             check("ui-no-summary", result.headline == "The Mac app was made" && result.whatWasDone.isEmpty && result.whatToKnow.count == 2, detail)
         case "boot-tested":
-            check("ui-checks-passed", states == "boot=passed picture=passed" && result.evidence == "boot-tested"
+            check("ui-checks-passed", states == "boot=passed picture=skipped" && result.evidence == "boot-tested"
                       && !result.attention && icon == tested && result.testMode != nil && result.saves?.files == 3
                       && result.openGamePlan == .openApp, detail)
             check("ui-saves-place-once", result.nextSteps == ["Open the app and play."],
@@ -212,7 +270,7 @@ enum UISnapshots {
         wait { model.progress > 0 }
         model.stop()
         wait(8) { model.screen == .setup }
-        check("ui-play-cancelled", model.notice == "Stopped before the game started.", model.notice ?? "no notice")
+        check("ui-play-cancelled", model.notice == "Stopped before the game started." && model.result == nil, model.notice ?? "no notice")
         settle(model)
 
         for (kind, outcome) in [("failed", ConversionResult.Outcome.failed), ("unsupported", .unsupported), ("crash", .failed)] {
@@ -257,7 +315,7 @@ enum UISnapshots {
         check("ui-saves-planned", place()?.kind == .planned && place()?.path == "\(work)/My Saves/Stub Game" && calls("saves").isEmpty,
               "shown with the game's own folder, nothing is moved yet: \(place()?.path ?? "none")")
         render(SetupView(model: model), "2-setup-saves-planned", height: 640)
-        let reopened = AppModel(defaults: settings("main"))
+        let reopened = newModel()
         settle(reopened)
         check("ui-saves-remembered", reopened.savesPlace == place(), "a new window still has the folder for this game")
         reopened.setGame(game.deletingLastPathComponent())
@@ -483,11 +541,80 @@ enum UISnapshots {
                   && keys(alert) == "Play With My Saves [none], Cancel [escape]" && result.openGamePlan == nil
                   && alert.messageText == "“Stub” already has saves on this Mac", "\(alert.messageText): \(keys(alert))")
         mode(convert: "slow")
+        let before = calls("convert").count
         model.convert()
         let quit = model.quitAlert()
         check("ui-quit-question-converting", keys(quit) == "Keep Converting [return], Quit [none]", "\(quit.messageText): \(keys(quit))")
+        model.stop()  // before the converter has even been started
+        let stopped = wait(3) { model.screen == .setup }
+        check("ui-cancel-at-once", stopped && model.notice != nil && calls("convert").count == before, model.notice ?? "it runs on")
+    }
+
+    // MARK: - The language
+
+    /// The menu, what it stores, and what it says. The window is English here. Whether macOS uses what is stored can only be
+    /// seen when the app is really opened again, which these tests don't do.
+    @MainActor static func checkLanguage(_ game: URL) {
+        guard #available(macOS 14.4, *) else { return print("SKIP ui-language (a menu without a window needs macOS 14.4)") }
+        let model = newModel("language"), languages = Choices(LanguageMenu(model: model))
+        let file = "\(work)/settings-language"
+        let stored = { NSDictionary(contentsOfFile: "\(file).plist")?["AppleLanguages"] as? [String] }
+        let chosen = { languages.chosen }
+        var questions: [NSAlert] = [], restarts = 0, answer = NSApplication.ModalResponse.alertFirstButtonReturn
+        model.ask = { questions.append($0); return answer }
+        model.restart = { restarts += 1 }
+        /// Clicks an item, and returns the question that follows.
+        func pick(_ title: String) -> NSAlert? {
+            questions = []
+            languages.click(title)
+            return questions.first
+        }
+
+        check("ui-language-menu", languages.name == "Language" && languages.titles == ["System Default", "English", "简体中文"]
+                  && chosen() == ["System Default"] && model.language == nil && stored() == nil,
+              "\(languages.titles.joined(separator: ", ")); chosen: \(chosen().joined()), although macOS has \(Locale.preferredLanguages)")
+
+        let question = pick("简体中文")
+        check("ui-language-chosen", chosen() == ["简体中文"] && wait { stored() == ["zh-Hans"] } && newModel("language").language == .chinese,
+              "AppleLanguages is \(stored() ?? []), also for the next start")
+        check("ui-language-question", question?.messageText == "重新打开 Game Transfer 后，语言才会改变"
+                  && question.map(keys) == "立即重新打开 [return], 稍后 [escape]" && restarts == 1,
+              "\(question?.messageText ?? "nothing asked"): \(question.map(keys) ?? "")")
+        if let question { render(question, "5-question-language") }
+        answer = .alertSecondButtonReturn
+        check("ui-language-later", pick("简体中文") != nil && restarts == 1 && stored() == ["zh-Hans"], "the language stays chosen, nothing is restarted")
+        answer = .alertFirstButtonReturn
+
+        check("ui-language-same", pick("English") == nil && chosen() == ["English"] && wait { stored() == ["en"] } && restarts == 1,
+              "the window is English already, so nothing is asked")
+        _ = pick("System Default")
+        check("ui-language-system", chosen() == ["System Default"] && wait { stored() == nil } && newModel("language").language == nil,
+              "the entry is gone, so macOS decides again")
+
+        let settings = UserDefaults(suiteName: file)
+        let found = [["zh-Hans-US"], ["en-GB"]].map { list -> Language? in  // System Settings adds the region
+            settings?.set(list, forKey: "AppleLanguages")
+            return newModel("language").language
+        }
+        settings?.removeObject(forKey: "AppleLanguages")
+        check("ui-language-system-settings", found == [.chinese, .english], "a language chosen in System Settings is shown in the menu")
+
+        // A restart would break these off, so it isn't offered.
+        mode(preflight: "ready", play: "long")
+        model.setGame(game)
+        settle(model)
+        model.changeSaves(of: game, .useDefault)
+        let whileMoving = model.isChangingSaves && !model.canRestart
+        wait { !model.isChangingSaves }
+        let before = restarts, free = model.canRestart
+        model.play()
+        wait { model.gameIsRunning }
+        let quiet = pick("简体中文")
+        check("ui-language-while-playing", quiet.map(keys) == "好 [return]" && restarts == before && model.gameIsRunning && free && whileMoving,
+              "\(quiet?.messageText ?? "nothing said"): \(quiet.map(keys) ?? ""); the game goes on")
         model.stop()
         wait(8) { model.screen == .setup }
+        settle(model)
     }
 
     // MARK: - The real converter
@@ -540,6 +667,11 @@ enum UISnapshots {
         render(SetupView(model: model), "1-welcome")
         choose(model, game, "ready")
         render(SetupView(model: model), "2-setup-ready", height: 620)
+        for choice in [TestStart.window, .off] {
+            model.testStart = choice
+            render(SetupView(model: model), "2-setup-test-\(choice)", height: 620)
+        }
+        model.testStart = .auto
         choose(model, game, "experimental")
         model.planSaves(in: URL(fileURLWithPath: work))
         render(SetupView(model: model), "2-setup-experimental", width: 560, height: 760)
@@ -562,6 +694,13 @@ enum UISnapshots {
         wait(8) { model.screen == .setup }
         settle(model)
         render(SetupView(model: model), "3-setup-after-play", height: 660)
+        model.ask = { alert in  // in the chosen language, whatever the window speaks
+            render(alert, "5-question-language")
+            return .alertSecondButtonReturn
+        }
+        model.chooseLanguage(.english)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+        model.chooseLanguage(nil)
         for mode in ["boot-tested", "check-failed", "existing-saves", "crash"] {
             guard let result = convert(model, mode, snapshot: mode == "boot-tested") else { continue }
             render(ResultView(model: model, result: result), "4-result-\(mode)", height: 820)
@@ -681,5 +820,28 @@ enum UISnapshots {
         NSGraphicsContext.restoreGraphicsState()
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(pictures)/\(name).png"))
+    }
+}
+
+/// A Picker the way macOS puts it into a menu: to read its items and to click them without a window.
+@available(macOS 14.4, *)
+@MainActor struct Choices<Content: View> {
+    private let menu: NSHostingMenu<Content>
+
+    init(_ picker: Content) { menu = NSHostingMenu(rootView: picker) }
+
+    var name: String? { menu.items.first?.title }
+    var titles: [String] { items.map(\.title) }
+    var chosen: [String] { items.filter { $0.state == .on }.map(\.title) }
+
+    func click(_ title: String) {  // performActionForItem does nothing unless an app is running
+        guard let item = items.first(where: { $0.title == title }), let action = item.action else { return }
+        _ = item.target?.perform(action, with: item)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))  // until then the menu shows the last choice
+    }
+
+    private var items: [NSMenuItem] {
+        menu.update()
+        return menu.items.first?.submenu?.items.filter { !$0.isSeparatorItem } ?? []
     }
 }

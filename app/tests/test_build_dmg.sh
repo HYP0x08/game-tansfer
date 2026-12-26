@@ -2,7 +2,8 @@
 # Tests for app/build_dmg.sh (.app wrapping, .zip wrapping, verification, warnings, and error handling).
 #   zsh app/tests/test_build_dmg.sh
 # The wrap-* tests need the real hdiutil (create, attach), which a sandbox may block. The other tests stop
-# before hdiutil or use a stand-in hdiutil written into the test's own temporary folder.
+# before hdiutil or use a stand-in hdiutil written into the test's own temporary folder. No window is opened: images are
+# attached with -nobrowse, which hides them from Finder.
 # These tests come from Game Porter: MIT License, Copyright (c) 2026 Game Porter Contributors (engines/unity/LICENSE).
 set -u
 
@@ -208,7 +209,28 @@ else
   fail "wrap-zip-extra-files" "build_dmg.sh exited $? ($(tail -n 3 "$work/zip-extra.log"))"
 fi
 
-# --- Test 5: Error handling (these stop before hdiutil) ---
+# --- Test 5: Game Transfer itself: its license is put next to it, and mkxp-z's license is mentioned ---
+make_own_app() {  # an app that looks like the standalone Game Transfer; the caller adds LICENSE.txt or leaves it out
+  make_dummy_app "$1"
+  mkdir -p "$1/Contents/Resources/converter/gametransfer" "$1/Contents/Resources/runtimes/mkxp-z"
+  print "print('made up')" > "$1/Contents/Resources/converter/gametransfer/__init__.py"
+  print "made up" > "$1/Contents/Resources/runtimes/mkxp-z/LICENSE.txt"
+}
+own_app="$work/own/GameTransfer.app"
+own_dmg="$work/own/GameTransfer.dmg"
+make_own_app "$own_app"
+print "a made-up license" > "$own_app/Contents/Resources/LICENSE.txt"
+codesign -f -s - "$own_app" > /dev/null 2>&1
+
+if ! zsh "$script" "$own_app" > "$work/own.log" 2>&1; then
+  fail "wrap-game-transfer" "build_dmg.sh exited $? ($(tail -n 3 "$work/own.log"))"
+elif ! grep -qF "this DMG contains mkxp-z (GNU GPL)" "$work/own.log"; then
+  fail "wrap-game-transfer" "nothing said about mkxp-z's license: $(cat "$work/own.log")"
+else
+  inspect_dmg "wrap-game-transfer" "$own_dmg" "Applications" "GameTransfer.app" "LICENSE.txt"
+fi
+
+# --- Test 6: Error handling (these stop before hdiutil) ---
 expect_error() {
   local name=$1 want_code=$2 want_text=$3
   shift 3
@@ -236,6 +258,8 @@ ditto -c -k "$plain_src" "$work/PlainArchive.zip"
 make_dummy_app "$work/Bare.app"
 ditto -c -k "$work/Bare.app" "$work/Bare.zip"
 
+make_own_app "$work/unlicensed/GameTransfer.app"
+
 # Each expected text is printed only by that error (never by the usage text).
 expect_error "missing-input" 1 "input not found" "$work/does-not-exist.app"
 expect_error "unsupported-input" 1 "unsupported input" "$work/readme.txt"
@@ -245,8 +269,9 @@ expect_error "rebuild-with-input" 64 "cannot be combined with a custom input pat
 expect_error "bad-output-ext" 64 "output path must end with .dmg" "$dummy_app" "$work/output.iso"
 expect_error "zip-no-app" 1 "contains no .app bundle" "$work/PlainArchive.zip" "$work/PlainArchive.dmg"
 expect_error "zip-bare-contents" 1 "--keepParent" "$work/Bare.zip" "$work/Bare.dmg"
+expect_error "no-license" 1 "has no LICENSE.txt" "$work/unlicensed/GameTransfer.app"
 
-# --- Test 6: A failed verify leaves the previous DMG untouched (stand-in hdiutil) ---
+# --- Test 7: A failed verify leaves the previous DMG untouched (stand-in hdiutil) ---
 keep_dir="$work/keep"
 keep_dmg="$keep_dir/Keep.dmg"
 mkdir -p "$keep_dir"
@@ -266,7 +291,7 @@ else
   pass "verify-failure-keeps-old-dmg"
 fi
 
-# --- Test 7: Converted games get a keep-it-private warning; other apps don't (stand-in hdiutil) ---
+# --- Test 8: Converted games get a keep-it-private warning; other apps don't (stand-in hdiutil) ---
 warn_text="third-party game files"
 warn_err=""
 for marker in Contents/PlugIns/steam_api64.bundle Contents/Frameworks/UnityPlayer.dylib Contents/Resources/Data GameTransferSaves; do
@@ -291,13 +316,13 @@ done
 
 if ! PATH="$fakebin:$PATH" zsh "$script" "$dummy_app" "$work/plain-app.dmg" > "$work/plain-app.log" 2>&1; then
   fail "no-warning-plain-app" "build_dmg.sh failed ($(tail -n 1 "$work/plain-app.log"))"
-elif grep -qF "$warn_text" "$work/plain-app.log"; then
+elif grep -qF -e "$warn_text" -e "mkxp-z" "$work/plain-app.log"; then
   fail "no-warning-plain-app" "warned about a plain app: $(cat "$work/plain-app.log")"
 else
   pass "no-warning-plain-app"
 fi
 
-# --- Test 8: Help flag ---
+# --- Test 9: Help flag ---
 if zsh "$script" --help > "$work/help.log" 2>&1 && grep -qF "Usage:" "$work/help.log"; then
   pass "help"
 else

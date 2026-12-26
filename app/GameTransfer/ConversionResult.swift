@@ -93,11 +93,14 @@ struct ResultCollector {
     }
 
     private func make(_ code: Int32, _ cancelled: Bool) -> ConversionResult {
-        if cancelled && isPlay {
-            return ConversionResult(outcome: .cancelled, headline: String(localized: "The game was closed."), message: "",
-                                    exitCode: code)
+        if cancelled && isPlay {  // the converter says whether the game had started already
+            let said = done?.headline ?? ""
+            return ConversionResult(outcome: .cancelled, headline: said.isEmpty ? String(localized: "The game was closed.") : said,
+                                    message: "", exitCode: code)
         }
-        if cancelled {  // a done event means the converter stopped cleanly; otherwise it had to be forced
+        // "built": the cancel came too late, and the app is there. Otherwise a done event means that the converter stopped
+        // cleanly; without one it had to be forced.
+        if cancelled && done?.result != "built" {
             return ConversionResult(outcome: .cancelled,
                                     headline: done != nil ? String(localized: "The conversion was cancelled.")
                                         : String(localized: "The conversion was cancelled. The output folder may contain unfinished files."),

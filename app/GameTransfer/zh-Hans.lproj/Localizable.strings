@@ -46,7 +46,12 @@
 /* Where things go */
 "Put the Mac app in" = "Mac App 放在";
 "Choose where to put the Mac app." = "选择把 Mac App 放在哪里。";
-"Test-start the Mac app after converting" = "转换后试运行一次 Mac App";
+"Test-start the Mac app" = "试运行 Mac App";
+"In the background" = "在后台";
+"With its window, to check the first screen too" = "显示窗口，同时检查第一个画面";
+"Off" = "关闭";
+"A window may open for a few seconds if the check in the background finds a problem or isn't possible. The test is protected, so it can't change your saves." = "如果后台检查发现问题，或者无法在后台检查，可能会弹出窗口几秒钟。试运行受到保护，不会改动你的存档。";
+"The Mac app is only made. Whether it works shows when you open it." = "只生成 Mac App，打开后才知道能不能正常运行。";
 "A window opens for a few seconds. The test is protected, so it can't change your saves." = "会弹出窗口几秒钟。试运行受到保护，不会改动你的存档。";
 
 /* Saves */
@@ -94,6 +99,14 @@
 "Quitting Game Transfer stops it. You can start it again later." = "退出 Game Transfer 会停止转换，以后可以重新开始。";
 "Keep Converting" = "继续转换";
 "Quit" = "退出";
+
+/* The menu Game Transfer > Language */
+"Language" = "语言";
+"System Default" = "跟随系统";
+"The language changes when Game Transfer is opened again" = "重新打开 Game Transfer 后，语言才会改变";
+"Restart Now" = "立即重新打开";
+"Later" = "稍后";
+"OK" = "好";
 
 /* The result */
 "What was done" = "做了什么";

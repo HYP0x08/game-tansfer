@@ -46,8 +46,8 @@ def unity(version="2022.3.38f1"):
                 shader_count=12, video_clips=0)
 
 
-RUNTIME = need("runtime", "Godot 4.6.1 for the Mac", "tool", "ready",
-               "The Mac version of the game's engine will be downloaded once (62 MB).", version="4.6.1")
+RUNTIME = need("engine", "Godot 4.6.1", "engine", "ready",
+               "The Mac version of Godot 4.6.1 will be downloaded once (about 62 MB).", version="4.6.1")
 EDITOR = need("unity", "Unity 2022.3.38f1 (Mac Build Support - Mono)", "tool", "ready",
               "Unity 2022.3.38f1's Mac player will be downloaded from Unity when you convert (Mac Build Support (Mono), "
               "212 MB, once for this Unity version). No Unity Editor needed.",
@@ -92,13 +92,19 @@ MKXPZ = need("mkxp-z", "mkxp-z for Mac", "engine", "missing",
              "The Mac version of the game's engine (mkxp-z) isn't on this Mac yet. There is no ready-made download that "
              "works, so it has to be built once.", version="2.4.2",
              action={"kind": "tool", "label": "Build mkxp-z", "url": "https://github.com/mkxp-z/mkxp-z",
-                     "instructions": "Run scripts/build_mkxpz.sh from Game Transfer's source folder in Terminal. It "
-                                     "needs Xcode, cmake and ninja, downloads the source code and puts the result into "
-                                     "the right folder. If you have a finished copy, put it at /stub/runtimes/mkxp-z.",
-                     "install_dir": "/stub/runtimes/mkxp-z", "accept_extensions": []})
-RTP = need("rtp", "RPG Maker VX Ace RTP", "package", "warning",
-           "This game uses pictures and sounds from the RPG Maker VX Ace RTP, which isn't included in it. What is missing "
-           "is left out while you play.")
+                     "instructions": "In Terminal, go to the folder with Game Transfer's source code and run: "
+                                     'scripts/build_mkxpz.sh "/stub/runtimes/mkxp-z/2.4.2". It needs Xcode, cmake and '
+                                     "ninja, downloads the source code and puts the result into that folder. If you have "
+                                     "a finished copy, put it there.",
+                     "install_dir": "/stub/runtimes/mkxp-z/2.4.2", "accept_extensions": []})
+RTP = need("rtp-RPGVXAce", "RTP RPGVXAce", "package", "warning",
+           "The game may use files from RPG Maker's standard package RPGVXAce, which isn't here. If it stops because of a "
+           "missing picture or sound, add the package and convert it again.",
+           action={"kind": "tool", "label": "Add the standard package", "url": None,
+                   "instructions": "On a Windows PC with this game, look for the folder RPGVXAce in C:\\Program Files "
+                                   "(x86)\\Common Files\\Enterbrain, and copy it to /stub/rtp. RPG Maker's makers offer "
+                                   "the package (RTP) as a free download for Windows.",
+                   "install_dir": "/stub/rtp/RPGVXAce", "accept_extensions": []})
 LONG = "魔法少女と終わらない夏休みの物語 ～星降る丘の約束と忘れられた図書館～ 完全版 Deluxe Edition 特別付録つき"
 
 
@@ -107,7 +113,8 @@ def answer(mode):
     about, needs = {
         "ready": (game("godot", "Godot", "4.6.1"), [RUNTIME]),
         "slow": (game("godot", "Godot", "4.6.1"), [RUNTIME]),
-        "experimental": (ace, [dict(RUNTIME, name="mkxp-z for the Mac", version_needed="2.4"), RTP]),
+        "experimental": (ace, [need("mkxp-z", "mkxp-z for Mac", "engine", "ready", "The Mac version of the game's engine is ready."),
+                               RTP]),
         "missing-runtime": (ace, [MKXPZ, RTP]),
         "recognized": (game("gamemaker", "GameMaker", None, "recognized", can_run=False, saves=False), [GAMEMAKER]),
         "unity": (unity(), [EDITOR, HLSLCC, XINPUT]),

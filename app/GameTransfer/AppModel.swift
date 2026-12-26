@@ -34,8 +34,9 @@ final class AppModel: ObservableObject {
     @Published private(set) var game: URL?
     /// Where the Mac app goes, with its reports and its test mode.
     @Published private(set) var outputFolder: URL
-    /// Test-start the converted game once, protected, after converting (off: `--no-boot-test`).
-    @Published var bootTest = true { didSet { defaults.set(bootTest, forKey: "bootTest") } }
+    /// How the converted game is started once, protected, to see whether it works. (Without a default here: with one, setting
+    /// it in init would count as a change, and store what nobody chose.)
+    @Published var testStart: TestStart { didSet { defaults.set(testStart.rawValue, forKey: "testStart") } }
     @Published var showDetails = false { didSet { defaults.set(showDetails, forKey: "showDetails") } }
 
     @Published private(set) var screen = Screen.setup
@@ -63,29 +64,42 @@ final class AppModel: ObservableObject {
     @Published private(set) var savesError: String?
     @Published private(set) var isChangingSaves = false
 
+    /// The language chosen for this app; nil: the system's. The window speaks it from the next start on.
+    @Published private(set) var language: Language?
+
     /// Set by the app: shows the window again when it was closed while something ran.
     var showWindow: () -> Void = {}
     /// Set by the app: a game that was played with the window closed has ended.
     var closeIfHidden: () -> Void = {}
+    /// Set by the app: opens it a second time and quits this one.
+    var restart: () -> Void = {}
+    /// Shows a message or a question and waits for the answer. The tests answer it themselves: it would open a window.
+    var ask: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
 
     private let defaults: UserDefaults
+    private let languageSetting: LanguageSetting
+    private let windowLanguage = Converter.language  // looked up now, before the menu can change what it is made from
     private let converter = Converter()
     private var preflightTask: Task<Void, Never>?
     private var pendingLog: [String] = []
     private var lastStage = ""
     private var afterStop: (() -> Void)?
 
-    /// The user's settings, or the file named by $GAMETRANSFER_DEFAULTS (a path without ".plist"; the tests use that).
-    nonisolated static var settings: UserDefaults {
+    /// The settings file named by $GAMETRANSFER_DEFAULTS (a path without ".plist"; the tests use that). nil: the user's
+    /// settings.
+    nonisolated static var settingsFile: String? {
         let path = ProcessInfo.processInfo.environment["GAMETRANSFER_DEFAULTS"] ?? ""
-        return path.isEmpty ? .standard : UserDefaults(suiteName: path) ?? .standard
+        return path.isEmpty ? nil : path
     }
 
-    init(defaults: UserDefaults = AppModel.settings) {
-        self.defaults = defaults
+    init(settings file: String? = AppModel.settingsFile) {
+        defaults = file.flatMap(UserDefaults.init(suiteName:)) ?? .standard
+        languageSetting = LanguageSetting(defaults: defaults, domain: file ?? Bundle.main.bundleIdentifier ?? "")
+        language = languageSetting.choice
         game = Self.recall("game", in: defaults)
         outputFolder = Self.recall("outputFolder", in: defaults) ?? Self.defaultOutputFolder
-        bootTest = defaults.object(forKey: "bootTest") as? Bool ?? true
+        testStart = defaults.string(forKey: "testStart").flatMap(TestStart.init)
+            ?? (defaults.object(forKey: "bootTest") as? Bool == false ? .off : .auto)  // it was only on or off at first
         showDetails = defaults.bool(forKey: "showDetails")
         plannedSaves = defaults.dictionary(forKey: "savesFolders") as? [String: String] ?? [:]
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
@@ -351,7 +365,7 @@ final class AppModel: ObservableObject {
 
     func convert() {
         guard canConvert, let game else { return }
-        start(ConverterJob(game: game, output: outputFolder, saves: savesOption, bootTest: bootTest,
+        start(ConverterJob(game: game, output: outputFolder, saves: savesOption, testStart: testStart,
                            allowMissingPackages: isConvertingWithOverride))
     }
 
@@ -370,10 +384,11 @@ final class AppModel: ObservableObject {
         (progress, status, isStopping, gameIsRunning) = (0, String(localized: "Starting…"), false, false)
         (log, pendingLog, lastStage) = ([], [], "")
         (result, notice, savesMessage, savesError) = (nil, nil, nil, nil)
+        let events = converter.run(job)  // not in the task: a cancel that comes before that begins would be lost
         Task {
             var collector = ResultCollector(job)
             do {
-                for try await event in converter.run(job) {
+                for try await event in events {
                     collector.add(event)
                     apply(event)
                 }
@@ -481,7 +496,7 @@ final class AppModel: ObservableObject {
             NSWorkspace.shared.open(app)
             return
         }
-        let response = Self.savesAlert(for: result).runModal()
+        let response = ask(Self.savesAlert(for: result))
         switch (testMode, response) {
         case (_?, .alertFirstButtonReturn):
             playInTestMode()
@@ -507,6 +522,28 @@ final class AppModel: ObservableObject {
         return alert
     }
 
+    /// Starts the game through its protected test-mode launcher, which keeps the real saves out of reach.
+    func playInTestMode() {
+        guard let command = result?.testMode else { return }
+        do { try TestMode.launch(command) } catch { _ = ask(NSAlert(error: error)) }
+    }
+
+    func showReport() {
+        guard let report = result?.reportMD else { return }
+        if NSWorkspace.shared.urlForApplication(toOpen: report) != nil {
+            NSWorkspace.shared.open(report)
+        } else {  // no app claims .md files on this Mac
+            NSWorkspace.shared.open([report], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                    configuration: NSWorkspace.OpenConfiguration())
+        }
+    }
+
+    func showInFinder() {
+        if let app = result?.app { NSWorkspace.shared.activateFileViewerSelecting([app]) }
+    }
+
+    // MARK: Quitting, and the language
+
     /// The question before quitting while something runs.
     func quitAlert() -> NSAlert {
         let alert = NSAlert()
@@ -523,24 +560,33 @@ final class AppModel: ObservableObject {
         return alert
     }
 
-    /// Starts the game through its protected test-mode launcher, which keeps the real saves out of reach.
-    func playInTestMode() {
-        guard let command = result?.testMode else { return }
-        do { try TestMode.launch(command) } catch { NSAlert(error: error).runModal() }
-    }
-
-    func showReport() {
-        guard let report = result?.reportMD else { return }
-        if NSWorkspace.shared.urlForApplication(toOpen: report) != nil {
-            NSWorkspace.shared.open(report)
-        } else {  // no app claims .md files on this Mac
-            NSWorkspace.shared.open([report], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
-                                    configuration: NSWorkspace.OpenConfiguration())
+    /// Remembers the language for the next start, and says that it counts from then on. nil: the system's.
+    func chooseLanguage(_ choice: Language?) {
+        languageSetting.choice = choice
+        language = choice
+        guard let alert = languageAlert() else { return }
+        let offersRestart = canRestart
+        Task {  // once the menu has closed
+            if ask(alert) == .alertFirstButtonReturn && offersRestart { restart() }
         }
     }
 
-    func showInFinder() {
-        if let app = result?.app { NSWorkspace.shared.activateFileViewerSelecting([app]) }
+    /// Nothing is going on that a restart would break off.
+    var canRestart: Bool { !isBusy && !isChangingSaves && !isImportingPackage }
+
+    /// What is said after a change, in the language that was chosen: whoever chose it can read that. nil when the window
+    /// speaks it already.
+    func languageAlert() -> NSAlert? {
+        guard languageSetting.next.rawValue != windowLanguage else { return nil }
+        let texts = languageSetting.next.texts, alert = NSAlert()
+        alert.messageText = String(localized: "The language changes when Game Transfer is opened again", bundle: texts)
+        if canRestart {
+            alert.addButton(withTitle: String(localized: "Restart Now", bundle: texts))
+            alert.addButton(withTitle: String(localized: "Later", bundle: texts)).keyEquivalent = "\u{1b}"
+        } else {
+            alert.addButton(withTitle: String(localized: "OK", bundle: texts))
+        }
+        return alert
     }
 
     // MARK: Helpers

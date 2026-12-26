@@ -21,6 +21,9 @@ What follows from this:
   keep its notice. `engines/unity/` stays under its own MIT license.
 - **Converted games stay private.** They contain the game, and an engine under its own terms.
 - mkxp-z and EasyRPG Player are under the GPL. Whoever passes on a program that contains them has to pass on their source
-  code as well. We don't pass them on: they are downloaded or built on the user's own Mac. A release of this project
-  that ships a ready-built mkxp-z has to come with its exact source and build script.
+  code as well. For one's own use nothing of this matters: they are downloaded or built on the user's own Mac.
+- **A standalone Game Transfer app or dmg contains mkxp-z** (`app/build_app.sh --bundle`), with its license, `BUILD.txt`
+  and the script that built it. That script fetches the exact sources and makes our changes, but from other people's
+  servers, which may be gone one day. Before you publish such an app, keep copies of these sources and offer them at
+  the same place, for as long as the app is offered (GPL 3, section 6). Nothing was published so far.
 - Nothing here removes or gets around copy protection, and none of it may be used that way.

@@ -4,8 +4,9 @@
 #   zsh app/tests/run_tests.sh                                          about a minute
 #   GAMETRANSFER_TEST_GAME=<Windows game> zsh app/tests/run_tests.sh    also converts that game for real, with both kinds
 #                                                                       of app but without its test start
-# No window is opened, and everything has its own home folder and settings: the user's stay as they are. The apps are
-# built in a temporary folder; only the pictures go to app/build/snapshots/.
+# No window is opened and no sound is played: whoever runs this goes on working meanwhile. Keep it that way (no test start,
+# no game, no "open"). Everything has its own home folder and settings: the user's stay as they are. The apps are built in
+# a temporary folder; only the pictures go to app/build/snapshots/.
 # Parts of this script come from Game Porter: MIT License, Copyright (c) 2026 Game Porter Contributors
 # (engines/unity/LICENSE).
 set -u
@@ -25,8 +26,9 @@ mkdir -p $home "${game:h}" $pictures/{en,zh-Hans} $work/empty
 print "not really a program" > $game
 failures=0
 
-# Every program is started with this environment and nothing else.
-clean=(env -i HOME=$home CFFIXED_USER_HOME=$home TMPDIR=${TMPDIR:-/tmp})
+# Every program is started with this environment and nothing else. "quiet": whatever a converter may test-start in here, it
+# shows no window and plays no sound. That only counts as long as the app isn't told anything else (--test).
+clean=(env -i HOME=$home CFFIXED_USER_HOME=$home TMPDIR=${TMPDIR:-/tmp} GAMETRANSFER_TEST=quiet)
 real_data=(GAMETRANSFER_DATA_DIR=${GAMETRANSFER_DATA_DIR:-$work/data})  # the real converter's downloads and settings
 
 # ---- Running things ------------------------------------------------------------------------------------------------------
@@ -117,7 +119,9 @@ headless_tests() {
   run built -- $game $work/out-built
   run quiet GAMETRANSFER_STUB=quiet -- $game $work/out-quiet
   run no-summary GAMETRANSFER_STUB=no-summary -- $game $work/out-no-summary
-  run boot-tested GAMETRANSFER_STUB=boot-tested PYTHONPATH=/nowhere PYTHONHOME=/nowhere GAMETRANSFER_LANG=zh-Hans -- $game $work/out-boot-tested
+  run background GAMETRANSFER_STUB=boot-tested -- $game $work/out-background
+  run boot-tested GAMETRANSFER_STUB=boot-tested PYTHONPATH=/nowhere PYTHONHOME=/nowhere GAMETRANSFER_LANG=zh-Hans -- \
+    --test window $game $work/out-boot-tested
   run check-failed GAMETRANSFER_STUB=check-failed -- $game $work/out-check-failed
   run existing-saves GAMETRANSFER_STUB=existing-saves -- $game $work/out-existing-saves
   run options GAMETRANSFER_STUB=boot-tested -- --saves $work/saves --no-boot-test --allow-missing-packages $game $work/out-options
@@ -130,6 +134,8 @@ headless_tests() {
   stop cancel '[inspect] working' INT
   run cancel-forced GAMETRANSFER_STUB=stubborn -- $game $work/out-cancel-forced
   stop cancel-forced '[inspect] working' TERM
+  run cancel-late GAMETRANSFER_STUB=late -- $game $work/out-cancel-late
+  stop cancel-late 'stage    report' INT
 
   run play -- --play $game
   run play-saves -- --play --saves $work/saves $game
@@ -152,6 +158,7 @@ headless_tests() {
   run usage -- only-one-argument
   run usage-option -- --no-such-option $game $work/out
   run usage-play -- --play $game $work/out
+  run usage-test -- --test sometimes $game $work/out
 
   # The converter of this checkout, found through the development build's Info.plist.
   local real=($clean $real_data $bin --headless)
@@ -172,8 +179,9 @@ screen_tests() {
   plutil -insert CFBundleExecutable -string UISnapshots $bundle/Info.plist
   plutil -insert CFBundleIdentifier -string local.gametransfer.uisnapshots $bundle/Info.plist
   plutil -insert CFBundleDevelopmentRegion -string en $bundle/Info.plist
+  plutil -insert LSBackgroundOnly -bool true $bundle/Info.plist  # not even an icon in the Dock
   keep build-screens compile -parse-as-library -o $bundle/MacOS/UISnapshots \
-    $app/GameTransfer/{JSON,PythonFinder,Preflight,SavesInfo,Converter,ConversionResult,AppModel,SetupView,RunningViews,ResultView}.swift \
+    $app/GameTransfer/{JSON,PythonFinder,Preflight,SavesInfo,Converter,ConversionResult,Language,AppModel,SetupView,RunningViews,ResultView}.swift \
     $here/UISnapshots.swift
   [[ $(<$work/build-screens.code) == 0 ]] || return
 
@@ -185,8 +193,8 @@ screen_tests() {
     while [[ $1 != -- ]]; do variables+=($1); shift; done
     shift
     mkdir -p $work/$name $work/stub-$name $home-$name
-    keep $name env -i HOME=$home-$name CFFIXED_USER_HOME=$home-$name TMPDIR=${TMPDIR:-/tmp} \
-      GAMETRANSFER_STUB_DIR=$work/stub-$name $variables $bundle/MacOS/UISnapshots "$@" &
+    keep $name $clean HOME=$home-$name CFFIXED_USER_HOME=$home-$name GAMETRANSFER_STUB_DIR=$work/stub-$name $variables \
+      $bundle/MacOS/UISnapshots "$@" &
   }
   snapshots screens GAMETRANSFER_CONVERTER_PATH=$stub -- $game $work/screens $pictures/en -AppleLanguages '(en)'
   snapshots screens-zh-Hans GAMETRANSFER_CONVERTER_PATH=$stub -- --pictures $game $work/screens-zh-Hans $pictures/zh-Hans \
@@ -224,17 +232,44 @@ tools_test() {
   fi
 }
 
+# A made-up mkxp-z, as scripts/build_mkxpz.sh leaves it in the converter's cache, and a made-up RPG Maker VX Ace game with
+# an empty list of scripts. Neither is ever started.
+mkxpz=runtimes/mkxp-z/$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' $repo/converter/gametransfer/engines/rpgmaker_rgss.py)
+ace="$work/Windows Games/Made-Up Ace"
+make_up() {
+  local folder=$work/made-up/$mkxpz
+  mkdir -p $folder/{mkxp-z.app/Contents/MacOS,stdlib,scripts/preload} $work/half/${mkxpz:h} $ace/Data
+  cp /usr/bin/true $folder/mkxp-z.app/Contents/MacOS/bundle_mkxp-z
+  plutil -create xml1 $folder/mkxp-z.app/Contents/Info.plist
+  plutil -insert CFBundleExecutable -string bundle_mkxp-z $folder/mkxp-z.app/Contents/Info.plist
+  plutil -insert CFBundleIdentifier -string local.gametransfer.test.mkxpz $folder/mkxp-z.app/Contents/Info.plist
+  print "# made up" | tee $folder/stdlib/json.rb $folder/scripts/preload/{ruby_classic,mkxp,win32}_wrap.rb > /dev/null
+  print "a made-up license" > $folder/LICENSE.txt
+  cp -R $folder $work/half/$mkxpz  # everything but BUILD.txt
+  print "a made-up origin" > $folder/BUILD.txt
+  print -n '\x04\x08[\x00' > $ace/Data/Scripts.rvdata2
+  print -l '[Game]' 'Library=System\\RGSS301.dll' 'Scripts=Data\\Scripts.rvdata2' 'Title=Made-Up Ace' > $ace/Game.ini
+  print "not really a program" > $ace/Game.exe
+}
+
 standalone_tests() {
-  keep build-standalone env GAMETRANSFER_BUILD_DIR=$work/standalone zsh $app/build_app.sh --bundle
-  [[ $(<$work/build-standalone.code) == 0 ]] || return
+  make_up
+  keep build-without-mkxpz env GAMETRANSFER_BUILD_DIR=$work/without GAMETRANSFER_DATA_DIR=$work/empty zsh $app/build_app.sh --bundle &
+  keep build-half-mkxpz env GAMETRANSFER_BUILD_DIR=$work/half GAMETRANSFER_DATA_DIR=$work/half zsh $app/build_app.sh --bundle &
+  keep build-standalone env GAMETRANSFER_BUILD_DIR=$work/standalone GAMETRANSFER_DATA_DIR=$work/made-up zsh $app/build_app.sh --bundle
+  [[ $(<$work/build-standalone.code) == 0 ]] || { wait; return }
   moved="$work/Some Folder/GameTransfer.app"
   mkdir -p ${moved:h}
   ditto $work/standalone/GameTransfer.app $moved
   cd /
   keep standalone-real $clean $real_data $moved/Contents/MacOS/GameTransfer --headless $work/empty $work/out-standalone &
+  # Without anything in the converter's cache: the engine can only come out of the app.
+  keep standalone-ace $clean GAMETRANSFER_DATA_DIR=$work/no-data $moved/Contents/MacOS/GameTransfer --headless --no-boot-test $ace \
+    $work/out-standalone-ace &
   if [[ -n ${GAMETRANSFER_TEST_GAME:-} ]]; then
-    keep standalone-game $clean $real_data $moved/Contents/MacOS/GameTransfer --headless --no-boot-test ${GAMETRANSFER_TEST_GAME:A} \
-      $work/out-standalone-game &
+    # With a home of its own: real-game converts the same game at the same time and moves its saves.
+    keep standalone-game $clean HOME=$home-game CFFIXED_USER_HOME=$home-game $real_data $moved/Contents/MacOS/GameTransfer --headless \
+      --no-boot-test ${GAMETRANSFER_TEST_GAME:A} $work/out-standalone-game &
   fi
 
   # The same app with the stand-in inside, to see what the converter in there is given.
@@ -278,7 +313,11 @@ first=$(seconds quiet 'stage    inspect') last=$(seconds quiet 'stage    assembl
 result streaming-quiet $(( last - first > 0.8 )) "first stage at ${first}s, third at ${last}s"
 
 expect no-summary 0 '+headline The Mac app was made' '-what was done:' '+what to know:'
-expect boot-tested 0 '+check    boot passed: The game started.' '+check    picture passed: The game draws its first screen.' \
+expect background 0 '+stage    boot_test 90% Test-starting the game (without a window or sound)' '-a window opens' \
+  '+check    picture skipped: The test start showed no window' '+evidence boot-tested' '+  - – picture skipped:' '-needs attention'
+called background "\"argv\": [\"$game\", \"$work/out-background\", \"--progress-json\"]" '"GAMETRANSFER_TEST": "quiet"'
+expect boot-tested 0 '+Test-starting the game (a window opens for a few seconds)' '-without a window' \
+  '+check    boot passed: The game started.' '+check    picture passed: The game draws its first screen.' \
   '+headline Stub Game is now a Mac app.' '+evidence boot-tested' '+  - ✓ boot passed: The game started.' \
   "+test mode $work/out-boot-tested/Stub Game-test-mode/Play Stub Game in test mode.command" '-needs attention' '-existing saves:' \
   '-stub test mode ran' '+saves    '
@@ -290,7 +329,7 @@ expect check-failed 0 '+check    boot failed: The game closed by itself' '+evide
 expect existing-saves 0 '+evidence built' '-needs attention' '+  - – boot unavailable: macOS didn'\''t allow' '+existing saves:' \
   '+  - ~/Library/Application Support/Stub Co/Stub Game' '+  - ~/Library/Preferences/unity.Stub Co.Stub Game.plist' '+test mode '
 expect options 0 '+check    boot skipped: The test start was turned off.' '-check    boot passed' "+saves    $work/saves/Stub Game (chosen)"
-called options "\"argv\": [\"$game\", \"$work/out-options\", \"--saves\", \"$work/saves\", \"--no-boot-test\", \"--allow-missing-packages\", \"--progress-json\"]"
+called options "\"argv\": [\"$game\", \"$work/out-options\", \"--saves\", \"$work/saves\", \"--test\", \"off\", \"--allow-missing-packages\", \"--progress-json\"]"
 expect folder 0
 called folder "\"argv\": [\"$work/empty\", \"$work/out-folder\", \"--progress-json\"]"
 expect tricky-name 0
@@ -302,6 +341,7 @@ expect failed 2 '+result   failed' '+headline Conversion failed: the disk is ful
 expect crash 1 '+result   failed' '+headline The conversion stopped unexpectedly' '+stderr   RuntimeError: stub crash' '+exited   code 1'
 expect cancel 130 '+exited   code 130 (cancelled)' '+result   cancelled' '+stderr   KeyboardInterrupt' '-stage    tools'
 expect cancel-forced 143 '+exited   code 143 (cancelled)' '+result   cancelled'  # ignores SIGINT, so it gets SIGTERM after 5 s
+expect cancel-late 0 '+exited   code 0 (cancelled)' '+result   built' "+app      $work/out-cancel-late/Stub Game.app" '-result   cancelled'
 
 running() { kill -0 $(sed -n 's/.*"pid": \([0-9]*\).*/\1/p' $work/stub-$1/calls.jsonl | tail -1) 2> /dev/null }
 for name in cancel cancel-forced play-stop play-cancel; do
@@ -315,7 +355,7 @@ called play-saves "\"argv\": [\"$game\", \"--saves\", \"$work/saves\", \"--progr
 expect play-stop 0 '+playing  pid ' '+exited   code 0 (cancelled)' '+result   cancelled' '+headline The game was closed.'
 if kill -0 $(<$work/stub-play-stop/game.pid) 2> /dev/null; then result play-stop-game 0 "the game is still running"
 else result play-stop-game 1 "the game is closed too"; fi
-expect play-cancel 0 '-playing  pid' '+result   cancelled'
+expect play-cancel 2 '-playing  pid' '+result   cancelled' '+headline Cancelled before the game was started.' '-result   failed'
 expect play-failed 2 '+result   failed' '+headline The game closed right after it was started.' "+message  ERROR: Couldn't open the game's data."
 expect play-unsupported 1 '+result   unsupported' "+headline This game can't be played this way." "+message  The game's data is encrypted."
 expect play-crash 1 '+result   failed' '+headline Playing stopped unexpectedly'
@@ -329,6 +369,7 @@ expect no-converter 2 "+headline The conversion couldn't start" "+$work/nowhere"
 expect usage 64 '+usage: GameTransfer --headless'
 expect usage-option 64 '+usage: GameTransfer --headless'
 expect usage-play 64 '+usage: GameTransfer --headless'
+expect usage-test 64 '+usage: GameTransfer --headless'
 
 # ---- The window --------------------------------------------------------------------------------------------------------------------
 expect build-screens 0
@@ -349,7 +390,10 @@ expect real-not-a-program 2 '+result   failed' '+Stub Game.exe is not a Windows 
 expect real-play 2 '+result   failed' '+Stub Game.exe is not a Windows program, or it is damaged.'
 
 # ---- The standalone app ------------------------------------------------------------------------------------------------------------------
-expect build-standalone 0
+expect build-standalone 0 '-Note: mkxp-z'
+expect build-without-mkxpz 0 "+Note: mkxp-z isn't built"
+check standalone-without-mkxpz test ! -e $work/without/GameTransfer.app/Contents/Resources/runtimes
+expect build-half-mkxpz 1 "+mkxp-z isn't complete, BUILD.txt is missing"
 if [[ $(cat $work/build-standalone.code) == 0 ]]; then
   standalone=$work/standalone/GameTransfer.app
   moved="$work/Some Folder/GameTransfer.app"
@@ -366,15 +410,23 @@ if [[ $(cat $work/build-standalone.code) == 0 ]]; then
     for file in ${(f)"$(find $repo/converter/gametransfer -type f -newer $work/build-standalone.pid)"}; do changed+=(-x ${file:t}); done
     for file in converter/gametransfer/{convert,preflight,run,saves}.py converter/gametransfer/languages/zh-Hans.json \
         engines/unity/{LICENSE,THIRD_PARTY_NOTICES.txt} engines/unity/converter/gameport/convert.py \
-        engines/unity/bin/{hlslcc_cli,metalcheck,gameport-launcher,soundloops} AppIcon.icns zh-Hans.lproj/InfoPlist.strings; do
+        engines/unity/bin/{hlslcc_cli,metalcheck,gameport-launcher,soundloops} AppIcon.icns zh-Hans.lproj/InfoPlist.strings \
+        $mkxpz/{LICENSE,BUILD}.txt; do
       [[ -s $standalone/Contents/Resources/$file ]] || { print "missing: $file"; return 1; }
     done
-    diff -r -x __pycache__ -x '*.pyc' -x .DS_Store $changed $repo/converter/gametransfer $standalone/Contents/Resources/converter/gametransfer
+    cmp $repo/LICENSE $standalone/Contents/Resources/LICENSE.txt || return 1  # the GPL: Game Transfer's own
+    diff $repo/engines/unity/LICENSE $standalone/Contents/Resources/engines/unity/LICENSE || return 1  # MIT: game-porter's
+    diff -r -x _CodeSignature -x bundle_mkxp-z $work/made-up/$mkxpz $standalone/Contents/Resources/$mkxpz || return 1
+    [[ -x $standalone/Contents/Resources/$mkxpz/mkxp-z.app/Contents/MacOS/bundle_mkxp-z ]] || return 1
+    diff -r -x __pycache__ -x '*.pyc' -x '.*' $changed $repo/converter/gametransfer $standalone/Contents/Resources/converter/gametransfer
   }
   check standalone-signature codesign --verify --deep --strict $standalone
   check standalone-no-outside-paths no_outside_paths
   check standalone-no-leftovers no_leftovers $standalone
   check standalone-complete is_complete
+  check standalone-mkxpz-signature codesign --verify --deep --strict $moved/Contents/Resources/$mkxpz/mkxp-z.app
+  expect standalone-ace 0 '+Recognised the game: RPG Maker VX Ace' '+result   built' '+check    boot skipped' '-stderr   Traceback'
+  check standalone-ace-engine cmp $work/made-up/$mkxpz/LICENSE.txt "$work/out-standalone-ace/Made-Up Ace.app/Contents/Resources/mkxp-z license.txt"
 
   expect standalone-real 2 '+result   failed' '+No Windows game was found here.'
   expect standalone 0 '+result   built'
@@ -426,13 +478,18 @@ fi
 
 # ---- A real game, when there is one ---------------------------------------------------------------------------------------------------------
 if [[ -n ${GAMETRANSFER_TEST_GAME:-} ]]; then
-  # The save folder is named once, in its own line, whether the converter writes it as an absolute path or with "~".
+  # The save folder is named once, in its own line, whether the converter writes it as an absolute path or with "~". Below
+  # it is what happened to the saves, when --saves was given.
   expect real-game 0 '+result   built' '+app      ' '+check    boot skipped' '+  - Recognised the game: ' "+saves    $work/saves-real/" \
-    '-Saves are kept in'
-  expect standalone-game 0 '+result   built' '+app      ' '+check    boot skipped' "+saves    $home/Library/" '-Saves are kept in'
+    '+The game now keeps its saves in' '-Saves are kept in'
+  expect standalone-game 0 '+result   built' '+app      ' '+check    boot skipped' "+saves    $home-game/Library/" '-Saves are kept in'
 else
   print "SKIP real-game, standalone-game (no Windows game here; name one with GAMETRANSFER_TEST_GAME=<game>)"
 fi
+
+# ---- The end -----------------------------------------------------------------------------------------------------------------------------------
+left=$(pgrep -fl -- $work)
+result nothing-left-running $(( ! ${#left} )) $left
 
 print
 if (( failures )); then

@@ -11,8 +11,10 @@
   crash           stops with a traceback and no done event
   slow            3 s per stage
   stubborn        slow, and ignores SIGINT
+  late            everything is finished, and a cancel that comes then changes nothing any more
   quiet           0.5 s per stage and nothing on stderr: stdout events must still arrive as they happen
---no-boot-test and --saves <folder> are honoured. The test-mode launcher only records that it ran.
+--test (or $GAMETRANSFER_TEST), --no-boot-test and --saves <folder> are honoured. Nothing is ever started: the test start
+is only told, and the test-mode launcher only records that it ran.
 """
 import json
 import os
@@ -26,13 +28,14 @@ from .stub import emit
 
 MODE = os.environ.get("GAMETRANSFER_STUB") or "built"
 CHECK_MODES = ("boot-tested", "check-failed", "existing-saves")
+SECONDS = {"slow": 3, "stubborn": 3, "quiet": 0.5}  # per stage
 
 
 def stage(name, message, progress):
     emit(event="stage", stage=name, message=message, progress=progress)
     if MODE != "quiet":
         print(f"[{name}] working", file=sys.stderr)
-    time.sleep(3 if MODE in ("slow", "stubborn") else 0.5 if MODE == "quiet" else 0.1)
+    time.sleep(1 if (MODE, name) == ("late", "report") else SECONDS.get(MODE, 0.1))
 
 
 def write_reports(out, result):
@@ -55,10 +58,10 @@ def write_test_mode(out):
     return str(command)
 
 
-def run_checks(out, boot_test):
-    """Stages and check events; returns the done fields that go with them."""
+def run_checks(out, test):
+    """Stages and check events, as the real one tells them for this --test; returns the done fields that go with them."""
     picture = None
-    if not boot_test:
+    if test == "off":
         stage("boot_test", "Skipping the test start", 0.9)
         boot = ("skipped", "The test start was turned off.")
     elif MODE == "existing-saves":
@@ -66,10 +69,14 @@ def run_checks(out, boot_test):
         boot = ("unavailable", "macOS didn't allow a protected test start here, and the game is never test-started "
                                "without that protection.")
     else:
-        stage("boot_test", "Test-starting the game (a window opens for a few seconds)", 0.9)
+        if test != "window":
+            stage("boot_test", "Test-starting the game (without a window or sound)", 0.9)
+        if test == "window" or test == "auto" and MODE == "check-failed":  # a problem is looked at with a window as well
+            stage("boot_test", "Test-starting the game (a window opens for a few seconds)", 0.95)
         if MODE == "boot-tested":
             boot = ("passed", "The game started. It kept running for 6 more seconds in a protected test start.")
-            picture = ("passed", "The game draws its first screen.")
+            picture = ("passed", "The game draws its first screen.") if test == "window" else \
+                ("skipped", "The test start showed no window, so the first screen wasn't looked at.")
         else:
             boot = ("failed", "The game closed by itself 2 seconds after it was started. Not seen: it reached its "
                               "first screen.")
@@ -85,7 +92,8 @@ def run_checks(out, boot_test):
 def main():
     args = stub.record("convert")
     saves_to = stub.option(args, "--saves")
-    given = [a for i, a in enumerate(args) if not a.startswith("--") and args[i - 1] != "--saves"]
+    test = "off" if "--no-boot-test" in args else stub.option(args, "--test") or os.environ.get("GAMETRANSFER_TEST") or "auto"
+    given = [a for i, a in enumerate(args) if not a.startswith("--") and args[i - 1] not in ("--saves", "--test")]
     if "--progress-json" not in args or len(given) != 2:
         print("stub: expected <game> <output> --progress-json", file=sys.stderr)
         return 2
@@ -118,7 +126,7 @@ def main():
     stage("assemble", "Signing the app for this Mac", 0.8)
     app = out / "Stub Game.app"
     app.mkdir(exist_ok=True)
-    checked, problems = run_checks(out, "--no-boot-test" not in args) if MODE in CHECK_MODES else ({}, [])
+    checked, problems = run_checks(out, test) if MODE in CHECK_MODES else ({}, [])
     if checked or saves_to:
         checked["saves"] = stub.move(saves_to) if saves_to else stub.look()
     if MODE == "odd":
@@ -137,6 +145,9 @@ def main():
     elif MODE == "no-summary":
         headline, summary = "", None
     files = write_reports(out, "built")
+    if MODE == "late":
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     stage("report", "Writing the report", 1)
     for text in missing:  # as the real one: the app must list each only once
         emit(event="warning", message=text)

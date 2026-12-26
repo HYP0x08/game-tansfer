@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Builds app/build/GameTransfer.app from app/GameTransfer/ (no Xcode project needed, only Apple's Command Line Tools).
 #   zsh app/build_app.sh            development build: the app runs the converter in this checkout
-#   zsh app/build_app.sh --bundle   standalone app: the converter and the Unity part are inside, so it works anywhere,
-#                                   without this checkout
+#   zsh app/build_app.sh --bundle   standalone app: the converter, the Unity part and mkxp-z (when it is built) are
+#                                   inside, so it works anywhere, without this checkout
 # $GAMETRANSFER_BUILD_DIR names another folder than app/build/ (the tests use that). app/build/ is git-ignored.
 # Parts of this script come from Game Porter: MIT License, Copyright (c) 2026 Game Porter Contributors
 # (engines/unity/LICENSE).
@@ -32,11 +32,22 @@ die() { echo "build_app.sh: $*" >&2; exit 1; }
 
 # What the Unity part needs beside its Python code. game-porter's setup.sh builds these; they are only copied here.
 helpers=($unity/tools/{hlslcc/build/hlslcc_cli,metalcheck/metalcheck,launcher/gameport-launcher,soundloops/soundloops})
+# mkxp-z, the engine of RPG Maker XP, VX and VX Ace games: goes in when scripts/build_mkxpz.sh has put it into the
+# converter's cache, which is tools/ or the folder $GAMETRANSFER_DATA_DIR names.
+mkxpz_version=$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' "$repo/converter/gametransfer/engines/rpgmaker_rgss.py")
+mkxpz=${GAMETRANSFER_DATA_DIR:-$repo/tools}/runtimes/mkxp-z/$mkxpz_version
 if (( bundle )); then
   for helper in $helpers; do
     [[ -x $helper ]] || die "a helper program of the Unity part is missing: $helper
 Run zsh engines/unity/setup.sh once, then build again."
   done
+  [[ -n $mkxpz_version ]] || die "no VERSION in converter/gametransfer/engines/rpgmaker_rgss.py"
+  if [[ -e $mkxpz ]]; then  # with its license, and BUILD.txt, which says where its source code is
+    for part in mkxp-z.app/Contents/MacOS/bundle_mkxp-z stdlib scripts/preload LICENSE.txt BUILD.txt; do
+      [[ -e $mkxpz/$part ]] || die "mkxp-z isn't complete, $part is missing in $mkxpz
+Move that folder away, run scripts/build_mkxpz.sh, then build again."
+    done
+  fi
 fi
 
 compile() { swiftc -target arm64-apple-macos13.0 -module-cache-path "$cache" "$@" }
@@ -57,6 +68,7 @@ resources=$app/Contents/Resources
 mkdir -p "$app/Contents/MacOS" "$resources"
 mv "$build/GameTransfer.new" "$app/Contents/MacOS/GameTransfer"
 cp "$build/AppIcon.icns" "$resources/"
+cp "$repo/LICENSE" "$resources/LICENSE.txt"
 for language in "$here"/GameTransfer/*.lproj; do
   mkdir "$resources/${language:t}"
   cp "$language"/*.strings "$resources/${language:t}/"
@@ -95,6 +107,8 @@ cat > "$plist" <<'PLIST'
 	<string>13.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSHumanReadableCopyright</key>
+	<string>Free software under the GNU General Public License 3.0 (LICENSE.txt in the app), without any warranty. Contains Game Porter, MIT License.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
@@ -114,10 +128,10 @@ fi
 plutil -lint -s "$plist"
 
 if (( bundle )); then
-  # copy_clean <source folder> <destination folder> [rsync options]: without caches and Finder files
+  # copy_clean <source folder> <destination folder> [rsync options]: without caches and hidden files
   copy_clean() {
     mkdir -p "$2"
-    rsync -a --exclude __pycache__ --exclude '*.pyc' --exclude .DS_Store --exclude .claude "${@:3}" "$1/" "$2/"
+    rsync -a --exclude __pycache__ --exclude '*.pyc' --exclude '.*' "${@:3}" "$1/" "$2/"
   }
   copy_clean "$repo/converter/gametransfer" "$resources/converter/gametransfer"
 
@@ -144,9 +158,15 @@ if (( bundle )); then
     echo "Note: iced-x86 isn't set up (zsh engines/unity/setup.sh), so this app can't convert Unity's IL2CPP games." >&2
   fi
 
+  if [[ -e $mkxpz ]]; then
+    copy_clean "$mkxpz" "$resources/runtimes/mkxp-z/$mkxpz_version"
+  else
+    echo "Note: mkxp-z isn't built (scripts/build_mkxpz.sh), so this app has no engine for RPG Maker XP, VX and VX Ace games." >&2
+  fi
+
   # Inside out: every program in the app, then the app itself.
-  for binary in "$inside"/bin/*(.) "$inside"/pydeps/iced_x86/*.so(N.); do
-    codesign --force --sign - "$binary" 2> /dev/null
+  for program in "$inside"/bin/*(.) "$inside"/pydeps/iced_x86/*.so(N.) "$resources"/runtimes/mkxp-z/*/mkxp-z.app(N/); do
+    codesign --force --sign - "$program" 2> /dev/null || die "this program couldn't be signed: $program"
   done
 fi
 

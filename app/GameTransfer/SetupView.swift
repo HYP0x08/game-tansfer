@@ -235,16 +235,36 @@ struct PlacesSection: View {
                 SavesRow(place: place, message: model.savesMessage, error: model.savesError, isBusy: model.isChangingSaves,
                          choose: ("Choose Folder…", model.chooseSavesFolder), useNormal: model.useNormalSaves)
             }
-            Toggle(isOn: $model.bootTest) {
-                Text("Test-start the Mac app after converting")
-                Text("A window opens for a few seconds. The test is protected, so it can't change your saves.")
+            PlaceRow(symbol: "checkmark.shield", title: "Test-start the Mac app") {
+                aboutTestStart.font(.caption).foregroundStyle(.secondary)
+            } buttons: {
+                TestStartPicker(model: model).labelsHidden().fixedSize()
             }
-            .toggleStyle(.checkbox)
+        }
+    }
+
+    private var aboutTestStart: Text {
+        switch model.testStart {
+        case .auto: return Text("A window may open for a few seconds if the check in the background finds a problem or isn't possible. The test is protected, so it can't change your saves.")
+        case .window: return Text("A window opens for a few seconds. The test is protected, so it can't change your saves.")
+        case .off: return Text("The Mac app is only made. Whether it works shows when you open it.")
         }
     }
 }
 
-/// A title with the buttons that change a place, and below them some lines about it.
+struct TestStartPicker: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Picker("Test-start the Mac app", selection: $model.testStart) {
+            Text("In the background").tag(TestStart.auto)
+            Text("With its window, to check the first screen too").tag(TestStart.window)
+            Text("Off").tag(TestStart.off)
+        }
+    }
+}
+
+/// A title with what changes it, and below them some lines about it.
 struct PlaceRow<Details: View, Buttons: View>: View {
     let symbol: String
     let title: LocalizedStringKey
