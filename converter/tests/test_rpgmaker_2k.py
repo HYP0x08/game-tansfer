@@ -1,6 +1,6 @@
 """RPG Maker 2000/2003 with small games made up here: databases, maps, a Windows program and an installer in their real
 formats. No game files, no network. With GAMETRANSFER_TEST_RUNTIMES (a runtimes cache that has EasyRPG Player) one game
-is also converted and started for real, with an empty home folder."""
+is also converted and started for real, with an empty home folder, without a window and sound."""
 import io
 import lzma
 import os
@@ -17,13 +17,14 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures
-from gametransfer import convert, detect, macapp, pipeline
+from gametransfer import boot, convert, detect, macapp, pipeline, saves
 from gametransfer.engines import rpgmaker_2k as rm
 from gametransfer.model import InputError, Source, ToolError
 
 RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
 JAPANESE = {0x72: "はじめから", 0x73: "つづきから", 0x75: "おわる", 0x7B: "レベル", 0x98: "はい", 0x99: "いいえ"}
 CHINESE = {0x72: "新的游戏", 0x73: "继续游戏", 0x75: "结束游戏", 0x7B: "等级", 0x84: "攻击力", 0x98: "是", 0x99: "否"}
+TAIWANESE = {0x72: "新的遊戲", 0x73: "繼續遊戲", 0x75: "結束遊戲", 0x7B: "等級", 0x84: "攻擊力", 0x98: "是", 0x99: "否"}
 NAMES = ("タイトル", "ＢＧＭ１", "表～能力―", "未使用")
 
 
@@ -49,9 +50,10 @@ def file(header, content):
 
 
 def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_page="cp1252",
-         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ"):
+         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ", shown=()):
     """A game's folder. names: what its database calls the title picture, the system picture, the chipset of its only
-    map, and one that no map uses; have: those of them that are there as files, or "all"."""
+    map, and one that no map uses; have: those of them that are there as files, or "all"; shown: pictures that only an
+    event on the map names."""
     folder.mkdir(parents=True)
     raw = [name.encode(code_page) for name in names]
     system = {0x11: raw[0], 0x13: raw[1], 0x16: number(1), 0x17: number(1), 0x1F: group({1: b"(OFF)"})}
@@ -63,7 +65,11 @@ def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_pa
     places = many([{0x01: b"Top", 0x04: number(0)}, {0x01: b"First", 0x04: number(1), 0x02: number(0)}])
     start = group({0x01: number(1), 0x02: number(5), 0x03: number(5)})
     (folder / "RPG_RT.lmt").write_bytes(file("LcfMapTree", places + bytes([2, 0, 1, 1]) + start))
-    (folder / "Map0001.lmu").write_bytes(file("LcfMapUnit", group({1: number(1), 2: number(20), 3: number(15)})))
+    shows = b"".join(number(11110) + b"\0" + number(len(raw)) + raw + number(14) + bytes(14)
+                     for raw in (name.encode(code_page) for name in shown)) + bytes(4)
+    event = {0x01: b"E", 0x05: many([{0x33: number(len(shows)), 0x34: shows}])}
+    (folder / "Map0001.lmu").write_bytes(file("LcfMapUnit", group({1: number(1), 2: number(20), 3: number(15),
+                                                                   0x51: many([event] if shown else [])})))
     if title is not None:
         (folder / "RPG_RT.ini").write_bytes(b"[RPG_RT]\r\nGameTitle=" + title + b"\r\nMapEditMode=2\r\nFullPackageFlag="
                                             + complete + b"\r\n")
@@ -74,7 +80,15 @@ def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_pa
         (folder / place).mkdir(exist_ok=True)
         if have == "all" or name in have:
             (folder / place / f"{name}.png").write_bytes(picture(*size))
+    for name in shown:
+        (folder / "Picture").mkdir(exist_ok=True)
+        (folder / "Picture" / f"{name}.png").write_bytes(picture(8, 8))
     return folder
+
+
+def numbers(raw):
+    """How Finder writes a name that is no text for it."""
+    return "".join("\\\\" if b == 92 else chr(b) if b < 127 else f"\\{b:03o}" for b in raw)
 
 
 def picture(width, height):
@@ -174,6 +188,10 @@ class Base(unittest.TestCase):
     def needs(self, game):
         return {need.id: need for need in rm.needs(game, {})}
 
+    def place(self, game, kind="Saves"):
+        """The folder for the game's saves, or the one for its settings ("Profiles")."""
+        return self.home / saves.default_folder(game)[2:].replace("/Saves/", f"/{kind}/")
+
     def files(self, folder):
         return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
 
@@ -246,10 +264,10 @@ class RecognisingTests(Base):
 class FileNameTests(Base):
     """File names that a program for unpacking has read in the wrong code page."""
 
-    def check(self, change, garbled=True, names=NAMES, code_page="cp932", terms=JAPANESE):
+    def check(self, change, garbled=True, names=NAMES, code_page="cp932", terms=JAPANESE, **more):
         """change: what became of a file's name. Is the game recognised, and are the names right again in the app?"""
         folder = self.make(f"game {len(list(self.tmp.iterdir()))}", names=names, have="all", code_page=code_page,
-                           terms=terms)
+                           terms=terms, **more)
         right = self.files(folder)
         for path in list(folder.rglob("*.png")):
             path.rename(path.parent / change(path.name))
@@ -295,9 +313,37 @@ class FileNameTests(Base):
             raw = name.encode("cp932")
             if name == "ＢＧＭ１.png":  # it has a character for each of these bytes; the other names are no text for it
                 return raw.decode("latin-1").replace("\x82", "\uf881")
-            return "".join("\\\\" if b == 92 else chr(b) if b < 127 else f"\\{b:03o}" for b in raw)
+            return numbers(raw)
         self.assertEqual(finder("表.png"), "\\225\\\\.png")
         self.check(finder)
+
+    def test_a_game_from_taiwan_on_a_chinese_mac(self):
+        """Finder takes 標題 for other characters, and loses a part of 題. The game's data still has it."""
+        def finder(name):
+            raw = name.encode("cp950")
+            try:
+                return rm._lossy(raw).decode("gb2312")
+            except UnicodeDecodeError:
+                return numbers(raw)
+        self.assertEqual([finder(name) for name in ("標題", "開場", "系統")], ["夹媚", "洱初", "\\250t\\262\\316"])
+        for names, shown in ((("標題", "系統", "開場", "武器"), ("少女", "森林")), (("系統", "武器", "a", "b"), ("標題", "開場"))):
+            self.check(finder, names=names, code_page="cp950", terms=TAIWANESE, shown=shown)
+
+    def test_names_that_could_be_two(self):
+        def finder(name):
+            try:
+                return name.encode("gbk").decode("utf-8")
+            except UnicodeDecodeError:
+                return name
+        names = ("标题", "危", "世界", "奴")
+        self.assertEqual([finder(name) for name in names], ["标题", "Σ", "世界", "ū"])
+        self.check(finder, names=names, code_page="gbk", terms=CHINESE)
+        self.check(lambda name: name, garbled=False, names=("标题", "Σ", "世界", "ū"), code_page="gbk", terms=CHINESE)
+
+    def test_pictures_that_only_an_event_names(self):
+        shown = ("立ち絵", "夕焼け", "とても長い名前のついた一枚の絵で全部で三十二バイト以上")
+        self.check(lambda name: name, garbled=False, names=("a", "b", "c", "d"), shown=shown)
+        self.check(lambda name: name.encode("cp932").decode("mac_roman"), names=("a", "b", "c", "d"), shown=shown)
 
     def test_finder_on_a_japanese_mac(self):
         self.check(lambda name: name.replace("～", "〜").replace("―", "—"))
@@ -308,7 +354,7 @@ class FileNameTests(Base):
     def test_a_name_leads_to_no_other_folder(self):
         """Finder writes numbers only for bytes from 128 up. A crafted archive could have them for a slash."""
         for name in (r"\212\212\057..\057..\057evil", r"\212\212\000evil"):
-            right = rm._right_name(name, {"code_page": "cp932", "names_read_as": "cp932"})
+            right = rm._right_name(name, {"code_page": "cp932", "names_read_as": "cp932", "settled": {}})
             self.assertNotRegex(right, "[/\0]")
 
     def test_translated_games(self):
@@ -514,7 +560,8 @@ class BuildTests(Base):
         (folder / "readme.txt").chmod(0o444)
         self.runtime["rtp"] = self.tmp / "free rtp"
         self.runtime["rtp"].mkdir()
-        app = self.build(self.look(folder))
+        game = self.look(folder)
+        app = self.build(game)
         self.assertEqual(self.files(app.resources / "game"), [
             "Font/Font.fon", "Map0001.lmu", "RPG_RT.exe", "RPG_RT.ini", "RPG_RT.ldb", "RPG_RT.lmt", "accord.dll",
             "readme.txt"])
@@ -530,13 +577,40 @@ class BuildTests(Base):
         code, got = self.start(app, "--more")
         self.assertEqual((code, got[0]), (0, str(app.resources)))
         self.assertEqual(got[1:], [
-            "--project-path", "game", "--save-path", f"{self.support}/Saves/The App", "--config-path",
-            f"{self.support}/Profiles/The App", "--log-file", f"{self.home}/Library/Logs/Game Transfer/The App.log",
-            "--no-log-color", "--rtp-path", f"{self.support}/RTP/2003:rtp", "--more"])
+            "--project-path", "game", "--save-path", str(self.place(game)), "--config-path",
+            str(self.place(game, "Profiles")), "--log-file",
+            f"{self.home}/Library/Logs/Game Transfer/{self.place(game).name}.log", "--no-log-color", "--rtp-path",
+            f"{self.support}/RTP/2003:rtp", "--more"])
+
+    def test_the_check_shows_and_plays_nothing(self):
+        """The common test start with a program that says what the player says. Whoever plays in test mode gets a window
+        and sound."""
+        game = self.look()
+        (game.folder / "first.png").write_bytes(picture(64, 48))
+        (self.runtime["player"] / "Contents/MacOS/EasyRPG Player").write_text("""#!/bin/sh
+echo "got $SDL_VIDEO_DRIVER $SDL_AUDIO_DRIVER $*"
+echo "[2026-12-26 14:02:38] Debug: Engine configured as: 2k=true 2k3=false MajorUpdated=true Eng=true"
+echo "[2026-12-26 14:02:39] Debug: Resolution changed to 320x240"
+case "$*" in *--replay-input*) exec cp game/first.png "$4/screenshot_0.png" ;; esac
+exec sleep 60
+""")
+        app, spec, folder, tests = self.build(game).path, rm.boot(game), rm.saves(game).folder, self.tmp / "out/tests"
+        tests.mkdir()
+        play = boot.write_test_mode(tests, app, game.title, spec, folder).read_text(encoding="utf-8")
+        self.assertIn('"$exe" "--no-pause-focus-lost" >', play)
+        self.assertNotIn("dummy", play)
+        spec.quiet.watch = 0
+        with boot.Protected(app, tests, spec.quiet, folder) as place:
+            started, first = boot.boot_test(place), boot.picture_test(place)
+        self.assertEqual((started["state"], first["state"]), ("passed", "passed"), (started, first))
+        for name, more in (("console.txt", ""), ("picture.txt", "--replay-input title.replay ")):
+            said = (tests / "boot-test" / name).read_text(encoding="utf-8").splitlines()[0]
+            self.assertTrue(said.startswith("got dummy dummy --project-path game --save-path "), said)
+            self.assertTrue(said.endswith(f" --no-pause-focus-lost {more}--no-audio"), said)
 
     def test_the_player_s_settings_are_kept(self):
-        app = self.build(self.look())
-        config = self.support / "Profiles/The App/config.ini"
+        game = self.look()
+        app, config = self.build(game), self.place(game, "Profiles") / "config.ini"
         self.start(app)
         self.assertEqual(config.read_text(), rm.SETTINGS)
         config.write_text("changed")
@@ -548,7 +622,8 @@ class BuildTests(Base):
             game = self.look(name=str(i), names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
             game.app_name = game.title = name
             code, got = self.start(self.build(game))
-            self.assertEqual((code, got[4]), (0, f"{self.support}/Saves/{name}"))
+            self.assertEqual((code, got[4]), (0, str(self.place(game))))
+            self.assertIn("$HOME `id`", got[4])
             self.assertEqual(got[-2:], ["--encoding", "ibm-943_P15A-2003"])
             self.assertTrue(Path(got[4]).is_dir())
 
@@ -557,7 +632,7 @@ class BuildTests(Base):
         app = self.build(game)
         (self.home / "alert").write_text(self.PLAYER)
         (self.home / "alert").chmod(0o755)
-        link, elsewhere = self.support / "Saves/The App", self.home / "other disk/saves"
+        link, elsewhere = self.place(game), self.home / "other disk/saves"
         link.parent.mkdir(parents=True)
         link.symlink_to(elsewhere)
         code, got = self.start(app, change=lambda script: script.replace("/usr/bin/osascript", '"$HOME/alert"'))
@@ -576,8 +651,9 @@ class PlayingTests(Base):
         folder = self.make()
         for name in ("Save02.lsd", "save01.LSD", "Save01.dyn", "Save.lgs", "Saved.txt"):
             (folder / name).write_text("")
-        spec = rm.saves(self.look(folder))
-        self.assertEqual(spec.folder, "~/Library/Application Support/Game Transfer/Saves/The App")
+        game = self.look(folder)
+        spec = rm.saves(game)
+        self.assertEqual(spec.folder, saves.default_folder(game))
         self.assertEqual({p.name.lower() for p in spec.seed}, {"save.lgs", "save01.dyn", "save01.lsd", "save02.lsd"})
 
     def test_the_messages_of_a_start(self):
@@ -593,12 +669,13 @@ class PlayingTests(Base):
         folder = self.make(exe=None, have=())
         (folder / "Play.exe").write_bytes(ENGINE)
         before, runtime = self.files(folder), {"player": Path("/P.app"), "rtp": Path("/rtp")}
-        argv = rm.run(self.look(folder), runtime, "/saves", self.tmp / "work").argv
+        game = self.look(folder)
+        argv = rm.run(game, runtime, "/saves", self.tmp / "work").argv
         self.assertEqual(argv[:5], ["/P.app/Contents/MacOS/EasyRPG Player", "--project-path", str(folder),
                                     "--save-path", "/saves"])
         self.assertEqual(argv[-2:], ["--engine-path", "Play.exe"])
         self.assertIn(f"{self.support}/RTP/2000:/rtp", argv)
-        self.assertEqual((self.support / "Profiles/The App/config.ini").read_text(), rm.SETTINGS)
+        self.assertEqual((self.place(game, "Profiles") / "config.ini").read_text(), rm.SETTINGS)
         self.assertEqual(self.files(folder), before)
 
     def test_playing_with_garbled_names(self):
@@ -615,7 +692,8 @@ class PlayingTests(Base):
 @unittest.skipUnless(RUNTIMES and rm._player(RUNTIMES).is_dir(), "GAMETRANSFER_TEST_RUNTIMES has no EasyRPG Player")
 class RealPlayerTests(Base):
     def test_convert_and_start(self):
-        """The whole way with the real player: it finds the pictures, whose names were garbled, and draws them."""
+        """The whole way with the real player: it finds the pictures, whose names were garbled, and draws them. It shows
+        no window and plays no sound."""
         folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE, exe=None,
                            title="夢の～ゲーム".encode("cp932"))
         for path in list(folder.rglob("*.png")):
@@ -623,7 +701,7 @@ class RealPlayerTests(Base):
         (self.tmp / "data").mkdir()
         (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
         events = []
-        convert.convert(folder, self.tmp / "out", emit=events.append)
+        convert.convert(folder, self.tmp / "out", test="quiet", emit=events.append)
         self.assertEqual((events[-1]["result"], events[-1]["evidence"]), ("built", "boot-tested"), events[-1])
         self.assertEqual([e["state"] for e in events if e["event"] == "check" and e["name"] == "picture"], ["passed"])
         log = next((self.tmp / "out").glob("*-test-mode/boot-test/console.txt")).read_text(encoding="utf-8")

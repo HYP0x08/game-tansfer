@@ -18,6 +18,7 @@ import subprocess
 import tempfile
 import unicodedata
 import zipfile
+from dataclasses import replace
 from pathlib import Path
 
 from .. import macapp, macho, saves as save_folders
@@ -220,16 +221,37 @@ def _likely(raw):
     return "cp949" if share(lambda pair: 0xB0 <= pair[0] <= 0xC8 and pair[1] > 0xA0) > 0.9 else "gbk"
 
 
-def _code_page(names, files, texts):
+def _texts(data):
+    """The texts in a part of the game's data that have more than a to z: each comes after its own length."""
+    found = set()
+    for run in re.finditer(rb"(?<![ -\xff])[ -\x7f]*[\x80-\xff][ -\xff]*", data):
+        at = run.start()
+        for start, size in ((at, data[at - 1] if at else 0), (at + 1, data[at])):  # 32 and more look like a letter
+            if 1 < size <= run.end() - start:
+                found.add(data[start:start + size])
+    return found
+
+
+def _said(names, database, maps):
+    """The texts of the database and of what happens on the maps. Every file that the game uses is named there."""
+    found = _texts(database.read_bytes()) | {name for _folder, name in names}
+    for path in maps:
+        try:
+            found |= _texts(_group(_content(path))[0].get(0x51, b""))
+        except (IndexError, OSError):
+            continue  # one damaged map
+    return found
+
+
+def _code_page(said, files, texts, names):
     """(code page of the game or None, the one its file names were read in, whether files prove it).
 
-    Old archives have file names as bytes, and don't say in which code page. The bytes of many names are in the database
-    too. So the code page in which a file's name gives these bytes is the one in which the unpacking program read them;
-    when the game's texts are in another one, the names are garbled."""
-    wanted = {(folder.lower(), name.lower()) for folder, name in names if max(name) > 127}
-    likely = _likely(texts) or _likely(b" ".join(sorted(name for _folder, name in wanted)))
-    odd = [(folder, name) for folder, stems in files.items() for name in stems if not name.isascii() or "\\" in name]
-    hits = {codec: sum(any((folder, raw.lower()) in wanted for raw in _bytes(name, codec)) for folder, name in odd)
+    Old archives have file names as bytes, and don't say in which code page. The same bytes are in the game's data. So
+    the code page in which a file's name gives these bytes is the one in which the unpacking program read them; when the
+    game's texts are in another one, the names are garbled."""
+    likely = _likely(texts) or _likely(b" ".join(sorted(name for _folder, name in names if max(name) > 127)))
+    wanted = {form.lower() for text in said for form in (text, _lossy(text))}
+    hits = {codec: sum(any(raw.lower() in wanted for raw in _bytes(name, codec)) for name in files)
             for codec in sorted([*CODE_PAGES, *GARBLED], key=lambda codec: codec != likely)}
     best = max(hits, key=hits.get)
     if not hits[best]:
@@ -253,11 +275,12 @@ def _bytes(name, codec):
     """The bytes that a file's name can have had in its archive, if a program read them in this code page. Finder makes
     two exceptions. A name that happens to be valid UTF-8 is read as that: 系统 in a Chinese archive becomes ϵͳ. And one
     that is no text in the code page of the Mac's language gets numbers for its letters: \\203^\\203C."""
-    name = unicodedata.normalize("NFC", name)
+    name, attempts, found = unicodedata.normalize("NFC", name), [codec], []
     if re.search(r"\\[23][0-7][0-7]", name):
-        codec, name = "latin-1", NUMBERS.sub(lambda m: "\\" if m[1] == "\\" else chr(int(m[1], 8)), name)
-    found = []
-    for attempt in (codec, "utf-8") if max(name) < "\u0800" else (codec,):
+        attempts, name = ["latin-1"], NUMBERS.sub(lambda m: "\\" if m[1] == "\\" else chr(int(m[1], 8)), name)
+    elif not "\u0800" <= max(name) <= "\uffff":  # one or two characters of East Asia, read as one of UTF-8
+        attempts.append("utf-8")
+    for attempt in attempts:
         try:
             found.append(name.encode(attempt, "gametransfer.apple"))
         except UnicodeEncodeError:
@@ -265,8 +288,35 @@ def _bytes(name, codec):
     return found
 
 
+def _lossy(raw):
+    """What Finder on a Mac in Simplified Chinese reads instead of another country's text: 標題 from Taiwan becomes 夹媚,
+    because it sets the highest bit in the second byte of each character."""
+    return PAIR.sub(lambda pair: bytes([pair[0][0], pair[0][1] | 128]), raw)
+
+
+def _settle(said, files, facts):
+    """{name: right name} of the files whose names alone don't tell it, because they have lost something (_lossy) or
+    could be two (危 in GBK has the same bytes as Σ in UTF-8). The one that is in the game's data is right."""
+    read_as, out = facts["names_read_as"], {}
+    lossy = {_lossy(text): text for text in said} if read_as == "gbk" else {}
+    for name in files:
+        raws = _bytes(name, read_as)
+        for raw in [raw for raw in raws if raw in said] or [lossy[raw] for raw in raws if raw in lossy]:
+            try:
+                right = raw.decode(facts["code_page"])
+            except UnicodeDecodeError:
+                continue
+            if _plain(right) != _plain(_right_name(name, facts)):
+                out[name] = right
+            break
+    return out
+
+
 def _right_name(name, facts):
     """The name that a file has on a Windows PC of the game's language, which is the one that the player looks for."""
+    for stem, kind in ((name, ""), os.path.splitext(name)):
+        if stem in facts["settled"]:
+            return facts["settled"][stem] + kind
     for raw in _bytes(name, facts["names_read_as"]) if facts["code_page"] and name else ():
         try:
             right = raw.decode(facts["code_page"])
@@ -307,8 +357,11 @@ def _game(source, database, tree):
         db = _group(_content(database))[0]
         system = _group(db[0x16])[0]
         maker = 2003 if _number(system.get(0x0A, b"\0"))[0] == 2003 else 2000
-        heads = [_group(_content(path, 512))[0] for path in source.files("[Mm][Aa][Pp][0-9]*.[Ll][Mm][Uu]")]
+        maps = source.files("[Mm][Aa][Pp][0-9]*.[Ll][Mm][Uu]")
+        heads = [_group(_content(path, 512))[0] for path in maps]
         names, files = _names(db, _list(_content(tree)), heads, maker), _files(folder)
+        odd = {name for stems in files.values() for name in stems if not name.isascii() or "\\" in name}
+        said = _said(names, database, maps) if odd else set()
     except (IndexError, KeyError, OSError):
         game.title = _title(setup.get("gametitle", b""), None) or folder.name
         game.problems.append("The game's database (RPG_RT.ldb or RPG_RT.lmt) is damaged or encrypted.")
@@ -319,9 +372,10 @@ def _game(source, database, tree):
     terms, title = _group(db.get(0x15, b""))[0], setup.get("gametitle", b"")
     people = b" ".join(actor.get(1, b"") for actor in _list(db.get(0x0B)))
     texts = b" ".join([title, people] + [terms[n] for n in range(0x6E, 0x9A) if n in terms])
-    codec, read_as, proven = _code_page(names, files, texts)
+    codec, read_as, proven = _code_page(said, odd, texts, names)
     facts = game.facts = {"maker": maker, "code_page": codec, "encoding": CODE_PAGES[codec] if proven else None,
-                          "names_read_as": read_as}
+                          "names_read_as": read_as, "settled": {}}
+    facts["settled"] = _settle(said, odd, facts) if codec else {}
     game.title = _title(title, codec or _likely(title)) or _right_name(
         exe.stem if exe and exe.stem.lower() != "rpg_rt" else folder.name, facts)
     right = {place: {name: _right_name(name, facts) for name in stems} for place, stems in files.items()}
@@ -666,11 +720,16 @@ def _log(game):
 
 def boot(game):
     args = ["--no-pause-focus-lost"]  # or it stands still as soon as another window is clicked
-    return BootSpec(args=args, failures=[(r"^Error: ", "it stopped with an error message")], markers=[
+    spec = BootSpec(args=args, failures=[(r"^Error: ", "it stopped with an error message")], markers=[
         ("data", r"Engine configured as:", "it read the game's data"),
         ("title", r"Resolution changed to \d|Loaded Map ", "it reached its first screen")],
         picture=PictureSpec(files=glob.escape(save_folders.default_folder(game)[2:]) + "/screenshot_*.png",
-                            args=args + ["--replay-input", REPLAY]))
+                            args=args + ["--replay-input", REPLAY]),
+        # both: MIDI music doesn't go through SDL, and SDL opens the sound device even with --no-audio
+        mute_args=["--no-audio"], mute_env={"SDL_AUDIO_DRIVER": "dummy"})
+    # SDL's driver without windows. The player takes its pictures from memory, so it makes them just the same.
+    spec.quiet = replace(spec, env={"SDL_VIDEO_DRIVER": "dummy"}, screen=False, sure=True)
+    return spec
 
 
 def run(game, runtime, saves_folder, work):
