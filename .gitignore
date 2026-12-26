@@ -1,18 +1,40 @@
-# Games and what is made from them: never part of this repository
+# Only these belong to the project. Everything else in this folder stays out: people put their games here, and a game
+# must never be published. A new file or folder of the project needs a line here.
+/*
+!/.gitignore
+!/LICENSE
+!/README.md
+!/CLAUDE.md
+!/agent.md
+!/game-transfer
+!/app/
+!/converter/
+!/docs/
+!/engines/
+!/scripts/
+
+# Games, their archives and saves, wherever they are
 *.exe
+*.dll
 *.pck
 *.rgssad
 *.rgss2a
 *.rgss3a
-/output/
-/games/
+*.rpgsave
+*.rmmzsave
+*.lsd
 
-# Downloads, caches, settings
-/tools/
-/converter/local.json
-
-# Builds
+# Builds, downloads and settings
 /app/build/
+/converter/local.json
+*.app
+*.dmg
 __pycache__/
 *.pyc
+
+# macOS and editors
 .DS_Store
+.vscode/
+.idea/
+.claude/
+xcuserdata/
