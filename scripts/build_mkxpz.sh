@@ -6,6 +6,7 @@
 #
 # Output (default: the converter's own cache, tools/runtimes/mkxp-z/<version>):
 #   mkxp-z.app/  stdlib/ (Ruby's standard library)  scripts/ (mkxp-z's compatibility scripts)  LICENSE.txt  BUILD.txt
+#   build_mkxpz.sh (this script: the GPL wants it to go along with the program)
 # The work folder (default: a temporary one, removed at the end) needs about 2.5 GB. A second run with the same work
 # folder goes on where the first one stopped.
 #
@@ -15,7 +16,7 @@
 # Why not the project's own builds: they crash at the start (docs/rpgmaker-xp-vx-ace.md, "The runtime").
 set -euo pipefail
 
-VERSION=2.4.2-a8f9d9e-gt1                             # VERSION in engines/rpgmaker_rgss.py has to be the same
+VERSION=2.4.2-a8f9d9e-gt2                             # VERSION in engines/rpgmaker_rgss.py has to be the same
 COMMIT=a8f9d9ee331034b7778d0f6c3a5603de8b87388f       # branch "dev" of 2026-11-22, 1100 commits after tag v2.4.2
 REPO=https://github.com/mkxp-z/mkxp-z.git
 SDL_IMAGE=d3c6d5963dbe438bcae0e2b6f3d7cfea23d02829    # tag release-2.6.3; the one dependency mkxp-z doesn't pin by hash
@@ -91,14 +92,14 @@ fi
 
 # Our only changes to the source, all checked. The document mentioned above has the whole story of each.
 change() {  # file, expression for perl, text that must be there once afterwards
+  [[ $1 != subprojects/* || -e $src/$1.orig ]] || cp "$src/$1" "$src/$1.orig"  # git doesn't know these
   grep -qF -- "$3" "$src/$1" || /usr/bin/perl -0pi -e "$2" "$src/$1"
   [[ $(grep -cF -- "$3" "$src/$1") = 1 ]] || fail "$1 isn't as expected."
 }
 # mkxp-z refuses to start when the game is below ~/Downloads, which is where many people keep them. The check protects
 # games that lie next to the program; ours are inside the app, which can always read its own files.
-change src/main.cpp \
-  's|#ifdef __APPLE__(\n    \{\n        std::string downloadsPath)|#if 0 // Game Transfer: the game is inside the app$1|' \
-  '#if 0 // Game Transfer:'
+from='#ifdef __APPLE__(\n    \{\n        std::string downloadsPath)'
+change src/main.cpp "s|$from|#if 0 // Game Transfer: the game is inside the app\$1|" '#if 0 // Game Transfer:'
 # MIDI music needs a file with instruments. macOS has one, in the format DLS. mkxp-z's synthesizer can read that, but
 # the support for it is switched off.
 change src/meson.build "s|'enable-native-dls': false|'enable-native-dls': true|" "'enable-native-dls': true"
@@ -115,8 +116,44 @@ change src/filesystem/filesystemImplApple.mm "s|$from|$to|" '[pwd substringFromI
 change binding/binding-mri.cpp \
   's|(static void showMsg\(const std::string &msg\) \{\n)|$1    Debug() << "Message:" << msg;\n|' \
   'Debug() << "Message:" << msg;'
+# A test start that nobody sees: SDL has a driver without windows, "offscreen". It is switched on below, and here
+# everything that would show or need a window without it.
+cat > "$src/src/offscreen.h" <<'HEADER'
+// Game Transfer: with SDL_VIDEODRIVER=offscreen (a test start) the game has no window, and macOS keeps the program from
+// the screen. So nothing else may open a window or ask for the screen.
+#pragma once
+#include <SDL.h>
+#include <csignal>
+#include <cstring>
+#include <initializer_list>
+#include <unistd.h>
 
-say "Setting up the build (downloads about 200 MB of sources, each checked against mkxp-z's own list of checksums)"
+inline bool offscreen() {
+  const char *driver = SDL_GetHint(SDL_HINT_VIDEODRIVER);
+  return driver && std::strcmp(driver, "offscreen") == 0;
+}
+
+// When a program crashes, macOS shows a window. It doesn't when the program ends by itself.
+inline void crashWithoutWindow() {
+  for (int number : {SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGSEGV, SIGSYS, SIGTRAP})
+    std::signal(number, [](int signal) { _exit(128 + signal); });
+}
+
+#define SDL_ShowSimpleMessageBox(...) (offscreen() ? 0 : SDL_ShowSimpleMessageBox(__VA_ARGS__))
+#define initTouchBar(...) (offscreen() ? void() : initTouchBar(__VA_ARGS__))
+#define updateTouchBarFPSDisplay(...) (offscreen() ? void() : updateTouchBarFPSDisplay(__VA_ARGS__))
+#define openSettingsWindow() (offscreen() ? void() : openSettingsWindow())
+HEADER
+git -C "$src" add -N src/offscreen.h  # for BUILD.txt
+for file in src/main.cpp src/eventthread.cpp; do
+  change $file 's|(#include "TouchBar.h"\n)|$1#include "offscreen.h"\n|' '#include "offscreen.h"'
+done
+change src/main.cpp 's|(\nint main\(int argc, char \*argv\[\]\) \{\n)|$1    if (offscreen()) crashWithoutWindow();\n|' \
+  'if (offscreen()) crashWithoutWindow();'
+change src/main.cpp 's|mkxp_sys::getScalingFactor\(\), conf|offscreen() ? 1 : mkxp_sys::getScalingFactor(), conf|' \
+  'offscreen() ? 1 : mkxp_sys::getScalingFactor(), conf'
+
+say "Setting up the build (downloads about 150 MB of sources, each checked against mkxp-z's own list of checksums)"
 # As mkxp-z's own builds (macos/meson-arm64.txt, .github/workflows/autobuild.yml), but:
 # - macOS's own iconv. With the GNU one that mkxp-z would link, every game crashes at "Loading path cache...", because
 #   only Apple's knows the encoding "utf-8-mac" (https://github.com/mkxp-z/mkxp-z/issues/396);
@@ -124,9 +161,11 @@ say "Setting up the build (downloads about 200 MB of sources, each checked again
 # - ANGLE, which draws with Metal, has to be there: when something for it is missing, it is left out without an error,
 #   and mkxp-z uses Apple's old OpenGL, where the picture is wrong after the window's size has changed. Without its
 #   Vulkan part, which macOS can't use, and then also without X11, which its build file would take for present;
+# - SDL's driver without windows, for test starts;
 # - no ccache, no link-time optimization.
 options=(-Diconv_system=enabled -Dcjk_fallback_font=true
-  -Dangle=enabled -Dangle_metal=enabled -Dangle_vulkan=disabled -Dangle:x11=disabled)
+  -Dangle=enabled -Dangle_metal=enabled -Dangle_vulkan=disabled -Dangle:x11=disabled
+  -Dsdl2:use_video_offscreen=enabled)
 cat > "$work/arm64.txt" <<'CROSS'
 [constants]
 target = ['--target=arm64-apple-macos11.0']
@@ -160,6 +199,12 @@ if [[ ! -f $work/build/build.ninja || $(cat "$work/build/settings.txt" 2>/dev/nu
 fi
 [[ $(git -C "$src/subprojects/sdl2_image" rev-parse HEAD) = "$SDL_IMAGE" ]] ||
   fail "SDL_image isn't at the expected commit."
+# The driver without windows asks for a list of graphics cards, which ANGLE doesn't have. SDL's others take the default.
+offscreen=subprojects/SDL2-2.28.1/src/video/offscreen/SDL_offscreenopengles.c
+change $offscreen 's|SDL_EGL_LoadLibraryOnly\(_this, path\)|SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY, 0)|' \
+  'SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY, 0)'
+change $offscreen 's|ret = SDL_EGL_InitializeOffscreen\(_this, 0\);|_this->egl_data->is_offscreen = SDL_TRUE;|' \
+  '_this->egl_data->is_offscreen = SDL_TRUE;'
 if grep -qE '/opt/(local|homebrew)/(lib|include)|/usr/local/(lib|include)' "$work/build/build.ninja"; then
   rm -rf "$work/build"
   fail "the build would use libraries of Homebrew or MacPorts."
@@ -179,6 +224,7 @@ if otool -L "$program" | tail -n +2 | grep -vE '^[[:space:]]+(/usr/lib/|/System/
   fail "the program needs the libraries above, which other Macs don't have."
 fi
 LC_ALL=C grep -q 'ANGLE Metal Renderer' "$program" || fail "ANGLE isn't in the program."
+LC_ALL=C grep -q 'SDL offscreen video driver' "$program" || fail "SDL's driver without windows isn't in the program."
 # Ruby's error messages have the work folder's path in them, which may contain the user's name, and all of this gets
 # into every converted game. The text put there instead has the same length, so nothing in the program moves.
 filler=$(printf '%s' "$work" | tr -c / x)
@@ -198,7 +244,10 @@ INFO
 (cd "$src/subprojects" && { ls freetype-*/docs/FTL.TXT sdl2_image/external/jpeg/README
   find -- */ sdl2_image/external/*/ -maxdepth 1 -type f ! -name '*.build' ! -name '*.ja' \( -iname 'licen[cs]e*' \
     -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'patents*' -o -name LEGAL \)
-  } | tr -s / | LC_ALL=C sort -u | while IFS= read -r text; do printf '\n\n==== %s\n\n' "$text"; cat "$text"; done
+  } | tr -s / | LC_ALL=C sort -u | while IFS= read -r name; do
+    printf '\n\n==== %s\n\n' "$name"
+    cat "$name"
+  done
 ) >> "$work/artifact/LICENSE.txt"
 [[ $(grep -c '^==== ' "$work/artifact/LICENSE.txt") -ge 30 ]] || fail "the texts of the libraries' licenses are missing."
 cat > "$work/artifact/BUILD.txt" <<INFO
@@ -206,13 +255,16 @@ mkxp-z $VERSION, built by Game Transfer (scripts/build_mkxpz.sh) on $(date -u +%
 Source: $REPO, commit $COMMIT, and the dependencies its subprojects/*.wrap files name
 Built with ${options[*]}
 Changed in the source:
-$(git -C "$src" diff --unified=0 | grep -E '^(\+\+\+ b/|[-+][^-+])' | sed 's/^/  /')
+$({ git -C "$src" diff --unified=0
+  diff -u0 --label a --label "b/$offscreen" "$src/$offscreen.orig" "$src/$offscreen"
+} | grep -E '^(\+\+\+ b/|[-+][^-+])' | sed 's/^/  /')
 Compiler: $(clang --version | head -1)
 License: GNU GPL, version 3, because it contains OpenSSL (LICENSE.txt)
 INFO
+cp "$root/scripts/build_mkxpz.sh" "$work/artifact/"
 codesign --force --sign - "$app" 2>/dev/null
 mkdir -p "$out"
-for item in mkxp-z.app stdlib scripts LICENSE.txt BUILD.txt; do
+for item in mkxp-z.app stdlib scripts LICENSE.txt BUILD.txt build_mkxpz.sh; do
   cp -Rc "$work/artifact/$item" "$out/" 2>/dev/null || cp -R "$work/artifact/$item" "$out/"
 done
 say "Done: $out"

@@ -2,7 +2,7 @@
 
 The Ruby scripts that we put into the apps are run by macOS's own Ruby, with stand-ins for mkxp-z's functions. With
 GAMETRANSFER_TEST_RUNTIMES (a runtimes cache that has mkxp-z, made by scripts/build_mkxpz.sh) small games are also
-converted and really played, with an empty home folder."""
+converted and really played, with an empty home folder, without a window and without sound."""
 import json
 import os
 import plistlib
@@ -94,6 +94,15 @@ def ini(version, title="A Game", **more):
     library, ending, _archive = KINDS[version]
     lines = ["[Game]", f"Library={library}", f"Scripts=Data\\Scripts.{ending}", f"Title={title}"]
     return "\r\n".join(lines + [f"{key}={value}" for key, value in more.items()]) + "\r\n"
+
+
+def png(size):
+    """A square picture: more red to the right, more green to the bottom."""
+    rows = b"".join(b"\0" + bytes(v for x in range(size) for v in (x * 256 // size, y * 256 // size, 99, 255))
+                    for y in range(size))
+    return b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data)) for kind, data in (
+            (b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)), (b"IDAT", zlib.compress(rows)), (b"IEND", b"")))
 
 
 class Games(unittest.TestCase):
@@ -295,7 +304,7 @@ class NeedsTests(Games):
             before = self.contents(inside)
             self.assertEqual(self.needs(folder)["mkxp-z"].status, "ready")
             self.assertEqual(rgss.prepare(self.identify(folder), pipeline.Context(self.temp)), app)
-            report = convert.convert(folder, self.temp / "out", boot_test=False)
+            report = convert.convert(folder, self.temp / "out", test="off")
             self.assertEqual(report["result"], "built", report)
             self.assertEqual(self.contents(inside), before)  # it is signed, so nothing in it may change
             cached = self.runtime()  # one in the cache wins: it can be newer
@@ -336,7 +345,7 @@ class BuildTests(Games):
 
     def convert(self, folder, **options):
         out = self.temp / "out"
-        report = convert.convert(folder, out, boot_test=False, **options)
+        report = convert.convert(folder, out, test="off", **options)
         self.assertEqual(report["result"], "built", report)
         return Path(report["app"])
 
@@ -384,6 +393,19 @@ class BuildTests(Games):
             settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
             self.assertEqual((settings["windowTitle"], settings["gameTransfer"]["encoding"]), (title, name))
 
+    def test_one_folder_for_the_saves(self):
+        """The app, our scripts, the engine and playing without an app: all have the same one, whatever the title is."""
+        for title, name in (("Quest Ver1.02", "Hero"), ("Game", "Start"), ("a/b: c?", "Game")):
+            folder = self.game(3, f"The {name}", files={
+                f"{name}.exe": fixtures.exe(), f"{name}.ini": ini(3, title).encode(), "Save01.rvdata2": b"one"})
+            app = self.convert(folder / f"{name}.exe")
+            settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
+            place = macapp.info(app)["GameTransferSaves"]
+            engine = "/".join(["~/Library/Application Support", settings["dataPathOrg"], settings["dataPathApp"]])
+            self.assertEqual([settings["gameTransfer"]["saves"], engine, rgss.saves(self.identify(folder / f"{name}.exe")).folder],
+                             [place] * 3)
+            self.assertEqual(self.contents(paths.expand(place)), {"Save01.rvdata2": b"one"})
+
     def test_the_settings_file_is_made_readable(self):
         text = "\ufeff[Extra]\r\nKey=1\r\n[Game]\r\nLibrary=RGSS104J.dll\r\nScripts=Data\\Scripts.rxdata\r\nTitle = 冒険の書" \
                "\r\n[Volume]\r\nBGM=80"
@@ -418,6 +440,34 @@ class BuildTests(Games):
         for name in settings["preloadScript"] + settings["rubyLoadpath"][:1]:
             self.assertTrue(Path(name).is_absolute() and Path(name).exists(), name)
         self.assertEqual(self.contents(folder), before)
+
+    def test_playing_with_a_downloaded_game_transfer(self):
+        """macOS marks downloaded files and may refuse to start a program with that mark. The copy of the engine must
+        not have it; the user's files keep theirs, also when a link in the game's folder leads to one."""
+        def marked(place):
+            done = subprocess.run(["/usr/bin/xattr", "-rs", str(place)], capture_output=True, text=True, check=True)
+            return {Path(line.rsplit(": ", 1)[0]).name for line in done.stdout.splitlines() if "quarantine" in line}
+        folder, work = self.game(3, files={"My font.otf": b"font"}), self.temp / "work"
+        (folder / "Linked.ttf").symlink_to(self.temp / "elsewhere.ttf")
+        (self.temp / "elsewhere.ttf").write_bytes(b"font")
+        for path in (self.engine, self.engine / "Contents/MacOS/bundle_mkxp-z", folder / "My font.otf",
+                     self.temp / "elsewhere.ttf"):
+            subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;0;Test;", str(path)], check=True)
+        work.mkdir()
+        rgss.run(self.identify(folder), self.engine, self.temp / "saves", work)
+        self.assertEqual(sorted(p.name for p in (work / "A Game.app/Contents/Game/Fonts").iterdir()),
+                         ["Linked.ttf", "My font.otf"])
+        self.assertEqual(marked(work / "A Game.app"), set())
+        self.assertEqual(marked(self.engine), {"mkxp-z.app", "bundle_mkxp-z"})
+        self.assertEqual((marked(folder), marked(self.temp / "elsewhere.ttf")), ({"My font.otf"}, {"elsewhere.ttf"}))
+
+    def test_a_test_start_without_window_and_sound(self):
+        spec = rgss.boot(self.identify(self.game()))
+        self.assertEqual((spec.quiet.screen, spec.quiet.env["SDL_VIDEODRIVER"], spec.quiet.change), (False, "offscreen", None))
+        self.assertNotIn("SDL_VIDEODRIVER", spec.env)
+        for start in (spec, spec.quiet):  # the launcher of the test mode has the sound: it uses only env
+            self.assertEqual((start.mute_env, start.env["GAME_TRANSFER_TEST"]), ({"ALSOFT_DRIVERS": "null"}, "1"))
+            self.assertNotIn("ALSOFT_DRIVERS", start.env)
 
     def test_what_the_test_start_looks_for(self):
         spec = rgss.boot(self.identify(self.game()))
@@ -463,15 +513,15 @@ module Kernel
   module_function :load_data, :save_data, :msgbox
 end
 class Bitmap
-  attr_reader :file
+  attr_reader :width
   KNOWN = Dir.glob("Graphics/**/*")  # like mkxp-z's list of files, which it makes at the start
   def initialize(name)
     raise Errno::ENOENT, name unless KNOWN.include?(name) || System.reloads.to_i > 1
-    @file = name
+    @width = System::READ.call(System.find(name))[16, 4].unpack("N")[0]
   end
 end
 class Picture < Bitmap
-  attr_reader :width, :height
+  attr_reader :height
   attr_writer :raw_data
   ALL = []
   def raw_data; @raw_data.dup end
@@ -487,7 +537,11 @@ module Win32API_Impl
   end
 end
 '''
-CHECKS = r'''
+# The files of the game that the checks below are made in, besides its scripts
+FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.txt": b"ready", "System/k.txt": b"keep",
+         "System/note.txt": b"note", "System/a.rb": b"$loaded = ['a']", "System/b.rb": b"$loaded << 'b'",
+         "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old", "Data/Test.rvdata2": dump(5)}
+CHECK = r'''
 def check(name)
   result = begin
     yield
@@ -502,11 +556,15 @@ def fails(error)
 rescue error
   true
 end
+'''
+CHECKS = r'''
 GAME, HOME = GameTransfer::GAME, ENV["HOME"]
 SAVED = lambda { |name| System::FOUND.call(File.join(GameTransfer::HERE, name)) }  # is it really in the save folder?
 OURS = lambda { |name| System::READ.call(File.join(GAME, name)) }                  # the game's own file, unchanged?
 
-check("the save folder is the current one") { Dir.pwd == GameTransfer::HERE && System::MOUNTS == [GameTransfer::HERE, GAME] }
+check("the save folder is the current one") do
+  Dir.pwd == GameTransfer::HERE && System::MOUNTS == [GameTransfer::HERE, GameTransfer::START, GAME].uniq
+end
 check("a save") { File.open("Save01.rvdata2", "wb") { |f| Marshal.dump([1], f) }; SAVED["Save01.rvdata2"] }
 check("loading it") { File.open("Save01.rvdata2", "rb") { |f| Marshal.load(f) } == [1] }
 check("save_data") { save_data({ 1 => 2 }, "Data/Mine.rvdata2"); load_data("Data/Mine.rvdata2") == { 1 => 2 } }
@@ -552,7 +610,7 @@ check("glob in both places") { Dir.glob("Texts/*.txt") == %w[hello log r w].map 
 check("glob in other ways") do
   found = []
   Dir.glob("Texts/[hl]*.{txt,dat}") { |name| found << name }
-  found == %w[Texts/hello.txt Texts/log.txt] && Dir["Texts/h*", "Game.*"].size == 2 &&
+  found == %w[Texts/hello.txt Texts/log.txt] && Dir["Texts/h*", "Game.i*"].size == 2 &&
     Dir.glob(Dir.pwd + "/Texts/h*") == [Dir.pwd + "/Texts/hello.txt"] && Dir.glob("h*", :base => "Texts") == ["hello.txt"]
 end
 check("entries of both places") do
@@ -566,7 +624,10 @@ check("mkdir, rmdir") do
   Dir.rmdir("Shots")
   made && !Dir.exist?("Shots")
 end
-check("a folder in the game's folder") { Dir.mkdir("Graphics/New"); SAVED["Graphics/New"] && !System::FOUND.call(GAME + "/Graphics/New") }
+check("a folder in the game's folder") do
+  Dir.mkdir("Graphics/New")
+  SAVED["Graphics/New"] && !System::FOUND.call(GAME + "/Graphics/New")
+end
 check("deleting") { File.delete("n.txt") == 1 && !File.exist?("n.txt") && fails(Errno::ENOENT) { File.delete("n.txt") } }
 check("deleting the game's file") do
   File.delete("Texts/hello.txt")
@@ -583,14 +644,32 @@ check("saves that Game Transfer has copied") do
   !File.exist?("Save09.rvdata2") && OURS["Save09.rvdata2"] == "old" && Dir.glob("Save09*").empty? &&
     fails(Errno::ENOENT) { load_data("Save09.rvdata2") }
 end
-check("a full path into the game's folder") { File.write(GAME + "/x.txt", "x"); SAVED["x.txt"] && File.read(GAME + "/x.txt") == "x" }
+check("a full path into the game's folder") do
+  File.write(GAME + "/x.txt", "x")
+  SAVED["x.txt"] && File.read(GAME + "/x.txt") == "x"
+end
 check("a file somewhere else") { File.write(HOME + "/other.txt", "o"); System::FOUND.call(HOME + "/other.txt") }
-check("chdir") { Dir.chdir("Graphics") { File.write("c.txt", "c"); File.exist?("Pictures/back.png") } && SAVED["Graphics/c.txt"] }
+check("chdir") do
+  Dir.chdir("Graphics") { File.write("c.txt", "c"); File.exist?("Pictures/back.png") } && SAVED["Graphics/c.txt"]
+end
 check("copy_stream") { IO.copy_stream("Game.ini", "copy.ini"); File.read("copy.ini") == File.read("Game.ini") }
 check("scripts in files") { load("System/a.rb"); require("./System/b.rb"); $loaded == %w[a b] }
-check("a picture that the game wrote") { File.write("Graphics/shot.png", ""); Bitmap.new("Graphics/shot.png").file == "Graphics/shot.png" }
-check("a picture with a full path") { Bitmap.new(Dir.pwd + "/Graphics/Pictures/back.png").file == "Graphics/Pictures/back.png" }
-check("Windows' folder for settings") { File.write(ENV["APPDATA"] + "\\s.dat", "s"); SAVED["Windows/AppData/Roaming/s.dat"] }
+check("a picture that the game wrote") do
+  IO.copy_stream("Graphics/Pictures/back.png", "Graphics/shot.png")
+  Bitmap.new("Graphics/shot.png").width == 8
+end
+check("a picture with a full path") { Bitmap.new(Dir.pwd + "/Graphics/Pictures/back.png").width == 8 }
+check("Windows' folder for settings") do
+  File.write(ENV["APPDATA"] + "\\\u5192.dat", "s")
+  SAVED["Windows/AppData/Roaming/\u5192.dat"] && File.exist?(ENV.fetch("APPDATA").b + "\\\u5192.dat".b)
+end
+check("names without an encoding, or in that of the game's country") do
+  File.write("\u5192\u9669.txt".b, "1")
+  found = Dir.glob("\u5192*.txt".b)
+  found == ["\u5192\u9669.txt"] && found[0].encoding == Encoding::UTF_8 &&
+    File.read("\u5192\u9669.txt".encode("GBK").b) == "1" &&
+    File.exist?((Dir.pwd + "/\u5192\u9669.txt").b) && !File.exist?("\xFF\x81.txt") && !File.exist?("no\\\xFF".b)
+end
 check("mkxp-z's folder for settings") { System.data_directory == GameTransfer::SAVES + "/" }
 
 READ = Win32API_Impl::Kernel32::GetPrivateProfileStringA.new
@@ -598,13 +677,15 @@ WRITE = Win32API_Impl::Kernel32::WritePrivateProfileString.new
 NUMBER = Win32API_Impl::Kernel32::GetPrivateProfileInt.new
 def setting(section, key, default = "", size = 40)
   buffer = "\0" * size
-  buffer[0, READ.call([section, key, default, buffer, size, ".\\Game.ini\0"])]
+  buffer.byteslice(0, READ.call([section, key, default, buffer, size, ".\\Game.ini\0"]))
 end
-check("reading a settings file") { setting("GAME", "title") == "T" && setting("Game", "none", "abcdef", 4) == "abc" }
+check("reading a settings file") do
+  setting("GAME", "title").b == OURS["Game.ini"][/^Title=(.*)\r/n, 1] && setting("Game", "none", "abcdef", 4) == "abc"
+end
 check("writing it") do
   WRITE.call(["Opt", "Vol", "80", "./Game.ini"]) == 1 && WRITE.call(["Opt", "Vol", "90", "./Game.ini"]) == 1 &&
     WRITE.call(["Game", "New", "1", "./Game.ini"]) == 1 && NUMBER.call(["Opt", "Vol", 5, "./Game.ini"]) == 90 &&
-    File.binread("Game.ini") == "[Game]\r\nTitle=T\r\nNew=1\r\n[Opt]\r\nVol=90\r\n" && SAVED["Game.ini"]
+    File.binread("Game.ini") == OURS["Game.ini"] + "New=1\r\n[Opt]\r\nVol=90\r\n" && SAVED["Game.ini"]
 end
 check("odd arguments") do
   setting(0, 0, "x") == "x" && READ.call(["Game", "Title", 0, 0, 0, nil]) == 0 && WRITE.call([nil, 0, 0, nil]) == 0 &&
@@ -660,8 +741,12 @@ end
 check("text in the encoding of the game's country") { converted("\u5B58\u6863".encode("GBK"), 0, 65001) == "\u5B58\u6863\0" }
 check("text that is UTF-8 already") { converted("\u30BB\u30FC\u30D6", 0, 65001) == "\u30BB\u30FC\u30D6\0" }
 check("text for Windows is UTF-8, too") { converted("Save \u00E9", 65001, 0) == "Save \u00E9\0" }
-check("a certain encoding") { converted("\u30BB", 65001, 932).b == "\x83\x5A\0".b && converted("\x83\x5A".b, 932, 65001) == "\u30BB\0" }
-check("a part of a text") { WIDE.call([65001, 0, "abc", 2, wide = "\0" * 4, 2]) == 2 && wide.b == "a\0b\0".b && WIDE.call([0, 0, 0, -1, nil, 0]) == 0 }
+check("a certain encoding") do
+  converted("\u30BB", 65001, 932).b == "\x83\x5A\0".b && converted("\x83\x5A".b, 932, 65001) == "\u30BB\0"
+end
+check("a part of a text") do
+  WIDE.call([65001, 0, "abc", 2, wide = "\0" * 4, 2]) == 2 && wide.b == "a\0b\0".b && WIDE.call([0, 0, 0, -1, nil, 0]) == 0
+end
 '''
 OLD_RUBY = r'''
 def script(code) [1, "name", "", code] end
@@ -687,20 +772,15 @@ class ScriptTests(Games):
     def play(self, checks, saves="~/Library/Application Support/Game Transfer/Saves/T", date=1_000_000_000):
         """Run our scripts in a game's folder and then the checks. date: of the game's files."""
         folder = self.temp / "game"
-        for path, data in {"Texts/hello.txt": "hello\r\n", "Texts/log.txt": "one\n", "Texts/r.txt": "ready",
-                           "Game.ini": "[Game]\r\nTitle=T\r\n", "System/k.txt": "keep", "System/note.txt": "note",
-                           "System/a.rb": "$loaded = ['a']", "System/b.rb": "$loaded << 'b'",
-                           "Graphics/Pictures/back.png": "", "Save09.rvdata2": "old"}.items():
+        for path, data in {**FILES, "Game.ini": b"[Game]\r\nTitle=T\r\n"}.items():
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
-            (folder / path).write_bytes(data.encode())
+            (folder / path).write_bytes(data)
             os.utime(folder / path, (date, date))
-        (folder / "Data").mkdir(exist_ok=True)
-        (folder / "Data/Test.rvdata2").write_bytes(dump(5))
         before = self.contents(folder)
         settings = {"execName": "Game", "rgssVersion": 3, "patches": [], "RTP": [],
                     "gameTransfer": {"saves": saves, "hidden": ["Save09.rvdata2"], "unreachable": "Not there: {}",
                                      "encoding": "GBK"}}
-        (self.temp / "checks.rb").write_text(checks, encoding="utf-8")
+        (self.temp / "checks.rb").write_text(CHECK + checks, encoding="utf-8")
         start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"ENV['APPDATA']\"]]\n" + STAND_INS
         lines = self.ruby(folder, start, self.part("compat"), self.part("saves"), self.temp / "checks.rb",
                           CFG_TEXT=json.dumps(settings))
@@ -784,12 +864,47 @@ def play
   say "the end"
 end
 '''
+# Runs before our own scripts: what CHECKS otherwise gets from the stand-ins.
+IN_THE_ENGINE = r'''
+module System
+  MOUNTS = CFG["patches"].to_a + ["."] + CFG["RTP"].to_a
+  FOUND, READ = File.method(:exist?), File.method(:binread)
+  singleton_class.prepend(Module.new do
+    def mount(path, *rest) super; MOUNTS << path end
+    def unmount(path, *rest) super; MOUNTS.delete(path) end
+  end)
+end
+class Picture < Bitmap
+  def initialize(width, height, data)
+    super(width, height)
+    self.raw_data = data
+  end
+end
+$stdout = File.open(ENV["HOME"] + "/checks.txt", "w")
+$stdout.sync = true
+'''
+FIRST_START = r'''
+check("a save that came with the game, deleted") do
+  File.binread("Save09.rvdata2") == "old" && File.delete("Save09.rvdata2") == 1
+end
+check("fonts: only the game's and the built-in one") { Font.exist?("Andale Mono") && !Font.exist?("Helvetica") }
+check("an unknown Windows function") { Win32API.new("user32", "NoSuchThing", "l", "l").call(1) == 0 }
+'''
+SECOND_START = r'''
+check("what was deleted") do
+  !File.exist?("Save09.rvdata2") && !File.exist?("System/note.txt") && Dir.glob("System/note*") == ["System/note2.txt"]
+end
+check("what was written") { load_data("Data/Mine.rvdata2") == { 1 => 2 } && File.read("Texts/log.txt") == "one\ntwo\n" }
+check("a picture that was written") { Bitmap.new("Graphics/shot").width == 8 }
+check("the player's own settings") { CFG["smoothScaling"] == 3 && CFG["windowTitle"].size == 4 }
+'''
 MAIN = {1: "case 1\nwhen 1: play\nend", 2: "play", 3: "rgss_main { play }"}
 MIDI = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 96) + b"MTrk" + struct.pack(">I", 12) + b"\0\x90\x3c\x40\x60\x80\x3c\0\0\xff\x2f\0"
 
 
 @unittest.skipUnless(RUNTIMES, "GAMETRANSFER_TEST_RUNTIMES names no cache")
 class EngineTests(Games):
+    """Nothing here may open a window or play a sound: somebody may be using this Mac."""
     def setUp(self):
         super().setUp()
         self.data.mkdir()
@@ -798,42 +913,71 @@ class EngineTests(Games):
             self.skipTest(f"that cache has no mkxp-z {rgss.VERSION}")
 
     def real_game(self, version, title, packed=False):
-        rows = b"".join(b"\0" + bytes(v for x in range(64) for v in (x * 4, y * 4, 99, 255)) for y in range(64))
-        picture = b"\x89PNG\r\n\x1a\n" + b"".join(
-            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data)) for kind, data in (
-                (b"IHDR", struct.pack(">IIBBBBB", 64, 64, 8, 6, 0, 0, 0)), (b"IDAT", zlib.compress(rows)), (b"IEND", b"")))
         return self.game(version, f"{title} {version}", ini(version, title), packed=packed, Game=GAME, Main=MAIN[version],
-                         files={"Data/Own.dat": dump("own"), "Graphics/Pictures/Back.png": picture,
+                         files={"Data/Own.dat": dump("own"), "Graphics/Pictures/Back.png": png(64),
                                 "Audio/BGM/theme.mid": MIDI})
 
     def test_converted_games(self):
         for version, title, packed in ((1, "冒険の書", False), (2, "Émile 😀", True), (3, "勇者の試験", True)):
             folder = self.real_game(version, title, packed)
             before = self.contents(folder)
-            report = convert.convert(folder, self.temp / "out")
+            report = convert.convert(folder, self.temp / "out", test="quiet")
             self.assertEqual({k: v["state"] for k, v in report["checks"].items()}, {"boot": "passed", "picture": "passed"},
                              json.dumps(report["checks"], indent=1, ensure_ascii=False))
             console = Path(report["checks"]["boot"]["console"]).read_text(encoding="utf-8", errors="replace")
             self.assertRegex(console, "game: folder .*/Library/Application Support/Game Transfer/Saves/" + re.escape(title))
             self.assertIn("game: played 0 times before, 女王, own", console)
             self.assertIn("game: points 99,252,0,255 true", console)  # blue, green, red, alpha of the lowest line
+            self.assertIn("ANGLE Metal Renderer", console)
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]], check=True)
             self.assertEqual(self.contents(folder), before)
+
+    def unseen(self, *args, play=rgss.run):
+        """A game that is played has no protection. Here macOS keeps it from the screen and the sound system, too."""
+        how, profile, nowhere = play(*args), self.temp / "protection.sb", self.temp / "nowhere"
+        profile.write_text(boot.profile_text("a test") + boot.NO_SOUND + boot.NO_SCREEN)
+        how.argv = boot.sandboxed(profile, paths.real_home(), Path(RUNTIMES).resolve(), nowhere, nowhere) + how.argv
+        how.env = {"SDL_VIDEODRIVER": "offscreen", "ALSOFT_DRIVERS": "null"}
+        return how
 
     def test_played_as_it_is(self):
         folder = self.real_game(3, "女王の塔 😀")
         before = self.contents(folder)
-        with mock.patch.dict(os.environ, FRAMES="30"):
+        with mock.patch.dict(os.environ, FRAMES="30"), mock.patch.object(rgss, "run", self.unseen):
             for count in range(2):
-                code, lines = run.play(folder, limit=30, saves_to=self.temp / "elsewhere" if count else None)
+                code, lines, _seconds = run.play(folder, limit=30, saves_to=self.temp / "elsewhere" if count else None)
                 self.assertEqual(code, 0, lines)
                 self.assertIn(f"game: played {count} times before, 女王, own", [line.strip() for line in lines])
                 self.assertIn("game: the end", [line.strip() for line in lines])
         self.assertTrue((self.temp / "elsewhere/女王の塔 😀/Save1.dat").is_file())
         self.assertEqual(self.contents(folder), before)
 
+    def test_files_and_windows_functions(self):
+        """What ScriptTests checks with stand-ins, in the engine itself, and what is left of it at the next start."""
+        font, checks = Path("/System/Library/Fonts/Supplemental/Andale Mono.ttf").read_bytes(), self.temp / "checks.rb"
+
+        def prepared(*args, known=rgss._scripts):
+            (name, data), *rest = known(*args)
+            return [(name, IN_THE_ENGINE.encode() + data), *rest]
+        for version, title in ((1, "女王与塔"), (3, "冒险与剑")):
+            folder = self.game(version, title, ini(version, title).encode("gbk"), {**FILES, "A font.ttf": font},
+                               Main='load ENV["CHECKS"]  # and APPDATA')
+            before = self.contents(folder)
+            for code in (FIRST_START + CHECKS, SECOND_START):
+                checks.write_text(CHECK + code, encoding="utf-8")
+                with mock.patch.dict(os.environ, CHECKS=str(checks)), mock.patch.object(rgss, "run", self.unseen), \
+                        mock.patch.object(rgss, "_scripts", prepared):
+                    _code, console, _seconds = run.play(folder, limit=60)
+                self.assertIn(f"RGSS version {version} ", console[0])
+                lines = (self.home / "checks.txt").read_text(encoding="utf-8").splitlines()
+                self.assertEqual([line for line in lines if not line.startswith("ok")], [], "\n".join(console + lines))
+                self.assertEqual(len(lines), code.count("\ncheck("), console)  # they all ran
+                (self.home / f"Library/Application Support/Game Transfer/Saves/{title}/mkxp.json").write_text(
+                    '{"smoothScaling": 3}', encoding="utf-8")
+            self.assertEqual(self.contents(folder), before)
+
     def test_a_script_with_an_error(self):
-        report = convert.convert(self.game(3, Main="rgss_main { nothing_like_this }"), self.temp / "out")
+        report = convert.convert(self.game(3, Main="rgss_main { nothing_like_this }"), self.temp / "out", test="quiet")
         check = report["checks"]["boot"]
         self.assertEqual((check["state"], check["errors"][0]["meaning"]), ("failed", "one of its scripts stopped with an error"))
 

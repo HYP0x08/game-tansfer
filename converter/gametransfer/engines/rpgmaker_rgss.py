@@ -10,7 +10,9 @@ import json
 import os
 import re
 import struct
+import subprocess
 import zlib
+from dataclasses import replace
 from pathlib import Path
 
 from .. import paths
@@ -22,7 +24,7 @@ from ..paths import data_dir, runtimes_dir, shown
 
 ID, NAME, ALSO = "rpgmaker-xp", "RPG Maker XP/VX/VX Ace", ("rpgmaker-vx", "rpgmaker-ace")
 
-VERSION = "2.4.2-a8f9d9e-gt1"  # made by scripts/build_mkxpz.sh, which has the same line
+VERSION = "2.4.2-a8f9d9e-gt2"  # made by scripts/build_mkxpz.sh, which has the same line
 PROGRAM = "bundle_mkxp-z"
 
 # RGSS version: (engine, name, ending of its data files, ending of its encrypted archive)
@@ -573,7 +575,7 @@ def saves(game):
 
 
 def boot(game):
-    return BootSpec(
+    spec = BootSpec(
         env={"GAME_TRANSFER_TEST": "1"},
         markers=[("running", r"\[game-transfer\] running", "its scripts run and draw the first screen")],
         failures=[  # "Message:": what mkxp-z shows in a window when it has to stop
@@ -582,7 +584,11 @@ def boot(game):
             (r"^Message: Script '", "one of its scripts stopped with an error"),
             (r"\[game-transfer\] error", "its save folder can't be used"),
             (r"^Message: (?!Script ')|^Failed to mount", "its scripts or its encrypted archive can't be read")],
-        timeout=60, picture=PictureSpec(files="game-transfer-picture.png"))
+        timeout=60, picture=PictureSpec(files="game-transfer-picture.png"),
+        mute_env={"ALSOFT_DRIVERS": "null"})  # OpenAL's silent output. When it finds none at all, mkxp-z stops
+    # SDL's driver without a window, which our build of mkxp-z has for this. The picture comes from the engine's memory.
+    spec.quiet = replace(spec, env={**spec.env, "SDL_VIDEODRIVER": "offscreen"}, screen=False)
+    return spec
 
 
 def run(game, runtime, saves_folder, work):
@@ -606,4 +612,7 @@ def run(game, runtime, saves_folder, work):
         _config(game, saves_folder, str(ours), own, str(Path(runtime).parent / "stdlib"), places, game.folder),
         encoding="utf-8")
     (start / f"{game.facts['name']}.ini").write_text(_ini(game), encoding="utf-8")
+    # When Game Transfer was downloaded, its files have macOS's mark for that, the copy has it too, and macOS may refuse
+    # to start it. (-s: not the files that links lead to, which are the user's.)
+    subprocess.run(["/usr/bin/xattr", "-crs", str(app)], capture_output=True)
     return RunSpec([str(app / "Contents/MacOS" / PROGRAM)], cwd=str(work))

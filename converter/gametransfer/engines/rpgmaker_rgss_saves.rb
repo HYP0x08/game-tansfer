@@ -40,7 +40,15 @@ module GameTransfer
     def text(path)
       path = path.to_s if defined?(Pathname) && Pathname === path
       return nil unless String === path
+      path = utf8(path)
       path.include?("\\") ? path.tr("\\", "/") : path
+    end
+
+    # Texts without an encoding (ENV has them here) can't be joined with others. Some are in that of the game's country.
+    def utf8(text)
+      text = text.dup.force_encoding(Encoding::UTF_8) if text.encoding == Encoding::BINARY
+      text = text.dup.force_encoding(SETTINGS["encoding"] || "Windows-31J") unless text.valid_encoding?
+      text.encode(Encoding::UTF_8, :invalid => :replace, :undef => :replace, :replace => "_")
     end
 
     # Where a path is within the game's folder. The game may have made it from the current folder, which is the save
@@ -154,7 +162,7 @@ module GameTransfer
 
     def glob(pattern, flags, base, sort)
       options = sort ? {} : { :sort => false }
-      pattern = pattern.to_s
+      pattern = utf8(pattern.to_s)
       # Windows doesn't tell a from A in names
       loose = pattern.gsub(/\\.|\[[^\]]*\]|[A-Za-z]/) { |c| c.size == 1 ? "[#{c.downcase}#{c.upcase}]" : c }
       if pattern.start_with?("/")
@@ -433,6 +441,14 @@ end
 
 # Windows tells programs where to keep their files. These games join the texts without looking, so without them they
 # would stop with an error; with them such files get into the save folder, too.
+ENV.singleton_class.prepend(Module.new do
+  %w[[] fetch].each do |name|
+    define_method(name) do |*args, &block|
+      value = super(*args, &block)
+      String === value ? GameTransfer.utf8(value) : value
+    end
+  end
+end)
 if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s =~ /APPDATA|USERPROFILE/ }
   home = File.join(GameTransfer::SAVES, "Windows")
   { "USERPROFILE" => home, "APPDATA" => home + "/AppData/Roaming", "LOCALAPPDATA" => home + "/AppData/Local" }
