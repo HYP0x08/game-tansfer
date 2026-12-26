@@ -113,6 +113,10 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   the link, or the engine can't save.
 - **People keep a game's Windows version in a folder with the game's name.** Choosing the folder above it for the saves
   must not make the two one. `saves.own_folder` looks before it adopts a folder.
+- **Trying something out can reach the user's saves.** A check with the option `--saves` would have moved the real saves
+  of a game into a temporary folder: the user had played it in the meantime. Such checks get a home folder of their own.
+- **On a disk for Windows (exFAT) macOS deletes `._x` together with `x`.** `shutil.rmtree` lists both first and then fails
+  with "No such file": moving saves to a folder that Finder had looked at didn't work.
 - **Compare folders by what the disk calls them** (`paths.spot`): upper and lower case, `が` as one or two characters,
   and links all give several spellings for one place.
 

@@ -38,7 +38,7 @@
 "Game Transfer needs a Mac with an Apple chip (M1 or newer).": "Game Transfer 需要 Apple 芯片的 Mac（M1 或更新）。",
 "Nothing here needs a package called {}.": "没有什么需要名为 {} 的文件包。",
 "Added.": "已添加。",
-"Saves: {} ({} files)": "存档：{}（{} 个文件）",
+"Saves: {} ({})": "存档：{}（{}）",
 "Ready to convert.": "可以转换。",
 "Can be converted without the parts above (--allow-missing-packages).": "可以在缺少上面这些部分的情况下转换（--allow-missing-packages）。",
 "Can't be converted.": "不能转换。",

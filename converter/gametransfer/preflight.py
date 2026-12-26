@@ -118,7 +118,7 @@ def readable(out):
         name = "" if need["summary"].startswith(need["name"]) else f"{translate(need['name'])}: "
         lines.append(f"  [{translate(marks[need['status']])}] {name}{translate(need['summary'])}")
     if game["saves"]:
-        text = f"Saves: {shown(game['saves']['location'])} ({game['saves']['files']} files)"
+        text = f"Saves: {shown(game['saves']['location'])} ({saves.amount(game['saves']['files'])})"
         lines.append("  " + translate(text))
     lines.append(translate("Ready to convert." if out["ok"] else "Can be converted without the parts above "
                            "(--allow-missing-packages)." if out["can_override"] else "Can't be converted."))

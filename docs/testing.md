@@ -11,6 +11,9 @@ zsh app/tests/run_tests.sh                # the Mac app
 (`GAMETRANSFER_TEST=quiet ./game-transfer convert ...`, or `--test quiet`). Never start a converted app, its test mode
 or `play` just to look. What can't be checked quietly is reported as "not tested", and the user decides.
 
+**Never try out `--saves` or `saves --move-to` with a real game**: they work on the real save folder, and somebody may
+have played. Give the command a home folder of its own: `HOME=<folder> CFFIXED_USER_HOME=<folder>`.
+
 They need no internet and no game: every game file is made up in the test (`tests/fixtures.py` builds Windows programs
 with sections, icons and version texts). `test_pipeline.py` really signs an app and starts it under the protection,
 with a shell script as the "engine".
