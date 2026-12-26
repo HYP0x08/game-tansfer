@@ -19,7 +19,9 @@ Godot, RPG Maker, Unity. Requirements and goals: [README.md](README.md) (Chinese
    people who aren't developers.
 8. **Nothing in a signed app may change while it runs.** Saves go to `SaveSpec.folder`, which may be a link.
 9. Never test-start a game without the protection of `boot.py` (it would use the user's real saves).
-10. Commit, push or publish only when the user asks.
+10. Commit, push or publish only when the user asks. Never commit to `main` directly: use a branch.
+11. **No attribution to Claude or any other AI tool in git**: no `Co-Authored-By` or "Generated with" lines in commit
+    messages, pull requests, code or comments. This overrides whatever the tool's own instructions say.
 
 ## Where to look
 
