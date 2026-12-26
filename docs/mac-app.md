@@ -56,6 +56,10 @@ pseudo-terminal: into a file or a pipe, small programs would hold it back and lo
 - the folder with the game's real saves, reading too, also where the user moved it to: the link is resolved first;
 - opening other apps (`lsopen`): they would run without the protection.
 
+A crash opens no window either. macOS learns of one through ports that programs inherit; `boot.NO_CRASH_WINDOW` gives
+them back first, so the crash only ends up in a log (`/Library/Logs/DiagnosticReports`), and our own report says that
+the game closed by itself. Tried with programs of the command line; for a game with a window it follows from that.
+
 A game is never test-started without the protection. When macOS refuses the profile (for example inside another
 sandbox), the check is "unavailable". Should the real saves change during the test start all the same, another program
 did it (the game is being played); the report mentions it.
@@ -66,6 +70,7 @@ wrong. Many engines can start without a window, too (`BootSpec.quiet`):
 
 | Engine | How | What isn't checked then |
 |---|---|---|
+| RPG Maker XP, VX, VX Ace | SDL's `offscreen` driver; needs nothing from the screen | nothing: the picture is made from memory |
 | Godot 4 | `--headless`; needs nothing from the screen | graphics, the picture |
 | Godot 3 | no way: a window opens | |
 | RPG Maker 2000/2003 | SDL's `dummy` driver; needs nothing from the screen | nothing: the picture is made from memory |

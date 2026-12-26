@@ -41,9 +41,15 @@ lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
 def service(name):
     denied = lib.bootstrap_look_up(port, name, ctypes.byref(ctypes.c_uint())) == 1100
     return "denied" if denied else "allowed"
+def crash_ports():  # through which macOS would learn of a crash, and open a window about it
+    list_, number = ctypes.c_uint * 32, ctypes.c_uint(32)
+    ports = list_()
+    asked = lib.task_get_exception_ports(ctypes.c_uint.in_dll(lib, "mach_task_self_"), 1 << 10 | 1 << 11 | 1 << 13,
+                                         list_(), ctypes.byref(number), ports, list_(), list_())
+    return "unknown" if asked else "some" if any(ports[:number.value]) else "none"
 print("answers:", "other-apps=" + ("denied" if lib.sandbox_check(os.getpid(), b"lsopen", 0) else "allowed"),
       "sound=" + service(b"com.apple.audio.audiohald"), "beep=" + service(b"com.apple.audio.SystemSoundServer-OSX"),
-      "screen=" + service(b"com.apple.windowserver.active"), flush=True)
+      "screen=" + service(b"com.apple.windowserver.active"), "crash-ports=" + crash_ports(), flush=True)
 """
 
 # A converter in a process of its own: <folders for Python> <module> <what the engine is like> <arguments>
@@ -304,8 +310,8 @@ class PipelineTests(unittest.TestCase):
         for test, screen in (("window", "allowed"), ("quiet", "denied")):
             report = self.convert(test=test)
             console = Path(report["checks"]["boot"]["console"]).read_text().split()
-            self.assertEqual(console[console.index("answers:") + 1:][:4],
-                             ["other-apps=denied", "sound=denied", "beep=denied", f"screen={screen}"])
+            self.assertEqual(console[console.index("answers:") + 1:][:5], [
+                "other-apps=denied", "sound=denied", "beep=denied", f"screen={screen}", "crash-ports=none"])
             shutil.rmtree(self.out)
 
     # ---- the protection ---------------------------------------------------------------------------------------------

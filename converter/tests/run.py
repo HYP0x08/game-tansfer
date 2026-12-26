@@ -3,6 +3,7 @@
 Every test class runs in a process of its own (some start programs and wait for them). No test may show a window or
 play a sound: $GAMETRANSFER_TEST is "quiet" for all of them. Exit code 0: all passed."""
 import os
+import re
 import subprocess
 import sys
 import time
@@ -25,7 +26,10 @@ def names(suite):
 def run(tests):
     started = time.monotonic()
     env = dict(os.environ, PYTHONPATH=f"{HERE.parent}:{HERE}", PYTHONDONTWRITEBYTECODE="1", GAMETRANSFER_TEST="quiet")
-    done = subprocess.run([sys.executable, "-m", "unittest", *tests], cwd=HERE, capture_output=True, text=True,
+    for name in ("GAMETRANSFER_TEST_RUNTIMES", "GAMETRANSFER_TEST_GODOT_GAME"):
+        if env.get(name):  # the tests run in another folder than this program
+            env[name] = os.path.abspath(env[name])
+    done = subprocess.run([sys.executable, "-m", "unittest", "-v", *tests], cwd=HERE, capture_output=True, text=True,
                           errors="replace", env=env)
     return tests, done, time.monotonic() - started
 
@@ -46,7 +50,8 @@ def main():
                 failed += 1
                 print(f"FAILED {tests[0] if len(tests) == 1 else tests[0].rsplit('.', 1)[0]}\n{done.stderr[-6000:]}\n")
             elif "skipped=" in done.stderr:
-                print(f"skipped some of {tests[0].rsplit('.', 1)[0]}")
+                why = sorted(set(re.findall(r"skipped ['\"](.*)['\"]$", done.stderr, re.M)))
+                print(f"skipped some of {tests[0].rsplit('.', 1)[0]}: {'; '.join(why)}")
     seconds = time.monotonic() - started
     print(f"{count} tests in {seconds:.0f} s:", f"{failed} groups FAILED" if failed else "all passed")
     return 1 if failed or not count else 0

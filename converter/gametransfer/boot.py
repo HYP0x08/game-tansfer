@@ -16,6 +16,7 @@ import shutil
 import signal
 import struct
 import subprocess
+import sys
 import termios
 import threading
 import time
@@ -77,6 +78,20 @@ NO_SCREEN = """; no windows
 """
 
 
+# macOS learns of a crash through ports that every program inherits, and then opens a window about it, which stays. A test
+# start reports a crash itself. So this runs first: it gives these ports back and becomes the program in its arguments.
+NO_CRASH_WINDOW = """
+import os, sys
+try:
+    import ctypes
+    lib, crash, resource, corpse = ctypes.CDLL(None), 1 << 10, 1 << 11, 1 << 13
+    lib.task_set_exception_ports(ctypes.c_uint.in_dll(lib, "mach_task_self_").value, crash | resource | corpse, 0, 1, 5)
+except Exception:
+    pass
+os.execv(sys.argv[1], sys.argv[1:])
+"""
+
+
 def sandboxed(profile, real, app, test_dir, real_saves):
     out = [SANDBOX_EXEC]
     for name, path in (("REAL_HOME", real), ("APP", app), ("TEST_DIR", test_dir), ("SAVES", real_saves)):
@@ -113,8 +128,8 @@ class Protected:
             shutil.rmtree(self._copy, ignore_errors=True)
 
     def _sandboxed(self):
-        return sandboxed(self.profile, real_home(), self.app, self.test_dir,
-                         os.path.realpath(expand(self.saves_folder)))
+        return [sys.executable, "-I", "-S", "-B", "-c", NO_CRASH_WINDOW] + sandboxed(
+            self.profile, real_home(), self.app, self.test_dir, os.path.realpath(expand(self.saves_folder)))
 
     def refused(self):
         """None when macOS applies the protection here (tried on /usr/bin/true), else the reason."""

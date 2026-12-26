@@ -97,6 +97,8 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   similar detritus not allowed".
 - **`lipo`, `git`, `clang` and `python3` in `/usr/bin` are stubs** that open an installer when Apple's Command Line
   Tools are missing. Don't call them during a conversion; `macho.py` slices universal programs in Python.
+- **`ditto`, `unzip` and `cp` pass macOS's download mark on** (`com.apple.quarantine`), and macOS may refuse to start such
+  a copy. Conversions clear it before signing; whatever else starts a copied program has to do that itself.
 - **`xattr -cr` follows links** and removes the notes of the files they lead to, which are the user's. Use `-crs`.
 - **A link in the game's folder can make the app impossible to sign**, when it leads out of the app. A link that is to
   be copied itself is resolved first; one inside a folder that leads outside is reported before the long work.
@@ -136,6 +138,11 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   wrong option can't show or play anything (`docs/mac-app.md`).
 - **The last lines of a program are lost when nobody holds its side of the pseudo-terminal.** macOS throws them away as
   soon as the program ends. `boot.Output` keeps it open until everything is read.
+- **When an app crashes, macOS opens a window about it, and that stays**, also when a script started the app. Programs
+  inherit the ports through which macOS learns of a crash; the test start gives them back (`boot.NO_CRASH_WINDOW`).
+- **A stand-in for an engine agrees with you.** Tests with ordinary Ruby had passed, but in the real engine every game
+  with a Japanese title that uses `%APPDATA%` stopped: texts from `ENV` have no encoding there. Ask the real engine once,
+  too, whatever a stand-in answers.
 - **A game may open another app** (its web page, a second program) through macOS, and that one runs without our
   protection. The profile denies `lsopen`.
 - **A cancel can come between any two lines.** Between starting a program and noting its number it left a game running
