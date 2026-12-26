@@ -10,6 +10,7 @@ The app sets $GAMETRANSFER_LANG ("en", "zh-Hans"); on the command line the shell
 import json
 import os
 import re
+import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -17,6 +18,9 @@ FOLDER = Path(__file__).with_name("languages")
 # the fields of events and JSON answers that people read
 FIELDS = {"message", "headline", "summary", "detail", "error", "label", "instructions", "blockers", "missing_packages",
           "unsupported_packages", "warnings", "what_we_did", "whats_missing", "next_steps"}
+
+
+LONGEST = 3000  # characters. Such a text is no message of ours, but what a game wrote before it broke
 
 
 def current():
@@ -32,9 +36,8 @@ def _entries(language):
     for path in sorted(FOLDER.glob(f"{language}*.json")):  # .unity: what the imported game-porter says
         texts.update(json.loads(path.read_text(encoding="utf-8")))
     plain = {k: v for k, v in texts.items() if "{}" not in k}
-    # the most literal characters first, so that a short entry never wins over a longer one
-    patterns = sorted(((k, v) for k, v in texts.items() if "{}" in k), key=lambda kv: -len(kv[0].replace("{}", "")))
-    return plain, [(_pattern(k), _pattern(k, loose=True), v) for k, v in patterns]
+    return plain, [(_pattern(k), _pattern(k, loose=True), len(k.replace("{}", "")), v)
+                   for k, v in texts.items() if "{}" in k]
 
 
 def _pattern(text, loose=False):
@@ -55,30 +58,37 @@ def _whole(text, language, loose=False):
     plain, patterns = _entries(language)
     if text in plain:
         return plain[text]
-    for exact, wide, translation in patterns:
+    best = None
+    for exact, wide, literal, translation in patterns:
         pattern = wide if loose else exact
         found = pattern and pattern.fullmatch(text)
         if found:
-            values = [_filled_in(value, language) for value in found.groups()]
-            numbered = iter(values)
-            return re.sub(r"\{(\d*)\}", lambda m: values[int(m[1]) - 1] if m[1] else next(numbered), translation)
-    return None
+            # Of several, the one whose own words come first: "Getting X didn't work: Y can't be reached" is about
+            # getting X. Then the one with the most words of its own
+            rank = (found.end(1) if found.start(1) == 0 else 0, -literal)
+            if best is None or rank < best[0]:
+                best = rank, found, translation
+    if best is None:
+        return None
+    values = [_filled_in(value, language) for value in best[1].groups()]
+    numbered = iter(values)
+    return re.sub(r"\{(\d*)\}", lambda m: values[int(m[1]) - 1] if m[1] else next(numbered), best[2])
 
 
 def _filled_in(value, language):
     """What stood for a {}: a text of its own, a list of known phrases ("it can draw, its first scene was loaded"), or
-    a name that stays as it is."""
+    a name that stays as it is. A single word is always a name: a game can be called "Next"."""
     plain, _patterns = _entries(language)
     phrases = value.split(", ")
     if len(phrases) > 1 and all(phrase in plain for phrase in phrases):
         return "、".join(plain[phrase] for phrase in phrases)
-    return translate(value, language)
+    return translate(value, language) if " " in value else value
 
 
 def translate(text, language=None):
     """The text in the user's language: as a whole, else sentence by sentence, else what is known of it."""
     language = language or current()
-    if language == "en" or not text:
+    if language == "en" or not text or len(text) > LONGEST:
         return text
     found = _whole(text, language)
     if found is not None:
@@ -116,3 +126,20 @@ def localized(value, field=None):
     if isinstance(value, list):
         return [localized(v, field) for v in value]
     return translate(value) if isinstance(value, str) and field in FIELDS else value
+
+
+def as_json(value):
+    """One line of JSON with the texts translated, in UTF-8 whatever the shell's language is."""
+    return (json.dumps(localized(value), ensure_ascii=False) + "\n").encode("utf-8", "replace")
+
+
+def print_json(value):
+    sys.stdout.flush()
+    sys.stdout.buffer.write(as_json(value))
+    sys.stdout.buffer.flush()
+
+
+def any_terminal():
+    """For the programs: a letter that the shell's encoding doesn't have (a title in Shift JIS) is shown as "?"."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")

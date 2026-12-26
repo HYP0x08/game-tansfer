@@ -11,8 +11,12 @@ candidates=(${GAMETRANSFER_PYTHON:-} /opt/homebrew/bin/python3(N) /usr/local/bin
 /usr/bin/xcode-select -p > /dev/null 2>&1 && candidates+=(/usr/bin/python3)
 for python in $candidates; do
   if works "$python"; then
-    export PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$root/converter" PYTHONSAFEPATH=1
-    exec "$python" -m gametransfer.cli "$@"
+    # -I: code comes only from Python and from the converter, never from the folder this is started in (a game's)
+    export PYTHONDONTWRITEBYTECODE=1
+    exec "$python" -I -B -c 'import sys
+sys.path.insert(0, sys.argv.pop(1))
+from gametransfer.cli import main
+sys.exit(main())' "$root/converter" "$@"
   fi
 done
 print -u2 "Game Transfer needs Python 3.9 or newer. Run: xcode-select --install"

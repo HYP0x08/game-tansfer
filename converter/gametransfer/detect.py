@@ -3,51 +3,74 @@
 identify(path) asks every backend. When none knows the game, it names what it is (an engine without a backend, an
 installer, a packed file), so that the user gets a reason and not just "unknown". See docs/engine-detection.md.
 """
+import os
+import re
 import struct
+import unicodedata
 import zipfile
+from fnmatch import fnmatchcase
+from itertools import islice
 from pathlib import Path
 
 from . import engines
 from .model import Game, InputError, Source, plain_name, plain_text
+from .paths import plain
 from .pe import opened
 
-# names that say nothing about the game: every RPG Maker game's program is called one of these
-GENERIC = {"game", "rpg_rt", "nw", "player", "launcher", "start", "main", "app", "application", "project", "project1",
-           "untitled", "windows", "win", "win32", "win64", "x64", "www", "release", "build", "index", "electron",
-           "easyrpg", "play", "run"}
+# Words that say nothing about the game: the program of every RPG Maker game is called Game.exe, that of many Chinese
+# ones 开始游戏.exe ("start the game"). In square brackets: the simplified, traditional and Japanese forms.
+GENERIC = re.compile(
+    r"rpg_rt|easyrpg|application|app|launcher|launch|player|play|games?|start(er)?|run|main|project|untitled|new|my|"
+    r"windows|win|release|build|index|electron|www|nw(\.?js)?|exe|(32|64)[ _-]?bit|x(?=32|64|86)|"
+    r"[开開]始|[启啟啓起][动動]器?|[运運]行|[执執]行|実行|[进進]入|打[开開]|[游遊][戏戲]|主程[序式]|"
+    r"ゲーム|スタート|プレイ|本体|게임|시작|실행|플레이")
+VERSION = re.compile(r"v(er(sion)?)?(?=[ ._]*\d)")
 ARCHIVES = {".zip", ".rar", ".7z", ".lzh", ".lha", ".gz", ".tar", ".xz", ".cab", ".iso", ".001"}
 DEPTH = 3  # how many folders deep a game may be inside the chosen one
+MANY = 400  # how many folders are looked at on each of these levels
 
 
 def generic(name):
-    return not name or name.strip().lower() in GENERIC
+    """Does a name say nothing about the game, like "Game_x64 (1)"? A number alone may be a title."""
+    rest, words = GENERIC.subn(" ", unicodedata.normalize("NFKC", name or "").lower())
+    rest = VERSION.sub(" ", rest)
+    return not any(map(str.isalpha, rest)) and (words > 0 or not any(map(str.isdigit, rest)))
 
 
 def app_name(game):
     """The .app's name: the program's own name when it says something, else the title, else the folder's."""
     for name in (game.exe.stem if game.exe else "", game.title, game.folder.name):
+        name = plain_name(name, "")
         if not generic(name):
-            return plain_name(name)
+            return name
     return plain_name(game.title or game.folder.name)
 
 
 def identify(path):
     """(Game, backend module). The backend is None for a game that is only recognised; its `problems` say why.
     Raises InputError when the path can't be a game at all."""
-    source = Source(path)
+    source, complete = Source(path), True
     if source.path.suffix.lower() == ".app" and not source.is_file:
         raise InputError("This is a Mac app already. Choose the Windows game: its .exe file or its folder.")
     if source.is_file and source.path.suffix.lower() in ARCHIVES:
         raise InputError(f"{source.path.name} is an archive. Unpack it first, then choose the game's folder.")
     found = _ask(source)
+    if not found or found[0].problems:
+        source.check()
     if not found and not source.is_file:  # an unpacked archive often has the game one or two folders deeper
-        inner = _inner(source.folder)
+        inner, complete = _inner(source.folder)
         if len(inner) > 1:
             raise InputError("This folder has more than one game: " + ", ".join(
                 str(s.folder.relative_to(source.folder)) for s, _g, _b in inner[:5]) + ". Choose one of them.")
         found = inner[0][1:] if inner else None
     if not found:
-        found = recognise(_only_folder(source)), None
+        try:
+            found = recognise(_only_folder(source)), None
+        except InputError:
+            if complete:
+                raise
+            raise InputError("This folder has too many folders to look through. Choose the game's own "
+                             "folder.") from None
     game, backend = found
     game.title = plain_text(game.title) or game.folder.name
     game.app_name = plain_name(game.app_name) if game.app_name else app_name(game)
@@ -55,22 +78,30 @@ def identify(path):
 
 
 def _ask(source):
+    """(game, backend) or None. A chosen program that is a whole game itself isn't the one whose files lie around it."""
+    around = None
     for backend in engines.backends():
-        game = backend.inspect(source)
-        if game:
+        try:
+            game = backend.inspect(source)
+        except PermissionError:  # the user is told when it is the chosen folder (Source.check)
+            continue
+        if game and not (source.is_file and game.whole_folder):
             return game, backend
-    return None
+        around = around or game and (game, backend)
+    return around
 
 
 def _inner(folder):
-    """[(source, game, backend)] of the games in the folder's subfolders, down to the first level that has any."""
-    level = [folder]
+    """([(source, game, backend)] of the games in the folder's subfolders, down to the first level that has any;
+    whether every folder was looked at)"""
+    level, complete = [folder], True
     for _ in range(DEPTH):
-        level = [p for f in level for p in _folders(f)][:40]
-        found = [(source, *hit) for source in map(Source, level) for hit in [_ask(source)] if hit]
+        level = list(islice((p for f in level for p in _folders(f)), MANY + 1))
+        complete = complete and len(level) <= MANY
+        found = [(source, *hit) for source in map(Source, level[:MANY]) for hit in [_ask(source)] if hit]
         if found:
-            return found
-    return []
+            return found, True
+    return [], complete
 
 
 def _only_folder(source):
@@ -90,15 +121,13 @@ def _match_any(folder):
 
 
 def _folders(folder):
-    try:
-        return sorted(p for p in folder.iterdir() if p.is_dir() and not p.is_symlink() and p.suffix.lower() != ".app"
-                      and not p.name.startswith((".", "__MACOSX")))
-    except OSError:
-        return []
+    return [p for p in map(folder.joinpath, Source.names(folder)) if os.path.isdir(p) and not os.path.islink(p)
+            and p.suffix.lower() != ".app" and not p.name.startswith((".", "__MACOSX"))]
 
 
 # ---- games no backend converts -------------------------------------------------------------------------------------
-# (engine id, name, files or folders of which one is enough, advice). Patterns are relative to the game's folder.
+# (engine id, name, files or folders of which one is enough, advice). Patterns are relative to the game's folder and fit
+# in any case.
 SIGNS = [
     ("gamemaker", "GameMaker", ["data.win"], None),
     ("renpy", "Ren'Py", ["renpy", "game/*.rpa", "game/*.rpyc", "lib/py3-windows-x86_64"],
@@ -128,30 +157,29 @@ XP3 = b"XP3\r\n \n\x1a\x8bg\x01"
 
 def recognise(source):
     """A Game that can't be converted (support "recognized"), with the plain reason in `problems`."""
-    programs = source.programs()
-    exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else programs[0] if programs else None
-    looked = _program(exe) if exe else {}
+    programs = [(p, _program(p)) for p in source.programs()[:20]]
+    exe, looked = min(programs, key=lambda p: (not p[1], bool(_closed(*p))), default=(None, {}))
     title = looked.get("title") or (exe.stem if exe and not generic(exe.stem) else source.folder.name)
 
-    def game(engine, name, problem, evidence=()):
+    def game(engine, name, problem, evidence=(), whole=not source.is_file):
         return Game(engine=engine, engine_name=name, title=title, folder=source.folder, exe=exe, support="recognized",
-                    problems=[problem], evidence=list(evidence), company=looked.get("company"))
+                    whole_folder=whole, problems=[problem], evidence=list(evidence), company=looked.get("company"))
 
-    if looked.get("installer"):
-        return game("installer", f"an installer ({looked['installer']})",
-                    f"{exe.name} is an installer, not the game itself. Install or unpack it on Windows (or with a tool "
-                    "such as innoextract), then choose the folder with the installed game.")
-    if looked.get("packer") == "Enigma Virtual Box":
-        return game("packed", "a packed program (Enigma Virtual Box)",
-                    f"{exe.name} has the whole game packed into one file with Enigma Virtual Box, so its engine can't "
-                    "be seen. Choose the unpacked game: a folder with the .exe and its data files.")
-    for engine, name, patterns, advice in SIGNS:
-        hit = next((p for pattern in patterns for p in _match(source.folder, pattern)), None)
+    closed, signs = _closed(exe, looked), SIGNS
+    if source.is_file:  # what the chosen program is counts more than the files around it
+        if closed:
+            return game(*closed)
+        signs = sorted(SIGNS, key=lambda sign: sign[0] != looked.get("engine"))
+    for engine, name, patterns, advice in signs:
+        pattern, hit = next(((p, hit) for p in patterns for hit in [_match(source.folder, p)] if hit), ("*", None))
         if hit is None and engine == looked.get("engine"):
             hit = exe
-        if hit is not None:
+        if hit is not None:  # a file with any name, like *.jar, may have nothing to do with a chosen program
             return game(engine, name, f"This is a game made with {name}. Game Transfer can't convert those yet."
-                        + (f" {advice}" if advice else ""), [f"it has {hit.relative_to(source.folder)}"])
+                        + (f" {advice}" if advice else ""), [f"it has {hit.relative_to(source.folder)}"],
+                        not source.is_file or not pattern.startswith("*"))
+    if closed:
+        return game(*closed)
     if exe is None:
         packed = [p.name for p in source.files() if p.suffix.lower() in ARCHIVES]
         raise InputError(f"There is only an archive here ({packed[0]}). Unpack it first, then choose the game's folder."
@@ -165,11 +193,28 @@ def recognise(source):
                 "has more files than this one, choose its whole folder.")
 
 
+def _closed(exe, looked):
+    """(engine, name, problem) of a program that keeps the whole game inside itself, else None."""
+    if looked.get("installer"):
+        return "installer", f"an installer ({looked['installer']})", (
+            f"{exe.name} is an installer, not the game itself. Install or unpack it on Windows (or with a tool "
+            "such as innoextract), then choose the folder with the installed game.")
+    if looked.get("packer") == "Enigma Virtual Box":
+        return "packed", "a packed program (Enigma Virtual Box)", (
+            f"{exe.name} has the whole game packed into one file with Enigma Virtual Box, so its engine can't "
+            "be seen. Choose the unpacked game: a folder with the .exe and its data files.")
+    return None
+
+
 def _match(folder, pattern):
-    try:
-        return sorted(folder.glob(pattern))[:1]
-    except OSError:
-        return []
+    """The first file or folder that fits the pattern, or None."""
+    first, _, rest = pattern.lower().partition("/")
+    for name in Source.names(folder):
+        if fnmatchcase(plain(name).lower(), first):
+            hit = _match(folder / name, rest) if rest else folder / name
+            if hit:
+                return hit
+    return None
 
 
 def _program(exe):

@@ -32,7 +32,8 @@ def main(argv=None):
         return saves(rest)
     if command == "convert":
         from .convert import main as convert
-        values = [a for i, a in enumerate(rest) if not a.startswith("-") and (i == 0 or rest[i - 1] != "--saves")]
+        values = [a for i, a in enumerate(rest) if not a.startswith("-") and (not i or rest[i - 1] not in
+                                                                              ("--saves", "--test"))]
         if len(values) == 1:
             rest = rest + [str(Path.cwd())]
         return convert(rest)

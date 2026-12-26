@@ -1,11 +1,11 @@
 """Convert a Windows game into a Mac app.
 
-    python3 -m gametransfer.convert <game> <output folder> [--saves FOLDER] [--no-boot-test]
+    python3 -m gametransfer.convert <game> <output folder> [--saves FOLDER] [--test auto|quiet|window|off]
                                     [--allow-missing-packages] [--progress-json]
 
 Writes <Name>.app, <Name>-report.md and .json, and <Name>-test-mode/ into the output folder. The game is only read;
-nothing that exists is overwritten, except the reports of an earlier try that made no app. Everything is put together
-in a hidden folder next to the result, so a conversion that fails or is cancelled leaves nothing behind.
+nothing that exists is overwritten, except earlier reports whose app isn't there. Everything is put together in a
+hidden folder next to the result, so a conversion that fails or is cancelled leaves nothing behind.
 Events and exit codes: docs/app-protocol.md.
 """
 import argparse
@@ -16,24 +16,29 @@ import re
 import shutil
 import signal
 import sys
+import threading
 import time
 import traceback
 from pathlib import Path
 
 from . import boot, detect, language, macapp, preflight, report as reports, saves
-from .model import InputError, ToolError, TransferError
-from .paths import load_config
+from .model import InputError, TransferError
+from .paths import expand, inside, load_config
 from .pipeline import Context
 
 WORK = ".game-transfer-work-"
+# The test start: without a window where the engine can do that, and with one only if that found a problem; never with
+# a window; with a window, for a look at the first screen; not at all
+TESTS = ("auto", "quiet", "window", "off")
 
 
 class MissingError(TransferError):
     kind = "packages"
 
 
-def convert(path, output, boot_test=True, allow_missing=False, saves_to=None, config=None, emit=None, log=None):
-    """Convert one game. Returns the report. Errors are reported (report, "done" event) and then raised."""
+def convert(path, output, test=None, allow_missing=False, saves_to=None, config=None, emit=None, log=None):
+    """Convert one game. Returns the report. Errors are reported (report, "done" event) and then raised.
+    test: one of TESTS; None: what $GAMETRANSFER_TEST says, else "auto"."""
     emit, log, started = emit or (lambda event: None), log or (lambda text: None), time.time()
     report = {"result": "failed", "warnings": [], "did": [], "checks": {}}
     made, files, ctx = [], None, None  # what this run created; removed again when it fails or is cancelled
@@ -42,12 +47,18 @@ def convert(path, output, boot_test=True, allow_missing=False, saves_to=None, co
         preflight.check_mac()
         game, backend = detect.identify(path)
         log(f"[inspect] {game.title}: {game.engine_name} {game.engine_version or ''} ({'; '.join(game.evidence)})")
-        output = Path(output).expanduser().absolute()
-        _output_folder(output, game if backend else None)
-        if saves_to and backend is not None and not game.problems:
-            saves.check(backend.saves(game).folder, saves_to, game.app_name)  # before the long work, not after it
+        test = test or os.environ.get("GAMETRANSFER_TEST") or "auto"
+        if test not in TESTS:
+            raise InputError(f"The test start can be {', '.join(TESTS)}, but not {test}.")
+        output = expand(output).absolute()
+        _output_folder(output, game)
+        if saves_to is not None and backend is not None and not game.problems:  # before the long work, not after it
+            spec = backend.saves(game)
+            if spec is None:
+                raise InputError(saves.UNKNOWN)
+            saves.check(spec.folder, saves_to, game.app_name, avoid=_game_folder(game))
         if backend is not None and hasattr(backend, "convert"):
-            return _delegated(game, backend, output, emit, log, boot_test, allow_missing, saves_to)
+            return _delegated(game, backend, output, emit, log, test, allow_missing, saves_to)
         report["profile"] = dict(preflight.describe(game, backend), input=str(Path(path).absolute()), facts=game.facts)
         app, test_dir = output / f"{game.app_name}.app", output / f"{game.app_name}-test-mode"
         files = output / f"{game.app_name}-report.json", output / f"{game.app_name}-report.md"
@@ -87,14 +98,16 @@ def convert(path, output, boot_test=True, allow_missing=False, saves_to=None, co
         made.append(test_dir)
         plan = backend.boot(game)
         report["test_mode"] = str(boot.write_test_mode(test_dir, app, game.title, plan, spec.folder))
-        _checks(report, app, test_dir, plan, spec, ctx, emit, boot_test)
+        _checks(report, app, test_dir, plan, spec, ctx, emit, test)
         report["saves"] = _saves(spec, saves_to, game, ctx)
         report["warnings"] += [w for w in ctx.warnings if w not in report["warnings"]]
         report.update(result="built", app=str(app), seconds=round(time.time() - started, 1))
         shutil.rmtree(work, ignore_errors=True)
+        no_more_cancelling()
         made = []
         return _finish(report, files, emit)
     except (Exception, KeyboardInterrupt) as exc:
+        no_more_cancelling()
         for folder in reversed(made):
             shutil.rmtree(folder, ignore_errors=True)
         if not isinstance(exc, _Reported):
@@ -106,26 +119,53 @@ class _Reported(TransferError):
     """An error whose "done" event was sent already."""
 
 
-def _checks(report, app, test_dir, plan, spec, ctx, emit, wanted):
-    """The protected test start and, where the engine can make one, the picture check. A check that breaks is noted;
-    it never fails a built app."""
-    ctx.step("boot_test", 0.88, 0.99, "Test-starting the game" if wanted else "Skipping the test start")
-
-    def run(name, check, *args):
-        try:
-            done = check(*args)
-        except (OSError, ValueError, TransferError) as exc:
-            done = dict(boot.record("unavailable", f"The check stopped: {exc}"), traceback=traceback.format_exc())
+def _checks(report, app, test_dir, plan, spec, ctx, emit, test):
+    """The protected test start and, where the engine can make one, the picture check. A check that breaks is noted; it
+    never fails a built app. A start without a window can fail because of just that. Then a normal start has to show
+    the problem too, unless the engine is sure of it or no window may be shown."""
+    def note(name, done):
         report["checks"][name] = done
         ctx.log(f"{name}: {done['state']}. {done['message']}")
         emit({"event": "check", "name": name, "state": done["state"], "message": done["message"]})
-        return done
-    if not wanted:
-        run("boot", boot.record, "skipped", "The test start was turned off.")
-        return
-    done = run("boot", boot.boot_test, app, test_dir, plan, spec.folder, lambda m, f: ctx.stage(m, 0.8 * f))
-    if plan.picture and done["state"] == "passed":
-        run("picture", boot.picture_test, app, test_dir, plan, lambda m, f: ctx.stage(m, 0.8 + 0.2 * f))
+    starts = {"auto": [plan.quiet, plan], "quiet": [plan.quiet], "window": [plan], "off": []}[test]
+    starts, tried = [start for start in starts if start], []
+    if not starts:
+        ctx.step("boot_test", 0.88, 0.99, "Skipping the test start")
+        return note("boot", boot.record("skipped", "The test start was turned off." if test == "off" else
+                                        "This engine can't be test-started without showing a window, so it wasn't."))
+    for start in starts:
+        ctx.step("boot_test", 0.88, 0.99, "Test-starting the game (without a window or sound)" if start is plan.quiet else
+                 "Test-starting the game (a window opens for a few seconds)")
+        tried.append((start, *_test_start(app, test_dir, start, spec, ctx)))
+        if tried[-1][1]["state"] == "passed" or start.sure and tried[-1][1]["state"] == "failed":
+            break
+    # the last start counts, unless it couldn't be made
+    start, done, picture = next((t for t in reversed(tried) if t[1]["state"] != "unavailable"), tried[-1])
+    note("boot", dict(done, window=start is plan, other_starts=[t[1] for t in tried if t[1] is not done]))
+    if done.get("real_saves_changed"):
+        ctx.warn("The game's save files changed during the test start. The game itself can't reach them then, so another "
+                 "program did that. If you weren't playing this game just then, have a look at your saves.")
+    if picture:
+        note("picture", picture)
+    elif done["state"] == "passed" and start is plan.quiet:
+        note("picture", boot.record("skipped", "The test start showed no window, so the first screen wasn't looked at."))
+
+
+def _test_start(app, test_dir, start, spec, ctx):
+    """(the record of the test start, that of the picture check or None)"""
+    def careful(check, *args):
+        try:
+            return check(*args)
+        except (OSError, ValueError, TransferError) as exc:
+            return dict(boot.record("unavailable", f"The check stopped: {exc}"), traceback=traceback.format_exc())
+
+    def both():
+        with boot.Protected(app, test_dir, start, spec.folder) as place:
+            done = careful(boot.boot_test, place, lambda m, f: ctx.stage(m, 0.8 * f))
+            look = start.picture and done["state"] == "passed"
+            return done, careful(boot.picture_test, place, lambda m, f: ctx.stage(m, 0.8 + 0.2 * f)) if look else None
+    done = careful(both)
+    return done if isinstance(done, tuple) else (done, None)
 
 
 def _saves(spec, saves_to, game, ctx):
@@ -133,8 +173,8 @@ def _saves(spec, saves_to, game, ctx):
     Returns what saves.look() does, and what saves.move() did when it was asked to."""
     moved = {}
     try:
-        if saves_to:
-            moved = saves.move(spec.folder, saves_to, game.app_name)
+        if saves_to is not None:
+            moved = _moved(spec.folder, saves_to, game, game.app_name, ctx.warn)
             ctx.log(moved["message"])
         if saves.seed(spec):
             ctx.log("Copied the saves that came with the Windows game.")
@@ -145,20 +185,34 @@ def _saves(spec, saves_to, game, ctx):
     return dict(moved, **saves.look(spec.folder))
 
 
-def _delegated(game, backend, output, emit, log, boot_test, allow_missing, saves_to):
-    """A backend that does the whole conversion itself (Unity): pass its events on and add the save folder."""
-    done = dict(backend.convert(game, output, emit, log, boot_test, allow_missing))
+def _moved(folder, saves_to, game, name, warn):
+    out = saves.move(folder, saves_to, name, avoid=_game_folder(game))
+    if out["kept_aside"] and not out["moved"]:  # the new place had saves of this game already
+        warn(out["message"])
+    return out
+
+
+def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
+    """A backend that does the whole conversion itself (Unity): pass its events on and add the save folder. Its test
+    start always shows a window."""
+    done = dict(backend.convert(game, output, emit, log, test in ("auto", "window"), allow_missing))
+    no_more_cancelling()
     report = backend.report_of(done)
     done["saves"], done["summary"] = None, _lists(report.get("summary") or {})
     if done["result"] == "built":
         folder, moved = backend.used_save_folder(done), {}
+
+        def warn(text):
+            emit({"event": "warning", "message": text})
         try:
-            if saves_to:
+            if saves_to is not None:
                 emit({"event": "stage", "stage": "report", "message": "Setting up the save folder", "progress": 1.0})
-                moved = saves.move(folder, saves_to, Path(done["app"]).stem)
+                if folder is None:
+                    raise InputError(saves.UNKNOWN)
+                moved = _moved(folder, saves_to, game, Path(done["app"]).stem, warn)
         except (TransferError, OSError) as exc:
-            emit({"event": "warning", "message": f"The save folder couldn't be set up: {exc}"})
-        done["saves"] = dict(moved, **saves.look(folder))
+            warn(f"The save folder couldn't be set up: {exc}")
+        done["saves"] = dict(moved, **saves.look(folder)) if folder else None
     emit(done)
     report = dict(report, result=done["result"], app=done.get("app"), saves=done["saves"], done=done)
     if done["result"] == "failed":
@@ -167,11 +221,15 @@ def _delegated(game, backend, output, emit, log, boot_test, allow_missing, saves
 
 
 # ---- folders -------------------------------------------------------------------------------------------------------
+def _game_folder(game):
+    """The folder that is only read, or None when the game is a file in a folder with other things."""
+    return game.folder if game.whole_folder else None
+
+
 def _output_folder(output, game):
-    place = Path(os.path.realpath(output))
-    if any(p.suffix.lower() == ".app" for p in (place, *place.parents)):
+    if any(part.lower().endswith(".app") for part in Path(os.path.realpath(output)).parts):
         raise InputError("Choose an output folder that isn't inside an app.")
-    if game and game.whole_folder and Path(os.path.realpath(game.folder)) in (place, *place.parents):
+    if game.whole_folder and inside(output, game.folder):
         raise InputError("Choose an output folder outside the game's folder: that one is only read, never changed.")
     try:
         output.mkdir(parents=True, exist_ok=True)
@@ -183,26 +241,34 @@ def _output_folder(output, game):
 
 def _nothing_in_the_way(*paths):
     for path in paths:
-        if os.path.lexists(path) and not (path.name.endswith(("-report.json", "-report.md")) and _made_no_app(path)):
+        if os.path.lexists(path) and not (path.name.endswith(("-report.json", "-report.md")) and _old_report(path)):
             raise FileExistsError(f"{path} exists already. Move it away, or choose another output folder.")
 
 
-def _made_no_app(path):
-    """A report of an earlier try that made no app may be replaced."""
+def _old_report(path):
+    """An empty file or a report that this converter wrote. Without its app (that is looked for first), it may be
+    replaced."""
     try:
-        text = path.with_suffix(".json").read_text(encoding="utf-8")
-        return json.loads(text).get("result") in ("unsupported", "failed")
-    except (OSError, ValueError, AttributeError):
+        if not path.stat().st_size:
+            return True
+        found = json.loads(path.with_suffix(".json").read_text(encoding="utf-8"))
+        return isinstance(found, dict) and {"result", "converter", "summary"} <= set(found)
+    except (OSError, ValueError):
         return False
 
 
 def _work_folder(output):
-    """A hidden folder of this process in the output folder. Those of converters that aren't running any more (after
-    a crash or a power cut) are removed: they are this converter's own and hold nothing but unfinished apps."""
+    """A hidden folder of this process in the output folder. Those that a crash or a power cut left are removed: they
+    are this converter's own and hold nothing but unfinished apps. They have to be old as well: on a disk that several
+    Macs use, a process of another Mac isn't seen from here."""
     for old in output.glob(WORK + "*"):
         pid = old.name[len(WORK):]
-        if pid.isdigit() and not old.is_symlink() and not _alive(int(pid)):
-            shutil.rmtree(old, ignore_errors=True)
+        try:
+            if pid.isdigit() and not old.is_symlink() and not _alive(int(pid)) and \
+                    time.time() - old.stat().st_mtime > 3600:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass
     work = output / f"{WORK}{os.getpid()}"
     work.mkdir()
     try:
@@ -233,6 +299,7 @@ def _done(result, headline, message, **more):
 
 
 def _finish(report, files, emit):
+    no_more_cancelling()
     emit({"event": "stage", "stage": "report", "message": "Writing the report", "progress": 1.0})
     built = report["result"] == "built"
     try:
@@ -264,19 +331,22 @@ def explain(exc):
     if isinstance(exc, FileExistsError):
         text = str(exc) if "exists already" in str(exc) else f"{exc.filename or exc} exists already."
         return "exists", "Conversion failed: there already are files with this game's name.", text
+    text = str(exc) if len(str(exc)) <= 1000 else str(exc)[:1000] + " \u2026"
     if isinstance(exc, TransferError):
-        return exc.kind, "Conversion failed: " + _sentence(str(exc)), str(exc)
+        return exc.kind, "Conversion failed: " + _sentence(text), text
     if isinstance(exc, OSError):
         if exc.errno == errno.ENOSPC:
             return "space", "Conversion failed: the disk is full.", \
                 "There isn't enough free space for the app. Free some, or choose an output folder on another disk."
-        return "files", f"Conversion failed: {_sentence(exc.strerror or str(exc))}", str(exc)
-    return "unexpected", "Conversion failed: something unexpected went wrong.", f"{type(exc).__name__}: {exc}"[:300]
+        return "files", f"Conversion failed: {_sentence(exc.strerror or text)}", text
+    return "unexpected", "Conversion failed: something unexpected went wrong.", f"{type(exc).__name__}: {text}"[:300]
 
 
 def _sentence(text):
+    """The first sentence, for a headline."""
     first = re.split(r"(?<=[.!?])\s", text)[0].strip()
-    return first if first.endswith((".", "!", "?")) else first + "."
+    first = first if len(first) <= 250 else first[:249] + "\u2026"
+    return first if first.endswith((".", "!", "?", "\u2026")) else first + "."
 
 
 def _failed(exc, report, files, emit):
@@ -296,24 +366,35 @@ def _failed(exc, report, files, emit):
 
 
 # ---- command -------------------------------------------------------------------------------------------------------
+def _cancel(_signum, _frame):
+    no_more_cancelling()  # a second one must not interrupt the clean-up
+    raise KeyboardInterrupt
+
+
 def cancel_on_signals():
-    """SIGTERM works like Ctrl-C, once: a second one must not interrupt the clean-up."""
-    def cancel(signum, frame):
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
-        raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, cancel)
-    signal.signal(signal.SIGINT, cancel)
+    """For the programs: the app's Cancel button (SIGTERM) and a closed Terminal window work like Ctrl-C."""
+    for number in boot.CANCELS:
+        if number != signal.SIGHUP or signal.getsignal(number) != signal.SIG_IGN:  # ignored: started with nohup
+            signal.signal(number, _cancel)
+
+
+def no_more_cancelling():
+    """Everything is in place, or being cleaned up: a cancel that comes now would leave half of it, or be reported after
+    the result was. (Nothing happens when convert() is used as a function.)"""
+    if threading.current_thread() is threading.main_thread():
+        for number in boot.CANCELS:
+            if signal.getsignal(number) is _cancel:
+                signal.signal(number, signal.SIG_IGN)
 
 
 def json_events():
     """Keep the real stdout for events; whatever else is printed, by child processes too, goes to stderr."""
     sys.stdout.flush()
-    events = os.fdopen(os.dup(1), "w", buffering=1, encoding="utf-8")
+    events = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
 
     def emit(event):
-        events.write(json.dumps(language.localized(event), ensure_ascii=False) + "\n")
+        events.write(language.as_json(event))
         events.flush()
     return emit
 
@@ -329,14 +410,18 @@ def options(description, prog):
 def main(argv=None):
     ap = options("Convert a Windows game into a Mac app.", "gametransfer.convert")
     ap.add_argument("output", help="the folder for the app")
-    ap.add_argument("--no-boot-test", action="store_true", help="don't test-start the app")
+    ap.add_argument("--test", choices=TESTS, help="the test start of the app: auto (without a window where the engine can "
+                    "do that, and with one only if that finds a problem), quiet (never with a window), window (with one, "
+                    "for a look at the first screen) or off")
+    ap.add_argument("--no-boot-test", dest="test", action="store_const", const="off", help="the same as --test off")
     ap.add_argument("--allow-missing-packages", action="store_true",
                     help="convert even when a part of the game has no Mac version, without that part")
     args = ap.parse_args(argv)
+    language.any_terminal()
     cancel_on_signals()
     emit = json_events() if args.progress_json else None
     try:
-        report = convert(args.game, args.output, not args.no_boot_test, args.allow_missing_packages, args.saves,
+        report = convert(args.game, args.output, args.test, args.allow_missing_packages, args.saves,
                          emit=emit, log=lambda text: print(text, file=sys.stderr, flush=True))
     except (Exception, KeyboardInterrupt) as exc:
         kind, _headline, message = explain(exc)

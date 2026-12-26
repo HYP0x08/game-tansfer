@@ -1,11 +1,14 @@
 """Start a converted app once, protected, and tell from its messages whether the game runs. Also the test mode: a folder
 next to the app with a launcher that uses the same protection.
 
-Protection: an isolated home folder (HOME, CFFIXED_USER_HOME) and a sandbox profile: no internet, no reading of the
-user's files except the app and its test folder, no writing in the real home except in the test folder, and no access
-at all to the game's real saves. A game is never test-started without it: if macOS refuses the profile, the check is
-"unavailable". Only the process group that was started here is ever stopped.
+Protection: a home folder of its own (HOME, CFFIXED_USER_HOME) and a sandbox profile: no internet, no reading of the
+user's files except the app, writing only in that home folder and in macOS's temporary folders, no starting of other
+apps, and no access at all to the game's real saves. A game is never test-started without it: if macOS refuses the
+profile, the check is "unavailable". Only the process group that was started here is ever stopped.
+
+A test start plays no sound. Where the engine can do it, it shows no window either (BootSpec.quiet).
 """
+import fcntl
 import os
 import pty
 import re
@@ -16,15 +19,17 @@ import subprocess
 import termios
 import threading
 import time
-import zlib
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import macapp, saves
 from .paths import expand, real_home
+from .pictures import count_colours
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 PROFILE = "protect-saves.sb"
 STOP_GRACE = 5
+CANCELS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # Ctrl-C, the app's Cancel button, a closed Terminal window
 NOT_TESTED = ["gameplay", "controls", "saving and loading", "later scenes", "sound", "videos"]
 COLOURS = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # what programs send to a terminal for coloured text
 OUR_MARK = re.compile(r"^\[game-transfer\] ((script )?error|message:) *")  # what our own scripts put before a message
@@ -34,11 +39,7 @@ BLOCKED = re.compile(r"Operation not permitted|Permission denied|[Ss]andbox(?!/)
 
 
 # ---- the protection ------------------------------------------------------------------------------------------------
-def _quoted(text):
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
-def profile_text(title, saves_folder):
+def profile_text(title):
     """The sandbox profile. Paths come in as parameters, so the folder can be moved."""
     title = re.sub(r"[\r\n]+", " ", title)
     return f"""(version 1)
@@ -50,31 +51,83 @@ def profile_text(title, saves_folder):
 ; no reading of files in the real home, except the app and its test folder (looking up names still works)
 (deny file-read-data (subpath (param "REAL_HOME")))
 (allow file-read-data (subpath (param "APP")) (subpath (param "TEST_DIR")))
-; no writing in the real home, except in the test folder
-(deny file-write* (subpath (param "REAL_HOME")))
-(allow file-write* (subpath (param "TEST_DIR")))
-; the game's real saves: no access at all
-(deny file-read* file-write* (subpath (string-append (param "REAL_HOME") {_quoted("/" + saves_folder[2:])})))
+; writing only in macOS's temporary folders and in the home folders for tests, never in the app
+(deny file-write*)
+(allow file-write* (subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/private/tmp")
+  (subpath "/dev"))
+(deny file-write* (subpath (param "REAL_HOME")) (subpath (param "APP")) (subpath (param "TEST_DIR")))
+(allow file-write* (subpath (string-append (param "TEST_DIR") "/home"))
+  (subpath (string-append (param "TEST_DIR") "/boot-test/home")))
+; no starting of other apps: they would run without this protection
+(deny lsopen)
+; the game's real saves, wherever they are kept: no access at all
+(deny file-read* file-write* (subpath (param "SAVES")))
 """
 
 
-def sandboxed(profile, real, app, test_dir):
-    return [SANDBOX_EXEC, "-D", f"REAL_HOME={real}", "-D", f"APP={app}", "-D", f"TEST_DIR={test_dir}", "-f",
-            str(profile)]
+# Added for the check. Whatever the game tries, macOS then has no way to play a sound for it ...
+NO_SOUND = """; no sound
+(deny mach-lookup (global-name "com.apple.audio.audiohald") (global-name "com.apple.audio.coreaudiod")
+  (global-name "com.apple.audio.SystemSoundServer-OSX") (global-name "com.apple.audio.systemsoundserverd")
+  (global-name-regex #"^com\\.apple\\.speech\\."))
+"""
+# ... or to show a window (for a quiet start that doesn't need the screen)
+NO_SCREEN = """; no windows
+(deny mach-lookup (global-name "com.apple.windowserver.active") (global-name "com.apple.windowserver"))
+"""
+
+
+def sandboxed(profile, real, app, test_dir, real_saves):
+    out = [SANDBOX_EXEC]
+    for name, path in (("REAL_HOME", real), ("APP", app), ("TEST_DIR", test_dir), ("SAVES", real_saves)):
+        out += ["-D", f"{name}={path}"]
+    return out + ["-f", str(profile)]
 
 
 def environment(home, spec):
     return dict({"HOME": str(home), "CFFIXED_USER_HOME": str(home), "__CFPREFERENCES_AVOID_DAEMON": "1"}, **spec.env)
 
 
-def usable(profile, real, app, test_dir):
-    """None when macOS applies the profile here (tried on /usr/bin/true), else the reason."""
-    try:
-        done = subprocess.run(sandboxed(profile, real, app, test_dir) + ["/usr/bin/true"], capture_output=True,
-                              text=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return str(exc)
-    return None if done.returncode == 0 else done.stderr.strip()[:600] or f"exit code {done.returncode}"
+class Protected:
+    """An app that can be started under the protection. The folder boot-test in the test folder is made for it."""
+
+    def __init__(self, app, test_dir, spec, saves_folder):
+        self.app, self.test_dir, self.spec = Path(os.path.realpath(app)), Path(os.path.realpath(test_dir)), spec
+        self.folder, self.saves_folder, self._copy = self.test_dir / "boot-test", saves_folder, None
+        self.home, self.profile = self.folder / "home", self.folder / "protection.sb"
+
+    def __enter__(self):
+        shutil.rmtree(self.folder, ignore_errors=True)  # of an earlier start of this app
+        self.home.mkdir(parents=True)
+        self.profile.write_text((self.test_dir / PROFILE).read_text(encoding="utf-8") + NO_SOUND
+                                + ("" if self.spec.screen else NO_SCREEN), encoding="utf-8")
+        if self.spec.change:  # the app itself is signed and stays as it is
+            self._copy = self.folder / self.app.name
+            macapp.clone(self.app, self._copy)
+            self.spec.change(self._copy)
+            self.app = self._copy
+        return self
+
+    def __exit__(self, *_error):
+        if self._copy:
+            shutil.rmtree(self._copy, ignore_errors=True)
+
+    def _sandboxed(self):
+        return sandboxed(self.profile, real_home(), self.app, self.test_dir,
+                         os.path.realpath(expand(self.saves_folder)))
+
+    def refused(self):
+        """None when macOS applies the protection here (tried on /usr/bin/true), else the reason."""
+        try:
+            done = subprocess.run(self._sandboxed() + ["/usr/bin/true"], capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return str(exc)
+        return None if done.returncode == 0 else done.stderr.strip()[:600] or f"exit code {done.returncode}"
+
+    def start(self, out, args, env=()):
+        """Start the game with this Output."""
+        out.start(self._sandboxed() + [str(macapp.program(self.app)), *args, *self.spec.mute_args], cwd=str(self.home),
+                  env={**os.environ, **environment(self.home, self.spec), **self.spec.mute_env, **dict(env)})
 
 
 def has_screen():
@@ -95,10 +148,11 @@ def _in_quotes(text):
 def write_test_mode(test_dir, app, title, spec, saves_folder):
     """Write the protection and a launcher into the new folder test_dir. Returns the launcher's path."""
     test_dir, app = Path(test_dir), Path(app)
-    (test_dir / PROFILE).write_text(profile_text(title, saves_folder), encoding="utf-8")
+    (test_dir / PROFILE).write_text(profile_text(title), encoding="utf-8")
     env = " ".join(f'{key}="{value if value.startswith("$") else _in_quotes(value)}"'
                    for key, value in environment("$home", spec).items())
-    argv = sandboxed(f"$here/{PROFILE}", "$real_home", "$app", "$here") + ["$exe"] + [_in_quotes(a) for a in spec.args]
+    argv = sandboxed(f"$here/{PROFILE}", "$real_home", "$app", "$here", "$real_saves") + ["$exe"]
+    argv += [_in_quotes(a) for a in spec.args]
     command = " ".join(f'"{a}"' for a in argv)
     name = app.stem
     launcher = test_dir / f"Play {name} in test mode.command"
@@ -114,6 +168,8 @@ if [[ ! -x "$exe" ]]; then
   exit 1
 fi
 real_home=${{HOME:A}}
+real_saves="$real_home/{_in_quotes(saves_folder[2:])}"
+real_saves=${{real_saves:A}}  # it may be a link to another disk
 home="$here/home"
 log="$here/logs/$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$home" "$here/logs"
@@ -175,30 +231,48 @@ class Watcher:
         return [text for key, _regex, text in self.markers if key not in self.seen]
 
 
+@contextmanager
+def uncancelled():
+    """A cancel (Ctrl-C and the like) that arrives in here waits until the end of it."""
+    came, old = [], {}
+    if threading.current_thread() is threading.main_thread():
+        old = {number: signal.getsignal(number) for number in CANCELS}
+        for number in [number for number in CANCELS if callable(old[number])]:
+            signal.signal(number, lambda *args: came.append(args))
+    try:
+        yield
+    finally:
+        for number, handler in old.items():
+            if callable(handler):
+                signal.signal(number, handler)
+        if came:
+            old[came[0][0]](*came[0])
+
+
 class Output:
     """Starts a program and passes on what it writes, as it comes: write(bytes) is called from a thread. The program gets
     a (pseudo) terminal to write to. Into a file or a pipe most programs write only when 4 KB have come together, and
     what they still hold back is lost when they are stopped; to a terminal they send every line at once."""
 
     def __init__(self, write):
-        self._write, self._thread = write, None
+        self.proc, self._write, self._thread, self._theirs = None, write, None, None
 
     def start(self, argv, **options):
-        ours, theirs = pty.openpty()
+        ours, self._theirs = pty.openpty()
         try:
-            mode = termios.tcgetattr(theirs)
+            mode = termios.tcgetattr(self._theirs)
             mode[1] &= ~termios.OPOST  # no carriage returns
-            termios.tcsetattr(theirs, termios.TCSANOW, mode)
-            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=theirs, stderr=subprocess.STDOUT,
-                                    start_new_session=True, **options)
+            termios.tcsetattr(self._theirs, termios.TCSANOW, mode)
+            with uncancelled():  # or the program could go on without anyone knowing of it
+                self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=self._theirs,
+                                             stderr=subprocess.STDOUT, start_new_session=True, **options)
+                self._thread = threading.Thread(target=self._read, args=(ours,), daemon=True)
+                self._thread.start()
         except BaseException:
-            os.close(ours)
+            if self.proc is None:
+                os.close(ours)
+                os.close(self._theirs)
             raise
-        finally:
-            os.close(theirs)  # the program has its own; when that is closed as well, the thread ends
-        self._thread = threading.Thread(target=self._read, args=(ours,), daemon=True)
-        self._thread.start()
-        return proc
 
     def _read(self, ours):
         try:
@@ -212,34 +286,35 @@ class Output:
         finally:
             os.close(ours)
 
-    def finish(self):
-        """Wait until everything has arrived (after the program was stopped)."""
-        if self._thread:
+    def stop(self):
+        """Stop the program (if it was started) and everything it started, and wait until all it wrote has arrived."""
+        if self.proc is None or self._theirs is None:
+            return
+        with uncancelled():
+            stop(self.proc)
+            # When the last one closes the program's side, macOS throws away what wasn't read yet. So it was kept open here
+            end = time.monotonic() + 2
+            while time.monotonic() < end and \
+                    struct.unpack("i", fcntl.ioctl(self._theirs, termios.TIOCOUTQ, bytes(4)))[0]:
+                time.sleep(0.01)
+            os.close(self._theirs)
+            self._theirs = None
             self._thread.join(timeout=2)
 
 
 def stop(proc, grace=STOP_GRACE):
-    """Stop a program started here with start_new_session=True, and everything it started. A cancel that arrives
-    meanwhile waits until that is done."""
-    if proc is None:
-        return
-    main = threading.current_thread() is threading.main_thread()
-    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGTERM}) if main else None
-    try:
-        for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
-            try:
-                os.killpg(proc.pid, sig)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                proc.wait(timeout=wait)
-            except subprocess.TimeoutExpired:
-                continue
-            if not _group_alive(proc.pid):
-                break
-    finally:
-        if main:
-            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+    """Stop a program that was started with start_new_session=True, and everything it started."""
+    for number, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(proc.pid, number)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            continue
+        if not _group_alive(proc.pid):
+            break
 
 
 def _group_alive(group):
@@ -257,35 +332,28 @@ def record(state=None, message=""):
     return {"state": state, "message": message, "not_tested": list(NOT_TESTED)}
 
 
-def boot_test(app, test_dir, spec, saves_folder, progress=None):
-    """Start the app protected until every marker was seen and it ran spec.watch more seconds, then stop it. Returns
-    a record: state "passed", "failed" or "unavailable", a message, and what was seen. progress(message, fraction)."""
-    progress = progress or (lambda message, fraction: None)
-    app, test_dir, real = os.path.realpath(app), Path(os.path.realpath(test_dir)), str(real_home())
-    profile = test_dir / PROFILE
-    if not has_screen():
+def boot_test(place, progress=None):
+    """Start the app protected until every marker was seen and it ran spec.watch more seconds, then stop it. place: the
+    Protected. Returns a record: state "passed", "failed" or "unavailable", a message, and what was seen.
+    progress(message, fraction)."""
+    spec, home, progress = place.spec, place.home, progress or (lambda message, fraction: None)
+    if spec.screen and not has_screen():
         return record("unavailable", "No one is logged in at this Mac's screen, so the game couldn't open its window.")
-    refused = usable(profile, real, app, test_dir)
+    refused = place.refused()
     if refused:
         return dict(record("unavailable", "macOS didn't allow a protected test start here, and the game is never "
                            "test-started without that protection."), detail=refused)
-    folder = test_dir / "boot-test"
-    home, console = folder / "home", folder / "console.txt"
-    home.mkdir(parents=True)
-    argv = sandboxed(profile, real, app, test_dir) + [str(macapp.program(app)), *spec.args]
-    before = saves.marks(saves_folder)
-    progress("Test-starting the game (a window opens for a few seconds)", 0)
-    watcher, outcome, ready_at, proc = Watcher(spec), None, None, None
-    started = time.monotonic()
+    console, before = place.folder / "console.txt", saves.marks(place.saves_folder)
+    watcher, outcome, ready_at, started = Watcher(spec), None, None, time.monotonic()
     with open(console, "wb", buffering=0) as file:
         out = Output(file.write)
         try:
-            proc = out.start(argv, env={**os.environ, **environment(home, spec)}, cwd=str(home))
+            place.start(out, spec.args)
             while outcome is None:
                 time.sleep(0.25)
                 watcher.read(_logs(console, home, spec))
                 now = time.monotonic() - started
-                if proc.poll() is not None:
+                if out.proc.poll() is not None:
                     outcome = "exited"
                 elif watcher.failed:
                     outcome = "error"
@@ -300,20 +368,19 @@ def boot_test(app, test_dir, spec, saves_folder, progress=None):
                     progress(None, 0.5 * now / spec.timeout if ready_at is None else
                              0.5 + 0.5 * (now - ready_at) / spec.watch)
         finally:
-            stop(proc)
-            out.finish()
+            out.stop()
     seconds = time.monotonic() - started
     watcher.read(_logs(console, home, spec), final=True)
     watcher.close()
     written = [p.relative_to(home).as_posix() for p in saves.files(home)]
-    inside = saves_folder[2:] + "/"
-    out = dict(record(), seconds=round(seconds, 1), seen=watcher.seen, not_seen=watcher.missing(),
-               errors=watcher.failed, blocked_hints=watcher.blocked, last_lines=watcher.last,
-               exit_code=proc.returncode if outcome == "exited" else None, console=str(console),
-               wrote=written[:40], wrote_total=len(written), saved=[p for p in written if p.startswith(inside)][:20],
-               real_saves_changed=before != saves.marks(saves_folder))
-    out["state"], out["message"] = verdict(outcome, out, seconds, spec)
-    return out
+    own = place.saves_folder[2:] + "/"
+    done = dict(record(), seconds=round(seconds, 1), seen=watcher.seen, not_seen=watcher.missing(),
+                errors=watcher.failed, blocked_hints=watcher.blocked, last_lines=watcher.last,
+                exit_code=out.proc.returncode if outcome == "exited" else None, console=str(console),
+                wrote=written[:40], wrote_total=len(written), saved=[p for p in written if p.startswith(own)][:20],
+                real_saves_changed=before != saves.marks(place.saves_folder))
+    done["state"], done["message"] = verdict(outcome, done, seconds, spec)
+    return done
 
 
 def _logs(console, home, spec):
@@ -343,29 +410,24 @@ def verdict(outcome, rec, seconds, spec):
 
 
 # ---- the picture check ---------------------------------------------------------------------------------------------
-def picture_test(app, test_dir, spec, progress=None):
+def picture_test(place, progress=None):
     """Let the engine write a picture of what it draws (spec.picture) and check that there is something on it."""
-    pic, folder = spec.picture, Path(os.path.realpath(test_dir)) / "boot-test"
-    home = folder / "home"
+    pic, home, kept = place.spec.picture, place.home, place.folder / "picture.png"
     if pic.args is not None:  # a second, short start; otherwise the picture was made during the test start
-        app, real = os.path.realpath(app), str(real_home())
         if progress:
             progress("Taking a picture of the game", 0)
-        argv = sandboxed(folder.parent / PROFILE, real, app, folder.parent) + [str(macapp.program(app)), *pic.args]
-        with open(folder / "picture.txt", "wb") as out:
-            proc = subprocess.Popen(argv, env={**os.environ, **environment(home, spec), **pic.env}, cwd=str(home),
-                                    stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
-                                    start_new_session=True)
+        with open(place.folder / "picture.txt", "wb", buffering=0) as file:
+            out = Output(file.write)
             try:
-                proc.wait(timeout=pic.timeout)
+                place.start(out, pic.args, pic.env)
+                out.proc.wait(timeout=pic.timeout)
             except subprocess.TimeoutExpired:
                 pass
             finally:
-                stop(proc)
+                out.stop()
     made = sorted(home.glob(pic.files))
     if not made:
         return record("unavailable", "The game didn't write a picture of its screen.")
-    kept = folder / "picture.png"
     shutil.copyfile(made[-1], kept)
     for path in made:  # a film's frames would take a lot of space; all were made just now, in the test folder
         path.unlink()
@@ -375,49 +437,3 @@ def picture_test(app, test_dir, spec, progress=None):
     state = "passed" if colours > 2 else "failed"
     message = "The game draws its first screen." if state == "passed" else "The game's first screen is empty."
     return dict(record(state, message), picture=str(kept), colours=colours)
-
-
-def count_colours(png, rows=48, columns=64):
-    """How many different colours a grid of points on an 8-bit PNG has, or None when it can't be read."""
-    try:
-        if png[:8] != b"\x89PNG\r\n\x1a\n":
-            return None
-        width, height, depth, kind, _c, _f, interlace = struct.unpack_from(">IIBBBBB", png, 16)
-        size = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[kind]
-        if depth != 8 or interlace:
-            return None
-        at, data = 8, b""
-        while at < len(png):
-            length, name = struct.unpack_from(">I4s", png, at)
-            data += png[at + 8:at + 8 + length] if name == b"IDAT" else b""
-            at += 12 + length
-        raw, row, stride, seen = zlib.decompress(data), bytearray(width * size), width * size, set()
-        wanted = {height * i // rows for i in range(rows)}
-        for y in range(height):
-            start = y * (stride + 1)
-            row = _unfilter(raw[start], bytearray(raw[start + 1:start + 1 + stride]), row, size)
-            if y in wanted:
-                for i in range(columns):
-                    x = width * i // columns * size
-                    seen.add(bytes(row[x:x + min(size, 3)]))
-        return len(seen)
-    except (KeyError, IndexError, struct.error, zlib.error):
-        return None
-
-
-def _unfilter(kind, line, above, size):
-    if kind == 1:
-        for i in range(size, len(line)):
-            line[i] = (line[i] + line[i - size]) & 255
-    elif kind == 2:
-        line = bytearray((a + b) & 255 for a, b in zip(line, above))
-    elif kind == 3:
-        for i in range(len(line)):
-            line[i] = (line[i] + ((line[i - size] if i >= size else 0) + above[i] >> 1)) & 255
-    elif kind == 4:
-        for i in range(len(line)):
-            a, b, c = (line[i - size], above[i], above[i - size]) if i >= size else (0, above[i], 0)
-            p = a + b - c
-            pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-            line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
-    return line

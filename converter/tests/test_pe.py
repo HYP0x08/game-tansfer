@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from gametransfer import icons, macho, pe
 
@@ -71,6 +72,35 @@ class WindowsProgramTests(unittest.TestCase):
         out = self.write(made, "a.icns")
         done = subprocess.run(["/usr/bin/sips", "-g", "pixelWidth", str(out)], capture_output=True, text=True)
         self.assertIn("pixelWidth", done.stdout)
+
+    def test_images_that_claim_too_many_colours(self):
+        """A damaged one can say billions, and going through them would take hours."""
+        image = bytearray(fixtures.dib(32, 8))
+        for colours in (1000, 0xFFFFFFFF):
+            struct.pack_into("<I", image, 32, colours)
+            self.assertEqual(icons.bitmap(bytes(image))[2][:4], bytes((10, 200, 30, 255)), colours)
+
+    def test_icons_that_claim_too_many_images(self):
+        image, head = fixtures.png(16), struct.pack("<HHH", 0, 1, 5000)
+        entry = struct.pack("<BBBBHHI", 16, 16, 0, 0, 1, 32, len(image))
+        with mock.patch("gametransfer.icons.png_size", wraps=icons.png_size) as looked:
+            found = icons.ico_images(head + (entry + struct.pack("<I", 80006)) * 5000 + image)
+        self.assertEqual((sorted(found), looked.call_count <= 100), ([16], True))
+        group = head + (entry + struct.pack("<H", 1)) * 5000
+        program = pe.PE(self.write(fixtures.exe()))
+        with program, mock.patch.object(program, "resources", {pe.RT_GROUP_ICON: [(1, group)],
+                                                               pe.RT_ICON: [(1, image)]}.get):
+            self.assertLess(len(program.icon()), 101 * (len(image) + 16))
+
+    def test_an_icon_file_that_is_cut_off(self):
+        whole = struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, 99, 22) + fixtures.png(16)
+        for length in range(30):
+            self.assertIsNone(icons.from_file(self.write(whole[:length], "a.ico")), length)
+
+    def test_a_dll_name_without_an_end(self):
+        """What follows it, up to the end of the file, isn't part of the name."""
+        with pe.PE(self.write(fixtures.exe(imports=["a.dll", "x" * 300, "b.dll"], appended=b"y" * 999))) as program:
+            self.assertEqual(program.imports(), {"a.dll", "b.dll"})
 
     def test_no_icon(self):
         self.assertIsNone(icons.from_file(self.write(fixtures.exe())))

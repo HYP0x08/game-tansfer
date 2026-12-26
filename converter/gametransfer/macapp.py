@@ -1,4 +1,5 @@
 """Build a Mac app: its folders, Info.plist, icon and signature. Backends fill an AppBuilder (docs/architecture.md)."""
+import errno
 import hashlib
 import os
 import plistlib
@@ -8,7 +9,7 @@ from pathlib import Path
 
 from . import icons, macho
 from .model import ToolError, TransferError
-from .paths import unlock
+from .paths import shown, unlock
 
 SAVES_KEY = "GameTransferSaves"    # Info.plist: the folder this app keeps its saves in ("~/...")
 ENGINE_KEY = "GameTransferEngine"  # Info.plist: "<engine id> <version>"
@@ -18,12 +19,21 @@ def clone(src, dst):
     """Copy a file or a folder as an APFS clone when possible: instant, and it takes no extra space on the same disk."""
     src, dst = Path(src), Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    if subprocess.run(["/bin/cp", "-Rc", str(src), str(dst)], capture_output=True).returncode:
-        if src.is_dir():
-            shutil.rmtree(dst, ignore_errors=True)
-            shutil.copytree(src, dst, symlinks=True)
-        else:
-            shutil.copy2(src, dst)
+    done = subprocess.run(["/bin/cp", "-Rc", str(src), str(dst)], capture_output=True, env={"LC_ALL": "C"})
+    if done.returncode:
+        if b"No space left on device" in done.stderr:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(dst))
+        try:
+            if src.is_dir():
+                shutil.rmtree(dst, ignore_errors=True)
+                shutil.copytree(src, dst, symlinks=True)
+            else:
+                shutil.copy2(src, dst)
+        except shutil.Error as exc:  # one line for every file, which can be thousands
+            path, _copy, why = exc.args[0][0]
+            if any(os.strerror(errno.ENOSPC) in str(line[2]) for line in exc.args[0]):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(dst)) from None
+            raise TransferError(f"{shown(path)} couldn't be copied: {why}", str(exc)[:5000]) from None
     unlock(dst)
 
 
@@ -89,10 +99,20 @@ class AppBuilder:
         (self.macos / self._base["CFBundleExecutable"]).rename(self.macos / self.executable)
 
     def copy(self, src, dst):
-        dst = self._inside(dst)
+        """Copy a file or a folder of the game (or of its engine) into the app."""
+        dst, src = self._inside(dst), Path(os.path.realpath(src))
         if dst.exists():
             raise FileExistsError(dst)
         clone(src, dst)
+        for top, folders, names in os.walk(dst):
+            for name in folders + names:
+                link = os.path.join(top, name)
+                if os.path.islink(link):
+                    where = os.path.normpath(os.path.join(top, os.readlink(link)))
+                    if dst not in Path(where).parents:  # an app with such a link can't be signed, nor given away
+                        raise TransferError(f"The game's folder has a link to another place: "
+                                            f"{Path(link).relative_to(dst)} leads to {os.readlink(link)}. Put the files "
+                                            "themselves there, then convert again.")
         return dst
 
     def write(self, dst, data, mode=None):
@@ -145,8 +165,8 @@ class AppBuilder:
 
 def sign(app):
     """Sign ad hoc, which Apple Silicon needs to start a program. Extended attributes go first: a download's
-    quarantine flag, and Finder's own notes such as a colour tag, which codesign rejects."""
-    subprocess.run(["/usr/bin/xattr", "-cr", str(app)], capture_output=True)
+    quarantine flag, and Finder's own notes such as a colour tag, which codesign rejects. (-s: links aren't followed.)"""
+    subprocess.run(["/usr/bin/xattr", "-crs", str(app)], capture_output=True)
     for command in (["--force", "--deep", "--sign", "-"], ["--verify", "--deep", "--strict"]):
         done = subprocess.run(["/usr/bin/codesign", *command, str(app)], capture_output=True, text=True)
         if done.returncode:
@@ -157,8 +177,9 @@ def info(app):
     """An app's Info.plist, or {}."""
     try:
         with open(Path(app) / "Contents/Info.plist", "rb") as f:
-            return plistlib.load(f)
-    except (OSError, plistlib.InvalidFileException, ValueError):
+            found = plistlib.load(f)
+        return found if isinstance(found, dict) else {}
+    except Exception:  # damaged files raise all kinds of errors
         return {}
 
 

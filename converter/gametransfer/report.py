@@ -1,10 +1,12 @@
 """The report of a conversion: <Name>-report.json for programs, <Name>-report.md for people."""
 import json
+import os
 from pathlib import Path
 
 from . import __version__
 from .language import translate
 from .paths import shown
+from .saves import amount
 
 NAMES = {"boot": "Test start", "picture": "First screen"}
 NOT_TESTED = "Not tested: gameplay, controls, saving and loading, later scenes, sound and videos. Play it to find out."
@@ -35,17 +37,30 @@ def summary(report):
     out["whats_missing"] = [c["message"] for c in failed] + list(report.get("warnings") or [])
     save = report.get("saves") or {}
     if save.get("location"):
-        out["next_steps"].append(f"Saves are kept in {shown(save['location'])}. That can be changed at any time.")
+        place = shown(save["location"])
+        out["next_steps"].append(f"The app uses the {amount(save['files'])} already in {place}. That place can be changed "
+                                 "at any time." if save.get("files") else
+                                 f"Saves are kept in {place}. That can be changed at any time.")
     out["next_steps"].append("Open the app and play."
                              + ("" if passed or failed else " It has only been built so far, not started."))
     return out
 
 
 def write(report, json_path, md_path):
-    """Write both files; returns the summary, which is also stored in the report."""
+    """Write both files, or none of them when the disk is full. Returns the summary, which is also stored in the
+    report."""
     report["summary"], report["converter"] = summary(report), __version__
-    Path(json_path).write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str) + "\n", encoding="utf-8")
-    Path(md_path).write_text(text(report), encoding="utf-8")
+    texts = {Path(json_path): json.dumps(report, ensure_ascii=False, indent=1, default=str) + "\n",
+             Path(md_path): text(report)}
+    drafts = {path.with_name(f".{path.name}.new"): path for path in texts}
+    try:
+        for draft, path in drafts.items():
+            draft.write_bytes(texts[path].encode("utf-8", "replace"))
+        for draft, path in drafts.items():
+            os.replace(draft, path)
+    finally:
+        for draft in drafts:
+            draft.unlink(missing_ok=True)
     return report["summary"]
 
 

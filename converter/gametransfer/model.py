@@ -1,8 +1,12 @@
 """What the engine backends and the common pipeline tell each other. See docs/architecture.md for the contract."""
+import os
 import re
 from dataclasses import dataclass, field
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from .paths import expand, plain
 
 
 class TransferError(Exception):
@@ -25,39 +29,68 @@ class ToolError(TransferError):
 
 
 class Source:
-    """What the user chose: a file (an .exe, a .pck, ...) or the game's folder. Backends only read it."""
+    """What the user chose: a file (an .exe, a .pck, ...) or the game's folder. Backends only read it. Names are
+    compared as macOS does it, and a file that can't be looked at doesn't hide the others."""
+    UNINSTALLER = re.compile(r"unins(\d|t)|卸[载載]|アンインスト", re.I)
 
     def __init__(self, path):
-        self.path = Path(path).expanduser().absolute()
-        if not self.path.exists():
-            raise InputError(f"{self.path} doesn't exist.")
-        self.is_file = self.path.is_file()
-        self.folder = self.path.parent if self.is_file else self.path  # where the game's other files would be
-        self._pe = {}
-
-    def files(self, pattern="*"):
-        """Files directly in the folder, sorted by name without regard to case."""
+        self.path = expand(path).absolute()
         try:
-            found = [p for p in self.folder.glob(pattern) if p.is_file() and not p.name.startswith("._")]
+            if not self.path.exists():
+                raise InputError(f"{self.path} doesn't exist.")
+            self.is_file = self.path.is_file()
+        except OSError as exc:
+            raise self._refused(exc) from None
+        self.folder = self.path.parent if self.is_file else self.path  # where the game's other files would be
+
+    def check(self):
+        """Raise InputError when the chosen file or folder can't be read. To the methods below it looks empty then."""
+        try:
+            os.listdir(self.folder)
+            if self.is_file:
+                open(self.path, "rb").close()
+        except OSError as exc:
+            raise self._refused(exc) from None
+
+    def _refused(self, exc):
+        where = exc.filename or self.path
+        if isinstance(exc, PermissionError):
+            return InputError(f"macOS doesn't allow access to {where}. Allow it in System Settings > Privacy & "
+                              "Security > Files and Folders, or, if the files belong to another user, in Finder under "
+                              "File > Get Info > Sharing & Permissions.")
+        return InputError(f"{where} can't be read: {exc.strerror or exc}.")
+
+    @staticmethod
+    def names(folder):
+        """The names in a folder, sorted without regard to case; none when it can't be read. macOS's own notes
+        (.DS_Store, and ._Game.exe on a disk for Windows) aren't among them."""
+        try:
+            found = os.listdir(folder)
         except OSError:
             return []
-        return sorted(found, key=lambda p: p.name.lower())
+        return sorted((name for name in found if name != ".DS_Store" and not name.startswith("._")), key=str.lower)
+
+    def files(self, pattern="*"):
+        """Files directly in the folder, sorted by name without regard to case. The pattern fits in any case."""
+        return [self.folder / name for name in self.names(self.folder)
+                if fnmatchcase(plain(name).lower(), pattern.lower()) and os.path.isfile(self.folder / name)]
 
     def programs(self):
-        """The .exe files to look at: the chosen one, or all in the folder."""
+        """The .exe files to look at: the chosen one, or all in the folder, without uninstallers if there are others."""
         if self.is_file:
             return [self.path] if self.path.suffix.lower() == ".exe" else []
-        return [p for p in self.files() if p.suffix.lower() == ".exe"]
+        found = [p for p in self.files() if p.suffix.lower() == ".exe"]
+        return [p for p in found if not self.UNINSTALLER.search(plain(p.name))] or found
 
     def find(self, *names):
         """The first of these paths (relative to the folder, any case) that exists, or None."""
         for name in names:
             here = self.folder
             for part in Path(name).parts:
-                try:
-                    here = next(p for p in here.iterdir() if p.name.lower() == part.lower())
-                except (StopIteration, OSError):
+                hits = [found for found in self.names(here) if plain(found).lower() == plain(part).lower()]
+                if not hits:
                     break
+                here = here / hits[0]
             else:
                 return here
         return None
@@ -152,6 +185,15 @@ class BootSpec:
     timeout: float = 60             # seconds until every marker must have been seen
     watch: float = 6                # seconds it must keep running after that
     picture: Optional[PictureSpec] = None  # optional: check that the first screen isn't empty
+    # What has to be added so that the check plays no sound. (In test mode the player wants to hear something.)
+    mute_args: List[str] = field(default_factory=list)
+    mute_env: Dict[str, str] = field(default_factory=dict)
+    # The same start without showing anything, if the engine can do that. It is tried first.
+    quiet: Optional["BootSpec"] = None
+    # Only in `quiet`:
+    screen: bool = True             # False: it needs nothing from the screen, not even a hidden window; macOS checks that
+    change: Optional[Callable[[Path], None]] = None  # what has to be different in the app. Done to a copy, whose path it gets
+    sure: bool = False              # a problem that it finds is one with a window, too: no second start is needed
 
 
 @dataclass
@@ -163,8 +205,8 @@ class RunSpec:
 
 
 def plain_text(text):
-    """A title without control characters (Info.plist can't have them) and double spaces."""
-    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]+", " ", text or "")).strip()
+    """A title without control characters and halves of emoji (Info.plist can't have them), and without double spaces."""
+    return re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]+", " ", text or "")).strip()
 
 
 def plain_name(text, fallback="Game"):

@@ -1,12 +1,15 @@
 """The common pipeline from the game to the app, with a made-up engine whose "runtime" is a shell script. It really
-signs the app and starts it under the protection."""
+signs the app and starts it under the protection. Nothing here shows a window or plays a sound."""
+import errno
 import json
 import os
-import plistlib
 import shutil
+import signal
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -14,7 +17,7 @@ from unittest import mock
 
 from gametransfer import boot, convert, detect, macapp, preflight, run, saves
 from gametransfer.model import (BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, ToolError,
-                                plain_name)
+                                TransferError, plain_name, plain_text)
 
 import fixtures
 
@@ -28,6 +31,35 @@ cat "{secret}" 2>&1 || echo "secret is safe"
 """
 
 
+# A program that asks macOS what it may do here. It shows and plays nothing.
+ASK = """
+import ctypes, os
+lib = ctypes.CDLL(None)
+port = ctypes.c_uint.in_dll(lib, "bootstrap_port")
+lib.bootstrap_look_up.argtypes = [ctypes.c_uint, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint)]
+lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+def service(name):
+    denied = lib.bootstrap_look_up(port, name, ctypes.byref(ctypes.c_uint())) == 1100
+    return "denied" if denied else "allowed"
+print("answers:", "other-apps=" + ("denied" if lib.sandbox_check(os.getpid(), b"lsopen", 0) else "allowed"),
+      "sound=" + service(b"com.apple.audio.audiohald"), "beep=" + service(b"com.apple.audio.SystemSoundServer-OSX"),
+      "screen=" + service(b"com.apple.windowserver.active"), flush=True)
+"""
+
+# A converter in a process of its own: <folders for Python> <module> <what the engine is like> <arguments>
+CHILD = """
+import sys, time
+sys.path[:0] = sys.argv.pop(1).split("|")
+from importlib import import_module
+from unittest import mock
+import test_pipeline
+module, engine = import_module("gametransfer." + sys.argv.pop(1)), test_pipeline.FakeEngine()
+engine.__dict__.update(eval(sys.argv.pop(1)))
+with mock.patch("gametransfer.engines.backends", lambda: [engine]):
+    sys.exit(module.main())
+"""
+
+
 class FakeEngine(types.SimpleNamespace):
     """A backend as in docs/architecture.md."""
     ID, NAME = "fake", "Fake Engine"
@@ -35,7 +67,8 @@ class FakeEngine(types.SimpleNamespace):
     def __init__(self, **options):
         super().__init__(body='echo "title shown"; exec sleep 30', needs_=[], markers=[
             ("engine", "engine ready", "the engine started"), ("title", "title shown", "the title screen came up")],
-            fail=None, problems=[], seed=[], picture=None, during=None, secret="/dev/null", timeout=20, **options)
+            fail=None, problems=[], seed=[], picture=None, during=None, secret="/dev/null", timeout=20, quiet=None,
+            more=[], slow=0, play='cp "$GAME/fake.dat" "$SAVES/played"; echo hi', **options)
 
     def inspect(self, source):
         data = source.find("fake.dat")
@@ -49,11 +82,14 @@ class FakeEngine(types.SimpleNamespace):
         if self.fail:
             raise self.fail
         ctx.stage("Getting it", 0.5)
+        time.sleep(self.slow)
         return "runtime"
 
     def build(self, game, runtime, app, ctx):
         app.write(app.macos / app.executable, SCRIPT.format(body=self.body, secret=self.secret), 0o755)
         app.copy(game.folder / "fake.dat", "Resources/fake.dat")
+        for name in self.more:
+            app.copy(game.folder / name, f"Resources/{name}")
         if self.during:
             self.during()
 
@@ -62,10 +98,10 @@ class FakeEngine(types.SimpleNamespace):
 
     def boot(self, game):
         return BootSpec(markers=self.markers, failures=[("fatal:", "the engine gave up")], timeout=self.timeout,
-                        watch=0.5, picture=self.picture)
+                        watch=0.5, picture=self.picture, quiet=self.quiet)
 
     def run(self, game, runtime, folder, work):
-        return RunSpec(["/bin/sh", "-c", f'cp "{game.folder}/fake.dat" "{folder}/played"; echo hi'], {}, str(work))
+        return RunSpec(["/bin/sh", "-c", self.play], {"GAME": str(game.folder), "SAVES": str(folder)}, str(work))
 
 
 class PipelineTests(unittest.TestCase):
@@ -82,7 +118,8 @@ class PipelineTests(unittest.TestCase):
         self.engine, self.events = FakeEngine(), []
         for patch in (mock.patch("gametransfer.engines.backends", lambda: [self.engine]),
                       mock.patch.dict(os.environ, {"HOME": str(self.home),
-                                                   "GAMETRANSFER_DATA_DIR": str(self.tmp / "data")})):
+                                                   "GAMETRANSFER_DATA_DIR": str(self.tmp / "data"),
+                                                   "GAMETRANSFER_TEST": ""})):  # run.py says "quiet" there
             patch.start()
             self.addCleanup(patch.stop)
         self.before = self.contents(self.game)
@@ -105,6 +142,26 @@ class PipelineTests(unittest.TestCase):
 
     def left(self):
         return sorted(p.name for p in self.out.iterdir()) if self.out.is_dir() else []
+
+    def in_a_process(self, module, engine, args, when, signum, **options):
+        """Run a command and send it a signal at the first event for which when(event) is true. (events, exit code)"""
+        proc = subprocess.Popen([sys.executable, "-B", "-c", CHILD, "|".join(sys.path), module, repr(engine),
+                                 str(self.game), *args, "--progress-json"], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, **options)
+        events, sent = [], False
+        for line in proc.stdout:
+            events.append(json.loads(line))
+            if not sent and when(events[-1]):
+                proc.send_signal(signum)
+                sent = True
+        proc.stdout.close()
+        self.assertTrue(sent, events)
+        self.assertEqual([e["event"] for e in events].count("done"), 1, events)
+        self.assertEqual(events[-1]["event"], "done")
+        return events, proc.wait()
+
+    def running(self, what):
+        return subprocess.run(["/usr/bin/pgrep", "-f", what], capture_output=True, text=True).stdout
 
     # ---- built ------------------------------------------------------------------------------------------------------
     def test_a_whole_conversion(self):
@@ -174,11 +231,147 @@ class PipelineTests(unittest.TestCase):
     def test_nothing_started_here_keeps_running(self):
         self.engine.body = f'(exec sleep 47.11) & echo "title shown"; exec sleep 47.11'
         self.convert()
-        running = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 47.11"], capture_output=True, text=True).stdout
-        self.assertEqual(running, "")
+        self.assertEqual(self.running("sleep 47.11"), "")
+
+    # ---- without a window -------------------------------------------------------------------------------------------
+    def starts(self):
+        """How the app was started for the test, from what it wrote."""
+        return [e["message"] for e in self.events if e["event"] == "stage" and "est start" in e["message"]
+                or e["event"] == "stage" and "est-starting" in e["message"]]
+
+    def test_a_quiet_start_is_enough_when_it_works(self):
+        self.engine.quiet = BootSpec(["quietly"], markers=self.engine.markers, watch=0.5, screen=False)
+        self.engine.body = 'echo "title shown: $*"; exec sleep 30'
+        self.engine.picture = PictureSpec("pic*.png")
+        report = self.convert()
+        self.assertEqual(self.starts(), ["Test-starting the game (without a window or sound)"])
+        self.assertEqual((self.done()["evidence"], self.done()["attention"]), ("boot-tested", False))
+        self.assertEqual((report["checks"]["boot"]["window"], report["checks"]["boot"]["seen"]["title"]),
+                         (False, "title shown: quietly"))
+        self.assertEqual(self.check("picture")["state"], "skipped")
+
+    def test_a_problem_without_a_window_is_checked_with_one(self):
+        """An engine without a window can stumble over just that: a game that asks how large its window is, for one."""
+        self.engine.quiet = BootSpec(["quietly"], markers=self.engine.markers, watch=0.5, screen=False,
+                                     failures=[("fatal:", "the engine gave up")])
+        self.engine.body = '[ "$1" = quietly ] && echo "fatal: no window" || echo "title shown"; exec sleep 30'
+        report = self.convert()
+        self.assertEqual(len(self.starts()), 2)
+        boot_ = report["checks"]["boot"]
+        self.assertEqual((boot_["state"], boot_["window"], [b["state"] for b in boot_["other_starts"]]),
+                         ("passed", True, ["failed"]))
+        self.assertEqual([e["state"] for e in self.events if e["event"] == "check"], ["passed"])
+        for sure, test in ((False, "quiet"), (True, "auto")):
+            shutil.rmtree(self.out)
+            self.engine.quiet.sure = sure
+            self.convert(test=test)
+            self.assertEqual((len(self.starts()), self.check("boot")["state"]), (1, "failed"))
+
+    def test_the_kind_of_test_start_can_be_chosen(self):
+        self.convert(test="quiet")  # an engine that can't do it
+        self.assertEqual((self.check("boot")["state"], self.done()["evidence"]), ("skipped", "built"))
+        self.assertIn("without showing a window", self.check("boot")["message"])
+        shutil.rmtree(self.out)
+        self.engine.quiet = BootSpec(["quietly"], markers=self.engine.markers, watch=0.5, screen=False)
+        for environment, option, windows in (({}, "window", [True]), ({"GAMETRANSFER_TEST": "quiet"}, None, [False]),
+                                             ({"GAMETRANSFER_TEST": "quiet"}, "window", [True])):
+            with mock.patch.dict(os.environ, environment):
+                report = self.convert(test=option)
+            self.assertEqual([report["checks"]["boot"]["window"]], windows)
+            shutil.rmtree(self.out)
+        with self.assertRaisesRegex(InputError, "but not loud"):
+            self.convert(test="loud")
+
+    def test_a_quiet_start_can_change_a_copy_of_the_app(self):
+        def change(app):
+            changed.append(app)
+            (app / "Contents/Resources/fake.dat").write_text("hidden: true")
+        changed = []
+        self.engine.quiet = BootSpec(markers=self.engine.markers, watch=0.5, screen=False, change=change)
+        self.engine.body = 'cat "$(dirname "$0")/../Resources/fake.dat"; echo; echo "title shown"; exec sleep 30'
+        report = self.convert()
+        self.assertEqual(report["checks"]["boot"]["state"], "passed", report["checks"]["boot"])
+        self.assertIn("hidden: true", Path(report["checks"]["boot"]["console"]).read_text())
+        self.assertEqual((self.out / "Fake Game.app/Contents/Resources/fake.dat").read_text(), "data")
+        self.assertFalse(changed[0].exists())
+
+    def test_what_macos_keeps_from_a_test_start(self):
+        """Asks macOS only, and neither shows nor plays anything."""
+        (self.game / "ask.py").write_text(ASK)
+        self.engine.more, self.before = ["ask.py"], self.contents(self.game)
+        self.engine.body = f"""{sys.executable} -I -B "$(dirname "$0")/../Resources/ask.py"; echo "title shown"; sleep 30"""
+        self.engine.quiet = BootSpec(markers=self.engine.markers, watch=0.5, screen=False)
+        for test, screen in (("window", "allowed"), ("quiet", "denied")):
+            report = self.convert(test=test)
+            console = Path(report["checks"]["boot"]["console"]).read_text().split()
+            self.assertEqual(console[console.index("answers:") + 1:][:4],
+                             ["other-apps=denied", "sound=denied", "beep=denied", f"screen={screen}"])
+            shutil.rmtree(self.out)
+
+    # ---- the protection ---------------------------------------------------------------------------------------------
+    def test_a_game_that_attacks(self):
+        """It goes for the saves (kept on another disk), its own app, its protection and other files on the disk."""
+        disk = self.tmp / "disk"
+        disk.mkdir()
+        run.play(self.game, disk)
+        save = disk / "Fake Game/played"
+        targets = {"save": save, "app": '$(dirname "$0")/../Resources/fake.dat', "profile": "$HOME/../../protect-saves.sb",
+                   "launcher": "$HOME/../../Play Fake Game in test mode.command", "other": disk / "other",
+                   "profile in test mode": "$HOME/../protect-saves.sb",
+                   "launcher in test mode": "$HOME/../Play Fake Game in test mode.command"}
+        self.engine.body = f'cat "{save}" && echo "READ the save"\n' + "\n".join(
+            f'[ -e "{path}" ] && echo broken > "{path}" && echo "WROTE {name}"' for name, path in targets.items())
+        self.engine.body += '\necho x > "$HOME/own" && echo "its own home is fine"\necho "title shown"; sleep 3'
+        (disk / "other").write_text("someone's")
+        real = boot.profile_text
+        # Everything here is in macOS's temporary folder, where games may write. `strict` pretends that it isn't
+        for strict, reached in ((True, []), (False, ["WROTE other"])):
+            with mock.patch("gametransfer.boot.profile_text", lambda title: (_strict if strict else str)(real(title))):
+                report = self.convert()
+            subprocess.run([report["test_mode"]], capture_output=True, timeout=30)
+            for log in (Path(report["checks"]["boot"]["console"]),
+                        next((Path(report["test_mode"]).parent / "logs").iterdir())):
+                said = log.read_text()
+                self.assertIn("its own home is fine", said)
+                self.assertEqual([line for line in said.splitlines() if line.startswith(("READ", "WROTE"))], reached, said)
+            self.assertEqual(save.read_text(), "data")
+            self.assertFalse(report["checks"]["boot"]["real_saves_changed"])
+            verify = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]])
+            self.assertEqual(verify.returncode, 0)
+            shutil.rmtree(self.out)
+
+    def test_saves_that_change_meanwhile(self):
+        """The game can't do that, so it is no fault of the app, but the user should know."""
+        folder = saves.expand("~/Library/Application Support/Game Transfer/Saves/Fake Game")
+        folder.mkdir(parents=True)
+        real = boot.Protected.start
+
+        def start(place, *args):
+            real(place, *args)
+            (folder / "file1").write_text("the user plays an older copy")
+        with mock.patch("gametransfer.boot.Protected.start", start):
+            self.convert()
+        self.assertEqual(self.check("boot")["state"], "passed")
+        self.assertTrue(any("changed during the test start" in w for w in self.done()["summary"]["whats_missing"]))
+
+    def test_everything_a_game_wrote_arrives(self):
+        """A program that ends at once: macOS forgets what it wrote if no one has read it by then."""
+        real = os.read
+
+        def slow(handle, size):
+            time.sleep(0.05)
+            return real(handle, size)
+        with mock.patch("gametransfer.boot.os.read", slow):
+            for _ in range(20):
+                got = bytearray()
+                out = boot.Output(got.extend)
+                out.start(["/bin/sh", "-c", "echo fatal: no data; exit 1"])
+                out.proc.wait(10)
+                out.stop()
+                self.assertEqual(bytes(got), b"fatal: no data\n")
 
     def test_without_the_test_start(self):
-        self.convert(boot_test=False)
+        self.convert(test="off")
         self.assertEqual((self.done()["evidence"], self.check("boot")["state"]), ("built", "skipped"))
 
     def test_the_picture(self):
@@ -203,8 +396,27 @@ class PipelineTests(unittest.TestCase):
         self.assertIn("now keeps its saves in", now["message"])
         self.assertEqual((now["location"], now["custom"], now["files"]), (str(disk / "Fake Game"), True, 1))
         self.assertEqual((disk / "Fake Game/save9").read_text(), "from Windows")
-        self.assertEqual(saves.of_target(self.out / "Fake Game.app")[1:], ("Fake Game", now["folder"]))
-        self.assertEqual(saves.of_target(self.game)[2], now["folder"])
+        self.assertEqual(saves.of_target(self.out / "Fake Game.app")[1:], ("Fake Game", now["folder"], None))
+        self.assertEqual(saves.of_target(self.game)[2:], (now["folder"], self.game))
+        self.assertIn(f"The app uses the 1 save file already in {disk}/Fake Game.", self.done()["summary"]["next_steps"][0])
+
+    def test_saves_that_are_there_already(self):
+        """The user is told when the app will use other saves than those it had until now."""
+        disk, folder = self.tmp / "disk", saves.expand("~/Library/Application Support/Game Transfer/Saves/Fake Game")
+        disk.mkdir()
+        folder.mkdir(parents=True)
+        (folder / "a").write_text("from another Mac")
+        run.play(self.game, disk)
+        saves.reset("~/Library/Application Support/Game Transfer/Saves/Fake Game")
+        self.convert(saves_to=disk, test="off")
+        self.assertTrue(any("The game now uses the 2 save files already in" in w for w in self.done()["summary"]["whats_missing"]))
+
+    def test_saves_in_the_windows_games_folder(self):
+        for chosen in (self.game, self.game / "saves"):
+            with self.assertRaisesRegex(InputError, "outside the game's folder"):
+                self.convert(saves_to=chosen)
+            with self.assertRaisesRegex(InputError, "outside the game's folder"):
+                run.play(self.game, chosen)
 
     def test_a_save_folder_that_cant_be_used_stops_at_once(self):
         with self.assertRaises(InputError):
@@ -213,7 +425,7 @@ class PipelineTests(unittest.TestCase):
 
     # ---- not built --------------------------------------------------------------------------------------------------
     def test_nothing_is_overwritten(self):
-        self.convert(boot_test=False)
+        self.convert(test="off")
         marker = self.out / "Fake Game.app/Contents/PkgInfo"
         before = marker.stat().st_mtime_ns
         with self.assertRaises(FileExistsError):
@@ -228,7 +440,53 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(self.done()["message"], "The download didn't work.")
         self.assertEqual(self.left(), ["Fake Game-report.json", "Fake Game-report.md"])
         self.engine.fail = None
-        self.assertEqual(self.convert(boot_test=False)["result"], "built")
+        self.assertEqual(self.convert(test="off")["result"], "built")
+
+    def test_which_reports_may_be_replaced(self):
+        self.convert(test="off")
+        shutil.move(str(self.out / "Fake Game.app"), str(self.tmp / "Fake Game.app"))  # the user moved the app away
+        with self.assertRaisesRegex(FileExistsError, "test-mode exists already"):
+            self.convert(test="off")
+        shutil.rmtree(self.out / "Fake Game-test-mode")
+        self.assertEqual(self.convert(test="off")["result"], "built")
+        shutil.rmtree(self.out)
+        self.out.mkdir()
+        for name in ("Fake Game-report.json", "Fake Game-report.md"):
+            (self.out / name).write_text('{"result": "the user\'s own"}')
+            with self.assertRaisesRegex(FileExistsError, "exists already"):
+                self.convert(test="off")
+            (self.out / name).write_text("")  # what a full disk can leave
+        self.assertEqual(self.convert(test="off")["result"], "built")
+
+    def test_a_full_disk(self):
+        """Copying a game of thousands of files must not give a message with a line for each."""
+        real = subprocess.run
+
+        def full(command, **options):
+            if command[0] == "/bin/cp":
+                return subprocess.CompletedProcess(command, 1, b"", said)
+            return real(command, **options)
+        errors = shutil.Error([(f"/a/{i}", f"/b/{i}", "[Errno 5] Input/output error") for i in range(3000)])
+        for said, error, expected, kind in ((b"cp: x: No space left on device\n", None, "enough free space", "space"),
+                                            (b"cp: x: whatever\n", errors, "/a/0 couldn't be copied", "conversion")):
+            (self.game / "folder").mkdir(exist_ok=True)
+            (self.game / "folder/x").write_text("x")
+            self.before = self.contents(self.game)
+            self.engine.more = ["folder"]
+            with mock.patch("gametransfer.macapp.subprocess.run", full), \
+                    mock.patch("gametransfer.macapp.shutil.copytree", side_effect=error), \
+                    mock.patch("gametransfer.macapp.shutil.copy2"), mock.patch("gametransfer.macapp.unlock"):
+                with self.assertRaises((OSError, TransferError)):
+                    self.convert(test="off")
+            done = self.done()
+            self.assertIn(expected, done["message"])
+            self.assertLess(len(done["message"] + done["headline"]), 500)
+            self.assertEqual(json.loads(Path(done["report_json"]).read_text())["error"]["kind"], kind)
+
+    def test_a_report_is_written_as_a_whole(self):
+        with mock.patch("gametransfer.report.text", side_effect=OSError(errno.ENOSPC, "No space left on device")):
+            self.assertEqual(self.convert(test="off")["result"], "built")
+        self.assertEqual(self.left(), ["Fake Game-test-mode", "Fake Game.app"])
 
     def test_cancelling_leaves_nothing(self):
         def cancel():
@@ -244,14 +502,40 @@ class PipelineTests(unittest.TestCase):
                 self.convert()
         self.assertEqual(self.left(), [])
 
+    def test_cancelling_at_the_very_end(self):
+        """Either everything is there and reported, or nothing is left. (The app's Cancel button can be that late.)"""
+        for number in range(5):
+            events, code = self.in_a_process("convert", {}, [str(self.out), "--test", "off"],
+                                             lambda e: e.get("stage") == "report", signal.SIGINT)
+            built = events[-1]["result"] == "built"
+            self.assertEqual((code, len(self.left())), (0, 4) if built else (2, 0), events[-1])
+            shutil.rmtree(self.out, ignore_errors=True)
+
+    def test_a_terminal_window_that_is_closed(self):
+        """The game is stopped and everything tidied up, as with Ctrl-C."""
+        events, code = self.in_a_process("convert", {"body": "exec sleep 45.33"}, [str(self.out), "--test", "window"],
+                                         lambda e: "est-starting" in e.get("message", ""), signal.SIGHUP)
+        self.assertEqual((events[-1]["headline"], code, self.left()), ("Conversion cancelled.", 2, []))
+        events, code = self.in_a_process("run", {"play": "exec sleep 45.33"}, [], lambda e: e["event"] == "playing",
+                                         signal.SIGHUP)
+        self.assertEqual((events[-1]["headline"], code), ("The game was closed.", 0))
+        self.assertEqual(self.running("sleep 45.33"), "")
+
+    def test_nohup(self):
+        events, code = self.in_a_process(
+            "convert", {}, [str(self.out), "--test", "off"], lambda e: e.get("message") == "Getting it", signal.SIGHUP,
+            preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        self.assertEqual((events[-1]["result"], code), ("built", 0))
+
     def test_work_folders_left_by_a_crash(self):
         self.out.mkdir()
-        dead, alive = self.out / f"{convert.WORK}999999", self.out / f"{convert.WORK}{os.getppid()}"
-        dead.mkdir()
-        alive.mkdir()
-        self.convert(boot_test=False)
-        self.assertFalse(dead.exists())
-        self.assertTrue(alive.exists())
+        dead, alive, young = [self.out / f"{convert.WORK}{pid}" for pid in (999999, os.getppid(), 999998)]
+        for folder in (dead, alive, young):  # young: another Mac could be at work on this disk
+            folder.mkdir()
+            if folder is not young:
+                os.utime(folder, (time.time() - 7200,) * 2)
+        self.convert(test="off")
+        self.assertEqual([f.exists() for f in (dead, alive, young)], [False, True, True])
 
     def test_not_supported(self):
         self.engine.problems = ["It is encrypted."]
@@ -261,6 +545,15 @@ class PipelineTests(unittest.TestCase):
         out = preflight.preflight(self.game)
         self.assertEqual((out["ok"], out["can_override"], out["blockers"]), (False, False, ["It is encrypted."]))
         self.assertFalse(out["game"]["can_run"])
+
+    def test_which_engine_a_package_is_for(self):
+        self.engine.PACKAGES = ("fake-sounds",)
+        self.engine.install_package = lambda kind, path: {"ok": True, "kind": kind}
+        other = types.SimpleNamespace(PACKAGES=("x",), install_package=lambda kind, path: self.fail("asked the wrong one"))
+        with mock.patch("gametransfer.engines.backends", lambda: [other, self.engine]):
+            self.assertTrue(preflight.install_package("fake-sounds", "x.zip")["ok"])
+            with self.assertRaisesRegex(InputError, "needs a package called y"):
+                preflight.install_package("y", "x.zip")
 
     def test_an_intel_mac(self):
         answer = subprocess.CompletedProcess([], 1, "", "unknown oid")
@@ -273,25 +566,63 @@ class PipelineTests(unittest.TestCase):
         self.engine.needs_ = [Need("x", "Plugin", "plugin", "unsupported", "The plugin has no Mac version.")]
         self.assertEqual(self.convert()["result"], "unsupported")
         self.assertTrue(preflight.preflight(self.game)["can_override"])
-        report = self.convert(allow_missing=True, boot_test=False)
+        report = self.convert(allow_missing=True, test="off")
         self.assertEqual(report["result"], "built")
         self.assertIn("The plugin has no Mac version.", report["summary"]["whats_missing"])
 
     def test_the_game_folder_is_no_output_folder(self):
-        for folder in (self.game, self.game / "apps", self.tmp / "X.app/Contents"):
+        (self.tmp / "link").symlink_to(self.game)
+        for folder in (self.game, self.game / "apps", self.tmp / "X.app/Contents", self.tmp / "the game/apps",
+                       self.tmp / "link/apps"):
             with self.assertRaises(InputError):
                 convert.convert(self.game, folder, emit=self.events.append)
             self.assertFalse((self.game / "apps").exists())
+        unknown = self.tmp / "Unknown"
+        unknown.mkdir()
+        (unknown / "data.win").write_bytes(b"FORM")
+        (unknown / "Hero.exe").write_bytes(fixtures.exe())
+        with self.assertRaises(InputError):
+            convert.convert(unknown, unknown / "apps", emit=self.events.append)
+        self.assertEqual(sorted(p.name for p in unknown.iterdir()), ["Hero.exe", "data.win"])
+
+    def test_links_in_the_games_folder(self):
+        """People move big folders to another disk and leave a link. What is there belongs to them and isn't touched."""
+        far = self.tmp / "big disk/movies"
+        far.mkdir(parents=True)
+        (far / "intro.mp4").write_text("a movie")
+        note = ["/usr/bin/xattr", "-w", "com.apple.metadata:kMDItemFinderComment", "mine", str(far / "intro.mp4")]
+        subprocess.run(note, check=True)
+        (self.game / "movies").symlink_to(far)
+        (self.game / "one.mp4").symlink_to(far / "intro.mp4")
+        self.before = self.contents(self.game)
+        self.engine.more = ["movies", "one.mp4"]
+        app = Path(self.convert(test="off")["app"])
+        for name in ("movies/intro.mp4", "one.mp4"):
+            self.assertEqual((app / "Contents/Resources" / name).read_text(), "a movie")
+        self.assertFalse((app / "Contents/Resources/movies").is_symlink())
+        kept = subprocess.run(["/usr/bin/xattr", str(far / "intro.mp4")], capture_output=True, text=True).stdout
+        self.assertIn("FinderComment", kept)
+        (app / "Contents/Resources/again.mp4").symlink_to(far / "intro.mp4")
+        with self.assertRaises(ToolError):
+            macapp.sign(app)
+        self.assertEqual(subprocess.run(["/usr/bin/xattr", str(far / "intro.mp4")], capture_output=True, text=True).stdout, kept)
+        shutil.rmtree(self.out)
+        (self.game / "data").mkdir()
+        (self.game / "data/inner").symlink_to(far)
+        self.engine.more = ["data"]
+        self.before = self.contents(self.game)
+        with self.assertRaisesRegex(TransferError, "a link to another place: inner leads to"):
+            self.convert(test="off")
 
     def test_a_report_that_cant_be_written_doesnt_spoil_the_app(self):
         with mock.patch("gametransfer.report.write", side_effect=OSError(28, "No space left on device")):
-            self.convert(boot_test=False)
+            self.convert(test="off")
         done = self.done()
         self.assertEqual((done["result"], done["report_md"], Path(done["app"]).is_dir()), ("built", None, True))
 
     # ---- the rest ---------------------------------------------------------------------------------------------------
     def test_play(self):
-        code, lines = run.play(self.game, emit=self.events.append)
+        code, lines, _seconds = run.play(self.game, emit=self.events.append)
         self.assertEqual((code, lines), (0, ["hi"]))
         self.assertEqual(self.events[-1]["event"], "playing")
         folder = self.home / "Library/Application Support/Game Transfer/Saves/Fake Game"
@@ -299,10 +630,21 @@ class PipelineTests(unittest.TestCase):
 
     def test_playing_is_stopped_with_everything_it_started(self):
         self.engine.run = lambda *a: RunSpec(["/bin/sh", "-c", "(exec sleep 46.22) & echo on; exec sleep 46.22"])
-        code, lines = run.play(self.game, limit=1)
+        code, lines, _seconds = run.play(self.game, limit=1)
         self.assertEqual((code, lines), (None, ["on"]))
-        running = subprocess.run(["/usr/bin/pgrep", "-f", "sleep 46.22"], capture_output=True, text=True).stdout
-        self.assertEqual(running, "")
+        self.assertEqual(self.running("sleep 46.22"), "")
+
+    def test_how_long_a_game_ran(self):
+        """The first start gets the engine, which can take minutes. That a game broke at once has to be noticed then, too."""
+        self.engine.slow, self.engine.play = 1.5, "exit 134"
+        code, _lines, seconds = run.play(self.game)
+        self.assertEqual((code, seconds < 1), (134, True))
+
+    def test_cancelling_before_the_game_starts(self):
+        events, code = self.in_a_process("run", {"slow": 20}, [], lambda e: e.get("message") == "Getting it",
+                                         signal.SIGTERM)
+        self.assertEqual((events[-1]["result"], events[-1]["headline"], code),
+                         ("failed", "Cancelled before the game was started.", 2))
 
     def test_a_folder_in_a_folder_of_an_unknown_kind(self):
         (self.game / "fake.dat").rename(self.tmp / "fake.dat")
@@ -331,6 +673,7 @@ class PipelineTests(unittest.TestCase):
         for text, name in (("Wh*t? <A|B>", "Wht AB"), ("a\x00b\tc", "a b c"), ("...", "Game"), (" .x. ", "x"),
                            ("長" * 100, "長" * 66)):
             self.assertEqual(plain_name(text), name)
+        self.assertEqual(plain_text("Star \ud83c \x07 of"), "Star of")
 
     def call_it(self, title, app_name):
         real = self.engine.inspect
@@ -346,7 +689,7 @@ class PipelineTests(unittest.TestCase):
         for name in ("がぎぐ", "Café", "한국어"):  # each has letters that are a letter and a mark for macOS
             with self.subTest(name):
                 self.call_it(name, name)
-                app = Path(self.convert(boot_test=False)["app"])
+                app = Path(self.convert(test="off")["app"])
                 self.assertEqual((app.name, macapp.info(app)["CFBundleDisplayName"]), (name + ".app", name))
                 self.assertEqual([p.name for p in (app / "Contents/MacOS").iterdir()], ["Game"])
 
@@ -370,7 +713,7 @@ class PipelineTests(unittest.TestCase):
         data.chmod(0o444)
         os.chflags(data, stat.UF_IMMUTABLE)  # "Locked" in Finder
         self.addCleanup(os.chflags, data, 0)
-        app = Path(self.convert(boot_test=False)["app"])
+        app = Path(self.convert(test="off")["app"])
         shutil.rmtree(app)
         self.assertTrue(data.stat().st_flags & stat.UF_IMMUTABLE)
         copy = self.tmp / "copy"
@@ -397,6 +740,13 @@ class PipelineTests(unittest.TestCase):
         for title in ("なつまじょ", "Ünder", "A B", "", "🎮"):
             self.assertRegex(macapp.identifier("rpgmaker-mv", title), r"^local\.gametransfer\.rpgmakermv\.[a-z0-9]+$")
         self.assertNotEqual(macapp.identifier("x", "なつ"), macapp.identifier("x", "はる"))
+
+
+def _strict(profile):
+    """The protection without the exception for macOS's temporary folders, where everything is in these tests."""
+    out = profile.replace('(subpath "/private/var/folders") (subpath "/private/var/tmp") (subpath "/private/tmp")', "")
+    assert out != profile
+    return out
 
 
 def _gradient():

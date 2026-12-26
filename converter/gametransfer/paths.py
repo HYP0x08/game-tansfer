@@ -6,15 +6,18 @@
 
 $GAMETRANSFER_DATA_DIR names another folder for downloads and settings. Everything is looked up when it is called.
 """
+import fcntl
 import json
 import os
 import pwd
 import stat
 import subprocess
+import unicodedata
 from pathlib import Path
 
 CONVERTER = Path(__file__).resolve().parents[1]
 ROOT = CONVERTER.parent  # the checkout, or the standalone app's Contents/Resources
+O_SYMLINK, F_GETPATH = 0x200000, 50  # from macOS's fcntl.h: open a link itself; the path of an open file
 
 
 def real_home():
@@ -37,6 +40,42 @@ def shown(path, home=None):
         return "~/" + path.relative_to(home).as_posix()
     except ValueError:
         return str(path)
+
+
+def plain(name):
+    """One form of a name: が may be one character or two, and which one comes depends on the program that gives it (an
+    app's arguments always have two). For macOS both are the same file."""
+    return unicodedata.normalize("NFC", str(name))
+
+
+def spot(path):
+    """Where a path is, spelled as the disk has it (macOS doesn't tell "Saves" from "saves"), whether or not something is
+    there yet. The path itself isn't followed when it is a link."""
+    path, rest, flags = Path(path), [], os.O_RDONLY | O_SYMLINK
+    while True:
+        try:
+            handle = os.open(path, flags)
+            break
+        except OSError:
+            if path == path.parent:
+                return plain(os.path.join(path, *rest))
+            path, rest, flags = path.parent, [path.name, *rest], os.O_RDONLY
+    try:
+        real = fcntl.fcntl(handle, F_GETPATH, bytes(1024)).split(b"\0")[0].decode("utf-8", "surrogateescape")
+    finally:
+        os.close(handle)
+    return plain(os.path.join(real, *rest))
+
+
+def same(one, two):
+    """Do both paths lead to the same place? Also through links."""
+    return spot(one) == spot(two) or spot(os.path.realpath(one)) == spot(os.path.realpath(two))
+
+
+def inside(path, folder):
+    """Is the path this folder, or something in it? Links are followed."""
+    path, folder = spot(os.path.realpath(path)), spot(os.path.realpath(folder))
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
 def unlock(copy):
@@ -69,5 +108,12 @@ def unity_dir():
 
 def load_config(path=None):
     """The settings: <data folder>/settings.json, or {} when there is none."""
+    from .model import InputError
     path = Path(path) if path else data_dir() / "settings.json"
-    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    try:
+        found = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise InputError(f"The settings file {shown(path)} is damaged. Repair it, or delete it to start afresh.")
+    return found

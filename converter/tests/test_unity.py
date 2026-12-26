@@ -10,30 +10,35 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import convert, detect, preflight, python, saves
+from gametransfer import convert, detect, paths, preflight, python, saves
 from gametransfer.engines import unity
-from gametransfer.model import Source, ToolError
+from gametransfer.model import InputError, Source, ToolError
 
 NEWER_PYTHON = python.find((3, 10))
 STAND_IN = '''
-import json, os, sys, time
+import json, os, signal, subprocess, sys, time
 from pathlib import Path
 data, out = Path(sys.argv[1]), Path(sys.argv[2])
 def say(**event): print(json.dumps(event), flush=True)
 mode = (data / "mode").read_text() if (data / "mode").is_file() else "built"
+if mode in ("late", "deaf"):  # everything is finished but for the last words, or it hangs
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    helper = subprocess.Popen(["/bin/sleep", "60"])
+    (out / "pids").write_text(f"{os.getpid()} {helper.pid}")
 print("a note", file=sys.stderr)
-say(event="stage", stage="code", message="Translating", progress=0.5)
+work = out / ".MyGame-work"
+try:
+    if mode == "slow": work.mkdir()
+    say(event="stage", stage="code", message="Translating", progress=0.5)
+    if mode in ("slow", "deaf"): time.sleep(60)
+except KeyboardInterrupt:
+    work.rmdir()
+    say(event="done", result="failed", headline="Conversion cancelled.", message="", app=None, report_md=None,
+        report_json=None, evidence=None, attention=False, existing_saves=[], test_mode=None)
+    sys.exit(2)
 if mode == "crash":
     print("Traceback: boom", file=sys.stderr); sys.exit(1)
-if mode == "slow":
-    (out / ".MyGame-work").mkdir()
-    try:
-        time.sleep(60)
-    except KeyboardInterrupt:
-        (out / ".MyGame-work").rmdir()
-        say(event="done", result="failed", headline="Conversion cancelled.", message="", app=None, report_md=None,
-            report_json=None, evidence=None, attention=False, existing_saves=[], test_mode=None)
-        sys.exit(2)
+if mode == "late": time.sleep(0.5)
 app = out / "MyGame.app/Contents"
 (app / "Resources/Data").mkdir(parents=True)
 (app / "Resources/Data/app.info").write_text("ACME\\nMy Game\\n")
@@ -96,6 +101,14 @@ class UnityTests(unittest.TestCase):
         (self.data.parent / "Other.exe").write_bytes(b"MZ")
         self.assertEqual(unity.inspect(Source(self.data.parent / "Other.exe")).title, "Other")
 
+    def test_a_file_next_to_the_game(self):
+        """In Downloads, say. Another program must not turn into this game, but a file of Unity's belongs to it."""
+        for name, belongs in (("Natsumajo.exe", False), ("Readme.txt", False), ("UnityCrashHandler64.exe", True),
+                              ("GameAssembly.dll", True), ("MY GAME.exe", True), ("My Game_Data/app.info", True)):
+            path = self.data.parent / name
+            path.exists() or path.write_bytes(b"MZ")
+            self.assertEqual(bool(unity.inspect(Source(path))), belongs, name)
+
     def test_preflight_passes_through(self):
         out = preflight.preflight(self.data.parent)
         self.assertEqual((out["ok"], out["game"]["engine"], out["game"]["unity"]), (True, "unity", "2021.3.5f1"))
@@ -104,7 +117,7 @@ class UnityTests(unittest.TestCase):
         self.assertEqual(added["args"], ["--install-package", "steam", "/x/y", "--json"])
 
     def test_events_pass_through(self):
-        report = self.convert(boot_test=False, allow_missing=True)
+        report = self.convert(test="off", allow_missing=True)
         self.assertEqual([e["event"] for e in self.events], ["stage", "stage", "done"])
         self.assertEqual(self.events[1]["stage"], "code")
         self.assertEqual(report["options"], ["--progress-json", "--no-boot-test", "--allow-missing-packages"])
@@ -128,6 +141,64 @@ class UnityTests(unittest.TestCase):
         self.assertEqual((folder("2021.3.5f1"), folder("6000.0.1f1"), folder("6000.3.1f1")), ("P", "local.x", "P"))
         (self.tmp / "home/Library/Application Support/unity.C.P").mkdir(parents=True)
         self.assertEqual(folder("2019.1.1f1"), "unity.C.P")
+        (self.tmp / "home/Library/Application Support/C/P").mkdir(parents=True)  # of the real Mac game
+        self.assertEqual((folder("6000.0.1f1"), folder("6000.3.1f1")), ("local.x", "P"))
+
+    def test_the_folder_before_a_conversion_is_the_same(self):
+        game = unity.inspect(Source(self.data))
+        self.assertEqual(unity.saves(game).folder, "~/Library/Application Support/ACME/My Game")
+        (self.data / "globalgamemanagers").write_bytes(bytes(48) + b"6000.0.61f1\0")
+        game = unity.inspect(Source(self.data))
+        self.assertEqual(unity.saves(game).folder, "~/Library/Application Support/local.gameporting.acme.mygame")
+
+    @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
+    def test_the_names_that_game_porter_gives(self):
+        names = [["ACME", "Star"], ["ACME Inc.", "My Game!"], ["会社", "夏の庭"], ["", " "], ["Ünï", "B: C-1"]]
+        code = "import json, sys; from gameport.assemble import app_identity as name; " \
+               "print(json.dumps([name(*pair) for pair in json.loads(sys.argv[1])]))"
+        done = subprocess.run([str(NEWER_PYTHON), "-c", code, json.dumps(names)], capture_output=True, text=True,
+                              cwd=paths.ROOT / "engines/unity/converter", env={"PYTHONDONTWRITEBYTECODE": "1"})
+        ours = [[unity._app_name(product), unity._identifier(company, product)] for company, product in names]
+        self.assertEqual(ours, json.loads(done.stdout or "[]"), done.stderr)
+
+    def test_a_game_that_doesnt_say_where_its_saves_are(self):
+        """A damaged app.info must not lead to the saves of all games, or to the user's documents."""
+        for lines in ("\n\n", "ACME\n\n", "\nStar\n", "ACME", "..\nPreferences\n", "../..\nDocuments\n", ".\n.\n",
+                      "A/B\nStar\n", "~\nStar\n", "ACME\n~x\n", "a\0b\nStar\n"):
+            (self.data / "app.info").write_text(lines)
+            self.assertIsNone(unity.saves(unity.inspect(Source(self.data))), repr(lines))
+            company, product = (lines.splitlines() + ["", ""])[:2]
+            done = self.report({"wrote_own_folder": False, "wrote_real_save_locations": []}, company, product)
+            self.assertIsNone(unity.used_save_folder(done), repr(lines))
+        self.assertIsNone(preflight.preflight(self.data.parent)["game"]["saves"])
+        with self.assertRaisesRegex(InputError, "doesn't say where it keeps its saves"):
+            self.convert(saves_to=self.tmp)
+        self.assertEqual(unity.save_folder("", "", "local.x", "6000.0.1f1"), "~/Library/Application Support/local.x")
+
+    def report(self, test, company="ACME", product="Star"):
+        path = self.tmp / "report.json"
+        path.write_text(json.dumps({"profile": {"company": company, "product": product, "unity": "2021.3.5f1"},
+                                    "bundle_identifier": "local.x", "validation": {"boot_test": test}}))
+        return {"report_json": str(path)}
+
+    def test_what_the_test_start_showed(self):
+        support, settings = "~/Library/Application Support", "~/Library/Preferences/unity.ACME.Star.plist"
+        for wrote, folder in (([settings, f"{support}/unity.ACME.Star"], "unity.ACME.Star"), ([settings], "ACME/Star"),
+                              ([f"{support}/..", f"{support}/", "~/Documents"], "ACME/Star")):
+            done = self.report({"wrote_own_folder": False, "wrote_real_save_locations": wrote})
+            self.assertEqual(unity.used_save_folder(done), f"{support}/{folder}")
+        for own, folder in (("/local.x", "local.x"), ("/../Mail", "ACME/Star"), ("", "ACME/Star")):
+            done = self.report({"wrote_own_folder": True, "own_save_folder": support + own})
+            self.assertEqual(unity.used_save_folder(done), f"{support}/{folder}")
+
+    def test_the_real_mac_game_isnt_a_converted_one(self):
+        self.convert()
+        app = self.out / "MyGame.app"
+        self.assertTrue(saves.of_app(app)[2])
+        info = app / "Contents/Info.plist"
+        info.write_text(info.read_text().replace("local.gameporting.acme", "com.acme"))
+        with self.assertRaisesRegex(InputError, "wasn't made by Game Transfer"):
+            saves.of_app(app)
 
     def test_a_crash_of_the_other_process(self):
         with self.assertRaisesRegex(ToolError, "stopped unexpectedly") as caught:
@@ -152,6 +223,46 @@ class UnityTests(unittest.TestCase):
         self.assertEqual(proc.wait(timeout=20), 2)
         self.assertEqual([e["event"] for e in events].count("done"), 1)
         self.assertEqual((events[-1]["headline"], work.exists()), ("Conversion cancelled.", False))
+
+    def cancel(self, mode, error=KeyboardInterrupt):
+        """It is cancelled when it says something for the first time."""
+        def emit(event):
+            self.events.append(event)
+            if event.get("stage") == "code":
+                raise error
+        (self.data / "mode").write_text(mode)
+        return convert.convert(self.data.parent, self.out, emit=emit)
+
+    def test_cancelling_when_the_app_is_finished(self):
+        """The app is there, so "cancelled" would be wrong, and the next conversion would find it in its way."""
+        try:
+            report = self.cancel("late")
+        except KeyboardInterrupt:
+            self.fail("cancelled")
+        self.assertEqual((report["result"], self.events[-1]["app"]), ("built", str(self.out / "MyGame.app")))
+        self.assertEqual(self.events[-1]["saves"]["folder"], "~/Library/Application Support/ACME/My Game")
+        self.nothing_runs()
+
+    def test_cancelling_when_it_hangs(self):
+        with mock.patch("gametransfer.engines.unity.STOP_WITHIN", 0.5), self.assertRaises(KeyboardInterrupt):
+            self.cancel("deaf")
+        self.assertEqual(self.events[-1]["headline"], "Conversion cancelled.")
+        self.nothing_runs()
+
+    def nothing_runs(self):
+        """Neither the other process nor what it has started."""
+        for pid in map(int, (self.out / "pids").read_text().split()):
+            until = time.monotonic() + 5
+            with self.assertRaises(ProcessLookupError, msg=pid):
+                while time.monotonic() < until:
+                    os.kill(pid, 0)
+                    time.sleep(0.05)
+
+    def test_nobody_listens_any_more(self):
+        """The app that shows the progress has ended. The conversion must not go on unseen."""
+        with self.assertRaises(BrokenPipeError):
+            self.cancel("slow", BrokenPipeError)
+        self.assertFalse((self.out / ".MyGame-work").exists())
 
     def test_the_whole_way_without_python(self):
         with mock.patch("gametransfer.python.find", lambda *versions: None):

@@ -6,7 +6,7 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from .pe import opened
+from .pe import MOST_IMAGES, opened
 
 PNG = b"\x89PNG\r\n\x1a\n"
 SIZES = {16: ["icp4"], 32: ["icp5", "ic11"], 64: ["ic12"], 128: ["ic07"], 256: ["ic08", "ic13"], 512: ["ic09", "ic14"]}
@@ -31,7 +31,7 @@ def bitmap(data):
     height = abs(height) // 2
     if header < 40 or packed not in (0, 3) or bits not in (1, 4, 8, 24, 32) or not (0 < width <= 1024 >= height > 0):
         raise ValueError("unknown bitmap")
-    used = struct.unpack_from("<I", data, 32)[0]
+    used = min(struct.unpack_from("<I", data, 32)[0], 256)  # a damaged image can claim billions of colours
     palette_size = (used or 1 << bits) if bits <= 8 else 0
     palette = [data[header + 4 * i:header + 4 * i + 3][::-1] for i in range(palette_size)]
     at = header + 4 * palette_size
@@ -59,9 +59,9 @@ def bitmap(data):
 def ico_images(data):
     """{size: PNG file} for the images of an .ico file, for each size the one with the most colours."""
     out, best = {}, {}
-    if data[:4] != b"\0\0\1\0":
+    if data[:4] != b"\0\0\1\0" or len(data) < 6:
         return out
-    for i in range(struct.unpack_from("<H", data, 4)[0]):
+    for i in range(min(struct.unpack_from("<H", data, 4)[0], MOST_IMAGES)):
         entry = data[6 + 16 * i:22 + 16 * i]
         if len(entry) < 16:
             break

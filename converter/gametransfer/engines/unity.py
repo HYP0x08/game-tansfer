@@ -3,36 +3,43 @@
 game-porter runs in a process of its own: it needs a newer Python, and has its own settings and helper programs. Its
 events and results have the form that this converter uses for all engines (docs/app-protocol.md), so they pass through.
 """
+import hashlib
 import json
 import os
+import queue
 import re
+import signal
 import subprocess
 import threading
 from pathlib import Path
 
-from .. import paths, python
+from .. import boot, paths, python
 from ..model import Game, InputError, SaveSpec, ToolError
 
 ID, NAME = "unity", "Unity"
+PACKAGES = ("steam", "fmod", "unity_player")  # what install_package() takes
 VERSION = re.compile(rb"\d{1,4}\.\d+\.\d+[abcfpx]\d+")
+OF_UNITY = re.compile(r"UnityCrashHandler(32|64)?\.exe|UnityPlayer\.dll|GameAssembly\.dll", re.I)  # beside every game
 SUPPORT = "~/Library/Application Support"
+IDENTIFIER = "local.gameporting."  # what game-porter's bundle identifiers begin with
+STOP_WITHIN = 60  # seconds that game-porter has for removing what it made after a cancel
 NO_PYTHON = ("Unity games need Python 3.10 or newer (3.11 for IL2CPP games). Install it from python.org or with "
              "Homebrew (brew install python@3.11), then try again.")
 
 
 # ---- recognising ---------------------------------------------------------------------------------------------------
-def _data_folder(folder):
-    """The game's <Name>_Data folder: the chosen folder itself, or in it."""
+def _data_folder(source):
+    """The game's <Name>_Data folder: the chosen folder itself, or in it. A chosen program has one with its own name;
+    others next to it belong to other games."""
     def is_data(path):
-        return path.name.lower().endswith("_data") and path.is_dir() and \
-            ((path / "globalgamemanagers").is_file() or (path / "data.unity3d").is_file())
-    if is_data(folder):
-        return folder
-    try:
-        found = sorted(p for p in folder.iterdir() if is_data(p))
-    except OSError:
-        return None
-    return found[0] if found else None
+        return path.name.lower().endswith("_data") and \
+            any(os.path.isfile(path / name) for name in ("globalgamemanagers", "data.unity3d"))
+    if is_data(source.folder):
+        return source.folder
+    if source.is_file and not OF_UNITY.fullmatch(source.path.name):
+        own = source.find(f"{source.path.stem}_Data")
+        return own if own and is_data(own) else None
+    return next(filter(is_data, map(source.folder.joinpath, source.names(source.folder))), None)
 
 
 def _version(data):
@@ -48,10 +55,7 @@ def _version(data):
 
 
 def inspect(source):
-    data = _data_folder(source.folder)
-    if source.is_file and data:  # an .exe next to several games: its own data folder
-        own = source.folder / f"{source.path.stem}_Data"
-        data = own if _data_folder(own) == own else data
+    data = _data_folder(source)
     if not data:
         return None
     try:
@@ -73,27 +77,54 @@ def _app_name(product):
     return "".join(c for c in product if c.isalnum() or c in "-_.") or "Game"
 
 
+def _identifier(company, product):
+    """The bundle identifier game-porter gives the app (assemble.app_identity)."""
+    def part(name):
+        letters = "".join(c for c in name.lower() if c.isalnum())
+        plain = "".join(c for c in letters if c.isascii())
+        if not name.strip():
+            return "x"
+        return plain if plain and plain == letters else \
+            (plain or "x") + hashlib.sha1(name.encode("utf-8")).hexdigest()[:8]
+    return f"{IDENTIFIER}{part(company)}.{part(product)}"
+
+
 def saves(game):
-    """Unity's place for saves; it can't be moved, so the converter links it (Application.persistentDataPath)."""
-    return SaveSpec(f"{SUPPORT}/{game.company or 'DefaultCompany'}/{game.facts.get('product') or game.title}",
-                    windows="%USERPROFILE%\\AppData\\LocalLow\\<company>\\<product>",
-                    note="Settings that the game keeps in PlayerPrefs are in ~/Library/Preferences and can't be moved.")
+    """Unity's place for saves; it can't be moved, so the converter links it (Application.persistentDataPath). None when
+    the game doesn't say what it is called."""
+    company, product = game.company or "", game.facts["product"]
+    folder = save_folder(company, product, _identifier(company, product), game.engine_version)
+    return folder and SaveSpec(
+        folder, windows="%USERPROFILE%\\AppData\\LocalLow\\<company>\\<product>",
+        note="Settings that the game keeps in PlayerPrefs are in ~/Library/Preferences and can't be moved.")
+
+
+def _folder(*names):
+    """~/Library/Application Support/<names>. The names come from the game, so None when one can't be that of a folder:
+    a blank one or ".." would lead to the saves of other games, or out of there."""
+    if any(not name.strip() or name in (".", "..") or name.startswith("~") or re.search(r"[/\0]", name)
+           for name in names):
+        return None
+    return "/".join((SUPPORT, *names))
 
 
 def save_folder(company, product, identifier, version, home=None):
-    """Where a converted app keeps its saves ("~/..."). Unity 6000.0 uses a folder named after the app's identifier;
-    otherwise it is <company>/<product>, or in an older Unity unity.<company>.<product> when that exists already."""
-    new, own, old = f"{company}/{product}", identifier, f"unity.{company}.{product}"
-    names = [own, new, old] if (version or "").startswith("6000.0.") else [new, own, old]
-    order = [f"{SUPPORT}/{name}" for name in names if name]
-    return next((f for f in order if os.path.lexists(paths.expand(f, home))), order[0])
+    """Where a converted app keeps its saves ("~/..."), or None. Unity 6000.0 uses a folder named after the app's
+    identifier (<company>/<product> is that of the real Mac game then); otherwise it is <company>/<product>, or in an
+    older Unity unity.<company>.<product> when that exists already."""
+    own, new, old = _folder(identifier), _folder(company, product), _folder(f"unity.{company}.{product}")
+    if (version or "").startswith("6000.0."):
+        return own
+    return new and next((f for f in (new, own, old) if f and os.path.lexists(paths.expand(f, home))), new)
 
 
 def app_save_folder(app, info):
-    """The same for a converted app alone, without its report."""
-    data = Path(app) / "Contents/Resources/Data"
+    """The same for a converted app alone, without its report. None for an app that game-porter didn't make."""
+    identifier, data = str(info.get("CFBundleIdentifier", "")), Path(app) / "Contents/Resources/Data"
+    if not identifier.startswith(IDENTIFIER):
+        return None
     company, product = ((data / "app.info").read_text(encoding="utf-8", errors="replace").splitlines() + ["", ""])[:2]
-    return save_folder(company, product, info.get("CFBundleIdentifier", ""), _version(data))
+    return save_folder(company, product, identifier, _version(data))
 
 
 # ---- running game-porter -------------------------------------------------------------------------------------------
@@ -146,47 +177,54 @@ def convert(game, output, emit, log, boot_test=True, allow_missing=False):
     options = ([] if boot_test else ["--no-boot-test"]) + (["--allow-missing-packages"] if allow_missing else [])
     command, folder = _command("convert", game.facts["data"], output, "--progress-json", *options,
                                il2cpp=game.facts["backend"] == "il2cpp")
-    proc = subprocess.Popen(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                            start_new_session=True)
-    last = []
+    events, last, done = queue.SimpleQueue(), [], None
+
+    def results():  # in a thread, like the messages: a cancel can't make it lose the line that it is just reading
+        nonlocal done
+        try:
+            for line in proc.stdout:
+                try:
+                    event = dict(json.loads(line))
+                except (ValueError, TypeError):
+                    log(line.rstrip("\n"))
+                    continue
+                if event.get("event") == "done":  # the last one
+                    done = event
+                    break
+                events.put(event)
+        finally:
+            events.put(None)
 
     def messages():
         for line in proc.stderr:
             last.append(line.rstrip("\n"))
             del last[:-40]
             log(line.rstrip("\n"))
-    reader = threading.Thread(target=messages, daemon=True)
-    reader.start()
-    done = None
-
-    def events():
-        nonlocal done
-        for line in proc.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                log(line.rstrip("\n"))
-                continue
-            if event.get("event") == "done":
-                done = event
-            else:
-                emit(event)
+    readers = [threading.Thread(target=read, daemon=True) for read in (results, messages)]
+    proc = subprocess.Popen(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                            start_new_session=True)
     try:
-        events()
+        for reader in readers:
+            reader.start()
+        for event in iter(events.get, None):
+            emit(event)
         proc.wait()
-    except KeyboardInterrupt:  # cancelled: it removes what it made, then sends its "done"
-        proc.send_signal(2)
+    except BaseException as exc:  # cancelled: it removes what it made, then sends its "done"
+        proc.send_signal(signal.SIGINT)
         try:
-            events()
-            proc.wait(timeout=60)
-        except (KeyboardInterrupt, subprocess.TimeoutExpired):
-            proc.kill()
-        raise
+            proc.wait(STOP_WITHIN)
+            readers[0].join(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        if not isinstance(exc, KeyboardInterrupt) or not done or done.get("result") != "built":
+            raise  # else the app was finished already
     finally:
-        reader.join(timeout=5)
-        proc.stdout.close()
-        proc.stderr.close()
+        boot.stop(proc)  # when it doesn't react, and for whatever it has left running
+        for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
+            reader.join(timeout=5)
+            if not reader.is_alive():
+                stream.close()
     if done is None:
         raise ToolError("The Unity converter stopped unexpectedly.", "\n".join(last))
     return done
@@ -200,11 +238,14 @@ def report_of(done):
 
 
 def used_save_folder(done):
-    """The folder the converted app saved in during its test start, else the one its Unity version normally uses."""
+    """The folder the converted app saved in during its test start, else the one its Unity version normally uses; None
+    when that isn't known."""
     report = report_of(done)
-    boot, profile = (report.get("validation") or {}).get("boot_test") or {}, report.get("profile") or {}
-    if boot.get("wrote_own_folder") and boot.get("own_save_folder"):
-        return boot["own_save_folder"]
-    wrote = [p for p in boot.get("wrote_real_save_locations") or [] if not p.endswith(".plist")]
-    return wrote[0] if wrote else save_folder(profile.get("company", ""), profile.get("product", ""),
-                                              report.get("bundle_identifier", ""), profile.get("unity"))
+    test, profile = (report.get("validation") or {}).get("boot_test") or {}, report.get("profile") or {}
+    wrote = [test["own_save_folder"]] if test.get("wrote_own_folder") else test.get("wrote_real_save_locations") or []
+    for place in map(str, wrote):  # the game's settings are among them, a file in ~/Library/Preferences
+        if place.startswith(SUPPORT + "/") and _folder(*place[len(SUPPORT) + 1:].split("/")):
+            return place
+    company, product, identifier = (str(found or "") for found in (
+        profile.get("company"), profile.get("product"), report.get("bundle_identifier")))
+    return save_folder(company, product, identifier, profile.get("unity"))

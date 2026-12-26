@@ -6,12 +6,12 @@
 Reads only. The JSON object and the exit codes are described in docs/app-protocol.md.
 """
 import argparse
-import json
 import subprocess
 import sys
+import traceback
 
 from . import detect, saves
-from .language import localized, translate
+from .language import any_terminal, print_json, translate
 from .model import InputError, Need, TransferError
 from .paths import load_config, shown
 
@@ -34,8 +34,9 @@ def describe(game, backend):
            "can_run": hasattr(backend, "run") and not game.problems, "saves": None, "evidence": game.evidence,
            "unity": None, "backend": None, "architecture": None, "packed_data": False, "shader_count": None,
            "video_clips": None}
-    if backend and not game.problems:
-        out["saves"] = saves.look(backend.saves(game).folder)
+    spec = backend.saves(game) if backend and not game.problems else None
+    if spec:
+        out["saves"] = saves.look(spec.folder)
     return out
 
 
@@ -75,7 +76,7 @@ def install_package(kind, path):
     """Add a file that the user downloaded (requirements[].action.kind). Returns the JSON object."""
     from . import engines
     for backend in engines.backends():
-        if hasattr(backend, "install_package"):
+        if kind in getattr(backend, "PACKAGES", ()):
             return backend.install_package(kind, path)
     raise InputError(f"Nothing here needs a package called {kind}.")
 
@@ -89,12 +90,16 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if bool(args.game) == bool(args.install_package):
         ap.error("give a game, or --install-package KIND FILE")
+    any_terminal()
     try:
         out = install_package(*args.install_package) if args.install_package else preflight(args.game)
-    except (TransferError, OSError, ValueError) as exc:
+    except TransferError as exc:
         out = {"ok": False, "error": str(exc)}
+    except Exception as exc:  # whatever it is, the app has to get an answer
+        traceback.print_exc()
+        out = {"ok": False, "error": f"Something unexpected went wrong: {type(exc).__name__}: {exc}"}
     if args.json:
-        print(json.dumps(localized(out), ensure_ascii=False))
+        print_json(out)
     else:
         print(readable(out))
     return 2 if "error" in out else 0 if out["ok"] else 1

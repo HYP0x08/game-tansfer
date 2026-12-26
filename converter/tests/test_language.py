@@ -2,6 +2,7 @@
 import ast
 import os
 import re
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -69,7 +70,7 @@ class LanguageTests(unittest.TestCase):
         plain = {"The game started": "游戏已启动", "It can't be used: {}": "不能使用：{}", "{} of {}": "{2} 中的 {1}",
                  "One. Two.": "一。二。", "Three {}.": "三 {}。"}
         entries = {k: v for k, v in plain.items() if "{}" not in k}, \
-            [(language._pattern(k), language._pattern(k, loose=True), v) for k, v in plain.items() if "{}" in k]
+            [(language._pattern(k), language._pattern(k, loose=True), len(k), v) for k, v in plain.items() if "{}" in k]
         with mock.patch("gametransfer.language._entries", lambda chosen: entries):
             def zh(text):
                 return language.translate(text, "zh-Hans")
@@ -82,6 +83,22 @@ class LanguageTests(unittest.TestCase):
             self.assertEqual(zh("Nothing known here."), "Nothing known here.")
             self.assertEqual(zh("Nothing is known. It is 1 of 2"), "Nothing is known. 2 中的 It is 1")
             self.assertEqual(language.translate("The game started", "en"), "The game started")
+
+    def test_what_was_filled_in(self):
+        def zh(text):
+            return language.translate(text, "zh-Hans")
+        self.assertEqual(zh("Next was built as a Mac app, not tested yet."), "《Next》已经做成 Mac App，还没有试运行过。")
+        self.assertNotEqual(zh("Next"), "Next")  # as a heading
+        # about what didn't work, not about the address that can't be reached
+        self.assertRegex(zh("Turning it off didn't work: https://x.y/z can't be reached: timed out"),
+                         r"^Turning it off失败了：无法访问 https://x\.y/z")
+
+    def test_what_a_game_wrote_is_no_message(self):
+        """Many lines take long to compare with every text."""
+        started = time.monotonic()
+        lines = "Error: can't be reached: x. " * 2000
+        self.assertEqual(language.translate(lines, "zh-Hans"), lines)
+        self.assertLess(time.monotonic() - started, 1)
 
     def test_which_language(self):
         for env, chosen in (({"GAMETRANSFER_LANG": "zh-Hans"}, "zh-Hans"), ({"LANG": "zh_CN.UTF-8"}, "zh-Hans"),

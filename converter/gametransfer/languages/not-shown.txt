@@ -74,3 +74,6 @@ mkxp-z for Mac
 RTP {}
 {} names {}
 Windows Media
+Game Transfer/Saves
+Game Transfer
+{} ({})

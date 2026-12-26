@@ -111,5 +111,7 @@
 "it can't find one of its files; it may need RPG Maker's standard package (RTP)": "找不到游戏的某个文件，可能需要 RPG Maker 的标准素材包（RTP）",
 "one of its scripts stopped with an error": "游戏的一个脚本报错停止了",
 "its save folder can't be used": "无法使用存档文件夹",
-"its scripts or its encrypted archive can't be read": "无法读取游戏脚本或加密档案"
+"its scripts or its encrypted archive can't be read": "无法读取游戏脚本或加密档案",
+"On a Windows PC with this game, look for the folder {} in C:\\Program Files (x86)\\Common Files\\Enterbrain, and copy it to {}. RPG Maker's makers offer the package (RTP) as a free download for Windows.": "请在装有这个游戏的 Windows 电脑上，打开 C:\\Program Files (x86)\\Common Files\\Enterbrain，找到文件夹 {}，把它复制到 {}。这个素材包（RTP）也可以从 RPG Maker 官方网站免费下载，适用于 Windows。",
+"In Terminal, go to the folder with Game Transfer's source code and run: scripts/build_mkxpz.sh \"{}\". It needs Xcode, cmake and ninja, downloads the source code and puts the result into that folder. If you have a finished copy, put it there.": "请在“终端”里进入 Game Transfer 源代码所在的文件夹，运行：scripts/build_mkxpz.sh \"{}\"。它需要 Xcode、cmake 和 ninja，会下载源代码，并把编译结果放进那个文件夹。如果你已经有编译好的版本，直接放进去就行。"
 }

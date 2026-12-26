@@ -1,6 +1,7 @@
 """Run the tests, several at a time: python3 converter/tests/run.py [words of test names ...]
 
-Every test class runs in a process of its own (some start programs and wait for them). Exit code 0: all passed."""
+Every test class runs in a process of its own (some start programs and wait for them). No test may show a window or
+play a sound: $GAMETRANSFER_TEST is "quiet" for all of them. Exit code 0: all passed."""
 import os
 import subprocess
 import sys
@@ -23,7 +24,7 @@ def names(suite):
 
 def run(tests):
     started = time.monotonic()
-    env = dict(os.environ, PYTHONPATH=f"{HERE.parent}:{HERE}", PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONPATH=f"{HERE.parent}:{HERE}", PYTHONDONTWRITEBYTECODE="1", GAMETRANSFER_TEST="quiet")
     done = subprocess.run([sys.executable, "-m", "unittest", *tests], cwd=HERE, capture_output=True, text=True,
                           errors="replace", env=env)
     return tests, done, time.monotonic() - started

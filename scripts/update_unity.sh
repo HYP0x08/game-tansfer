@@ -4,6 +4,7 @@
 #   zsh scripts/update_unity.sh <path of the game-porter checkout> [commit, default: HEAD]
 # Only committed work is taken. game-porter is only read. engines/unity/tools/ (built helpers) stays.
 set -eu
+setopt pipefail
 root=${0:A:h:h}
 target=$root/engines/unity
 record=$root/engines/unity.commit   # which commit engines/unity is
@@ -15,6 +16,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/update-unity.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/new" "$work/old"
 git -C "$repo" archive "$new" | tar -x -C "$work/new"
+[[ -s $work/new/converter/gameport/convert.py ]] || { print -u2 "$new isn't a complete game-porter."; exit 1; }
 
 if [[ -d $target ]]; then
   old=$(<"$record")

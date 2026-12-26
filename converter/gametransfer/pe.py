@@ -6,6 +6,7 @@ from pathlib import Path
 
 MACHINES = {0x8664: "x64", 0x14C: "x86", 0xAA64: "arm64"}
 RT_ICON, RT_GROUP_ICON, RT_VERSION = 3, 14, 16
+MOST_IMAGES = 100  # no icon has more; a damaged one can claim thousands
 
 
 class PEError(Exception):
@@ -87,8 +88,9 @@ class PE:
                 if where is None:
                     break
                 end = self.data.find(b"\0", where, where + 260)
-                found.add(bytes(self.data[where:end]).decode("latin-1").lower())
-        return found - {""}
+                if end > where:  # -1: no file name is that long, so the table is damaged
+                    found.add(bytes(self.data[where:end]).decode("latin-1").lower())
+        return found
 
     # ---- resources ----------------------------------------------------------------------------------------------
     def resources(self, kind):
@@ -131,7 +133,7 @@ class PE:
             if len(group) < 6:
                 continue
             count, entries = struct.unpack_from("<H", group, 4)[0], []
-            for i in range(count):
+            for i in range(min(count, MOST_IMAGES)):
                 if 6 + 14 * (i + 1) > len(group):
                     break
                 head, number = group[6 + 14 * i:6 + 14 * i + 8], struct.unpack_from("<H", group, 18 + 14 * i)[0]
