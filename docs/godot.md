@@ -138,6 +138,12 @@ The marker for the scene takes either name. A project can turn messages off: `ap
   54 s. macOS translates the graphics programs and keeps them per app (bundle identifier), outside the home folder.
   Later starts take 0.5 s. The test start fills that cache, so the player doesn't see the wait. Time limit: 180 s for
   these renderers.
+- **Without a window**: `--headless` runs everything but the graphics: the pack is loaded, the first scene starts, the
+  game's own scripts run (the window's size is 64×64 for them). No graphics line, no picture. Checked with macOS
+  denying the window server and all sound services: 4.0.4, 4.2.2, 4.3, 4.4.1, 4.5.2, 4.7.2 and 4.8 with made-up games,
+  4.6.1 with Natsumajo. 4.0 to 4.4 would otherwise show a Dock icon. Godot 3's programs for the Mac have no such mode.
+  A script can fail for want of a picture (`get_image()` gives nothing), so a problem found this way isn't `sure`.
+- **Without sound**: `--audio-driver Dummy`, in all versions.
 - **Picture**: `--write-movie user://game-transfer.png --fixed-fps 5 --quit-after 60` writes 60 PNGs and a .wav (12
   seconds of the game). A relative path would mean `res://`, inside the app. `--write-movie` came with 4.0,
   `--quit-after` with 4.1 (4.0 is stopped after 12 s). Godot 3 has nothing like it.

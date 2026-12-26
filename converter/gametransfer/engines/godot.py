@@ -477,8 +477,12 @@ def boot(game):
     # At an app's first start macOS translates its graphics programs for this Mac: 20 seconds on an M4, 54 when it was
     # busy. It keeps the result, so the player doesn't wait for it again.
     slow = minor >= (4, 0) and facts["renderer"] != "gl_compatibility"
-    return BootSpec(["--verbose"], markers=markers, failures=FAILURES, timeout=180 if slow else 60,
-                    picture=_picture_spec(facts, minor))
+    spec = BootSpec(["--verbose"], markers=markers, failures=FAILURES, timeout=180 if slow else 60,
+                    picture=_picture_spec(facts, minor), mute_args=["--audio-driver", "Dummy"])
+    if minor >= (4, 0):  # everything runs but the graphics, so there is nothing to see and no word about them
+        spec.quiet = BootSpec(["--verbose", "--headless"], markers=[m for m in markers if m[0] != "graphics"],
+                              failures=FAILURES, screen=False)
+    return spec
 
 
 def _picture_spec(facts, minor):

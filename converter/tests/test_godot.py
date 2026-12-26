@@ -443,6 +443,18 @@ class BootTests(Files):
         gl = self.spec(KINDS[7], rendering__renderer__rendering_method="gl_compatibility")
         self.assertEqual([self.spec(KINDS[7]).timeout, gl.timeout, self.spec(KINDS[1]).timeout], [180, 60, 60])
 
+    def test_a_start_without_a_window_or_sound(self):
+        for kind in KINDS:
+            spec, major = self.spec(kind), kind[0][0]
+            self.assertEqual(spec.mute_args, ["--audio-driver", "Dummy"], kind)
+            self.assertNotIn("Dummy", spec.args)  # or test mode would be silent, too
+            self.assertEqual(bool(spec.quiet), major >= 4, kind)
+            if spec.quiet:
+                self.assertEqual((spec.quiet.args, spec.quiet.screen, spec.quiet.picture, spec.quiet.sure),
+                                 (["--verbose", "--headless"], False, None, False))
+                self.assertEqual([m for m in spec.markers if m not in spec.quiet.markers],
+                                 [m for m in spec.markers if m[0] == "graphics"])
+
     def test_a_quiet_game(self):
         """A project can turn the messages off; then nothing is waited for."""
         self.assertEqual(self.spec(KINDS[7], application__run__disable_stdout=True).markers, [])
