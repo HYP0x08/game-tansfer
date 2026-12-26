@@ -79,3 +79,7 @@ open app/build/GameTransfer.app
 | `tools/`、`output/` | 下载的引擎和转换结果，不进版本库 |
 
 开发和测试见 [docs/testing.md](docs/testing.md)，整体结构见 [docs/architecture.md](docs/architecture.md)。
+
+## 许可证
+
+本项目以 [GNU GPL 3.0](LICENSE) 发布。`engines/unity/` 来自 game-porter，沿用它自己的 [MIT 许可证](engines/unity/LICENSE)。转换出来的游戏里还有各个引擎自己的程序，它们的许可证见 [docs/licenses.md](docs/licenses.md)。游戏本身的版权属于游戏作者。

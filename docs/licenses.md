@@ -4,7 +4,7 @@ An engineering inventory, not legal advice.
 
 | What | License | In this repository | In a converted game |
 |---|---|---|---|
-| Our code (`app/`, `converter/`, `scripts/`) | not decided yet: ask the user before publishing | yes | the small scripts next to the game's own |
+| Our code (`app/`, `converter/`, `scripts/`, `docs/`) | GPL 3.0, `LICENSE` | yes | the small scripts next to the game's own |
 | game-porter (`engines/unity/`) | MIT, notices in `engines/unity/LICENSE` and `THIRD_PARTY_NOTICES.txt` | yes, unchanged | see `engines/unity/docs/LICENSES.md` |
 | NW.js (Chromium, Node.js) | MIT, BSD and others; `credits.html` in it lists them | no, downloaded from nwjs.io | RPG Maker MV/MZ: yes |
 | mkxp-z | GPL 2.0 or later; our build GPL 3.0 or later, because it contains OpenSSL | no, built from its source | RPG Maker XP/VX/VX Ace: yes |
@@ -17,6 +17,8 @@ An engineering inventory, not legal advice.
 
 What follows from this:
 
+- **Only take in code whose license goes with the GPL 3.0** (MIT, BSD, Apache 2.0, LGPL, GPL 3.0 or "2.0 or later"), and
+  keep its notice. `engines/unity/` stays under its own MIT license.
 - **Converted games stay private.** They contain the game, and an engine under its own terms.
 - mkxp-z and EasyRPG Player are under the GPL. Whoever passes on a program that contains them has to pass on their source
   code as well. We don't pass them on: they are downloaded or built on the user's own Mac. A release of this project
