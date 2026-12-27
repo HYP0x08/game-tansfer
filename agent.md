@@ -219,6 +219,8 @@ More in `docs/file-names.md`.
   `renamex_np` lets two folders change their names in one step.
 - **Compare folders by what the disk calls them** (`paths.spot`): upper and lower case, `が` as one or two characters,
   and links all give several spellings for one place.
+- **What a folder is called says nothing when it is a link.** A link named `Downloads` led into a game's folder, and saves
+  were accepted there. Resolve it first (`os.path.realpath`), then look at names.
 - **A folder `Saves` in a backup can be right or one too deep.** Many XP to VX Ace games keep their saves in one, others
   don't, and the names of the files are the same. Look at the present saves and the Windows game (`saves._within`,
   `saves._depth`); when they don't tell, say so. Refusing sent people to a folder with which the game had no saves.
@@ -287,6 +289,8 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   more: every sentence has one.) The same for parentheses, "Quest (Demo)": a message can have its own.
 - **A sentence that is joined with `+` counts as two texts** in `test_language.py`, and `translate` finds neither. Write
   one f-string, over several lines when it is long. (Whole sentences may be added one by one.)
+- **Say each thing in one place: an event or the log.** The app's details and the command line show both, so warnings
+  stood there twice. A tool that is started writes its events to its own log, too (`ECHO` in `engines/unity.py`).
 
 ## Python
 
