@@ -69,6 +69,10 @@ JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx", ".git", ".svn", ".v
 CORES = (("js/rpg_core.js", "rpgmaker-mv", "RPG Maker MV"), ("js/rmmz_core.js", "rpgmaker-mz", "RPG Maker MZ"))
 PLAYED = ()  # the engines above of which a real game was converted and played here; the others are "experimental"
 OURS = "game-transfer"  # the folder with our scripts, and our entry in package.json
+# The engine's own saves, also those it keeps while it writes new ones. All others are a plugin's.
+ENGINE_SAVE = re.compile(r"(global|config|file\d+)\.(rpgsave|rmmzsave)(\.bak|_)?")
+# The first versions of MV made the save folder's path of the page's address, without its "www"
+SAVES_BESIDE_WWW = re.compile(r"localFileDirectoryPath\s*=\s*function[^}]*location\.pathname")
 LOST = "This game's saves can't be reached. Saving and loading won't work until the folder is there again. If it is on " \
        "another disk, connect that disk and start the game again."
 
@@ -404,20 +408,52 @@ def _icons(game):
 
 # ---- saves, test start, playing --------------------------------------------------------------------------------------
 def saves(game):
+    """In www/save, or in "save" beside www: there the first versions of MV keep them, and also newer ones that were
+    packed into one program. The other folder often has what the author's own tests left. The engine's saves belong
+    together, because global.rpgsave lists the others, so they come from one folder. Those of plugins come from both."""
     web = posixpath.dirname(game.facts["page"])
-    places = [game.folder / web / "save", game.folder / "save"]  # MV uses the second one when it can't make the first
-    seed = {}
-    for place in places:
-        for path in sorted(place.iterdir()) if place.is_dir() else []:
-            if path.is_file() and path.name.lower() not in JUNK and not path.name.startswith("."):
-                seed.setdefault(path.name, path)
-    spec = SaveSpec(save_folders.default_folder(game), seed=list(seed.values()),
-                    windows=(posixpath.join(web, "save") + " in the game's folder").replace("/", "\\"))
+    places = {name: _save_files(game.folder / name) for name in dict.fromkeys((posixpath.join(web, "save"), "save"))}
+    taken, *others = sorted(places, key=lambda name: _last_saved(places[name]), reverse=True)
+    old = others and SAVES_BESIDE_WWW.search(_text(game.folder / web / "js/rpg_managers.js", 1 << 22))
+    if old and taken != "save":
+        taken, others = "save", [taken]
+    seed, notes = dict(places[taken]), []
+    for other in others:
+        seed.update((name, path) for name, path in places[other].items()
+                    if name not in seed and not ENGINE_SAVE.fullmatch(name))
+        if _last_saved(places[other]) and old:
+            notes.append(f"The saves in {other} weren't taken: this game's version of RPG Maker keeps its saves in "
+                         f"{taken}, so they are probably the author's. If they are yours, import the folder {other}.")
+        elif _last_saved(places[other]):
+            notes.append(f"This game has saves in two folders. Those in {taken} were saved last, so the ones in "
+                         f"{other} weren't taken. If those are yours, import the folder {other}.")
+    inner = [f"{name}/{folder}" for name in places for folder in _folders_with_files(game.folder / name)]
+    if inner:
+        notes.append(f"The game's save folder has other folders in it, which weren't copied: {', '.join(inner[:5])}. "
+                     "If your saves are in there, copy these folders into the save folder of the Mac app yourself.")
+    windows = taken.replace("/", "\\") + " in the game's folder"
     if game.engine == "nwjs":
-        spec.windows = "%LOCALAPPDATA% or the game's folder"
-        spec.note = "This game may keep its saves in its browser data. The save folder has all of it, so it holds more " \
-                    "than saves."
-    return spec
+        windows = "%LOCALAPPDATA% or the game's folder"
+        notes.insert(0, "This game may keep its saves in its browser data. The save folder has all of it, so it holds "
+                        "more than saves.")
+    return SaveSpec(save_folders.default_folder(game), seed=list(seed.values()), windows=windows,
+                    note=" ".join(notes) or None)
+
+
+def _save_files(folder):
+    """{name in small letters: path} of the files in a save folder"""
+    return {path.name.lower(): path for path in (sorted(folder.iterdir()) if folder.is_dir() else [])
+            if path.is_file() and path.name.lower() not in JUNK and not path.name.startswith(".")}
+
+
+def _last_saved(files):
+    """When the engine wrote the last one of its own saves among these files; 0 when it has none there."""
+    return max((path.stat().st_mtime for name, path in files.items() if ENGINE_SAVE.fullmatch(name)), default=0)
+
+
+def _folders_with_files(folder):
+    return [inner.name for inner in (sorted(folder.iterdir()) if folder.is_dir() else [])
+            if inner.name.lower() not in JUNK and any(_save_files(Path(place)) for place, *_more in os.walk(inner))]
 
 
 def boot(game):

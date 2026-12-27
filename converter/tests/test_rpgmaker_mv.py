@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import convert, detect, macapp
+from gametransfer import convert, detect, language, macapp, saves
 from gametransfer.engines import rpgmaker_mv as mv
 from gametransfer.model import Source, ToolError
 
@@ -28,6 +28,14 @@ RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
 WINDOWS = ("nw.dll", "node.dll", "ffmpeg.dll", "nw_100_percent.pak", "icudtl.dat", "locales/en-US.pak", "credits.html",
            "swiftshader/libEGL.dll", "notification_helper.exe")  # NW.js's own files beside a deployed game
 SAVES = "Library/Application Support/Game Transfer/Saves"
+# How rpg_managers.js finds the save folder, in our own words: the first versions of MV by the page's address
+OLD_SAVE_FOLDER = """StorageManager.localFileDirectoryPath = function() {
+    return decodeURIComponent(window.location.pathname.replace(/(\\/www|)\\/[^\\/]*$/, '/save/'));
+};"""
+NEW_SAVE_FOLDER = """StorageManager.localFileDirectoryPath = function() {
+    return require('path').join(require('path').dirname(process.mainModule.filename), 'save/');
+};
+var page = window.location.pathname;"""
 
 
 def put(folder, files):
@@ -402,13 +410,56 @@ class AppTests(RuntimeCase):
             f"img/pictures/{'霧'.encode('cp932').decode('mac_roman')}.png": ""})
         self.assertEqual(detect.identify(folder)[0].title, "紙の船")
 
-    def test_saves_that_came_with_the_game(self):
-        game = self.game(**{"save/file1.rpgsave": "the other one", "save/file7.rpgsave": "seven", "www/save/sub/x": ""})
+    def saves_of(self, old=False, times=(("www/save", 1), ("save", 2)), **files):
+        """({name of a save: the folder it was taken from}, SaveSpec, game). times: when a folder was saved last."""
+        game = self.game(name=f"game {len(os.listdir(self.tmp))}", **{
+            "www/js/rpg_managers.js": OLD_SAVE_FOLDER if old else NEW_SAVE_FOLDER, **files})
+        for folder, when in times:
+            for path in (game.folder / folder).rglob("*"):
+                os.utime(path, (when * 1000, when * 1000))
         spec = mv.saves(game)
-        self.assertEqual([p.relative_to(game.folder).as_posix() for p in spec.seed],
-                         ["www/save/file1.rpgsave", "www/save/global.rpgsave", "save/file7.rpgsave"])
-        self.assertEqual((spec.folder, spec.windows, spec.note),
-                         (f"~/{SAVES}/さくらの冒険", "www\\save in the game's folder", None))
+        return {path.name: path.parent.relative_to(game.folder).as_posix() for path in spec.seed}, spec, game
+
+    def test_saves_in_two_folders(self):
+        """They are never mixed: global.rpgsave of the one doesn't list the saves of the other."""
+        beside = {"save/file1.rpgsave": "", "save/file2.rpgsave": "", "save/global.rpgsave": ""}
+        inside = {"www/save": ["file1.rpgsave", "global.rpgsave"]}  # mv_game has these
+        for old, files, times, found, note in (
+                (False, {}, (1, 2), inside, None),
+                (False, beside, (2, 1), inside, "Those in www/save were saved last, so the ones in save weren't"),
+                (False, beside, (1, 2), {"save": ["file1.rpgsave", "file2.rpgsave", "global.rpgsave"]},
+                 "Those in save were saved last, so the ones in www/save weren't"),
+                (False, {"save/slots.json": "", "save/file1.rpgsave.bak": ""}, (2, 1), dict(inside, save=["slots.json"]),
+                 "Those in www/save were saved last"),  # a plugin's file is no part of the engine's list
+                # the first versions of MV save beside www. What is in www is the author's, also when nobody has played
+                (True, beside, (2, 1), {"save": ["file1.rpgsave", "file2.rpgsave", "global.rpgsave"]},
+                 "The saves in www/save weren't taken: .* keeps its saves in save, .* import the folder www/save"),
+                (True, {"www/save/slots.json": ""}, (2, 1), {"www/save": ["slots.json"]}, "www/save weren't taken")):
+            seed, spec, _game = self.saves_of(old, zip(("www/save", "save"), times), **files)
+            self.assertEqual(seed, {name: folder for folder, names in found.items() for name in names}, (old, files))
+            self.assertRegex(spec.note or "None", note or "^None$")
+            place = "save" if old or "save" in found and len(found) == 1 else "www\\save"
+            self.assertEqual((spec.folder, spec.windows), (f"~/{SAVES}/さくらの冒険", f"{place} in the game's folder"))
+
+    def test_the_other_saves_can_be_imported(self):
+        """As the note says."""
+        for old, other in ((True, "www/save"), (False, "save")):
+            times = ("www/save", 2), ("save", 1)
+            _seed, spec, game = self.saves_of(old, times, **{"save/file1.rpgsave": "beside"})
+            self.assertIn(f"import the folder {other}.", spec.note)
+            now = saves.use(spec.folder, game.folder / other)
+            self.assertEqual((Path(now["location"]) / "file1.rpgsave").read_text(), "one" if old else "beside")
+
+    def test_folders_among_the_saves(self):
+        """A plugin keeps saves for several players. Only files are copied, so the user is told."""
+        seed, spec, _game = self.saves_of(**{"www/save/player2/a/file1.rpgsave": "", "www/save/empty/.DS_Store": "",
+                                      "save/auto/x.json": ""})
+        self.assertEqual(set(seed), {"file1.rpgsave", "global.rpgsave"})
+        self.assertIn("which weren't copied: www/save/player2, save/auto. If", spec.note)
+        with mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "zh-Hans"}):
+            self.assertIn("没有一起复制：www/save/player2", language.translate(spec.note))
+        spec = mv.saves(self.game(nw_game, **{"save/player2/x": ""}))
+        self.assertRegex(spec.note, "browser data.*save/player2")
 
     def test_what_the_test_start_looks_for(self):
         spec = mv.boot(self.game())

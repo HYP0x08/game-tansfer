@@ -26,7 +26,7 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 | Sure sign | `js/rpg_core.js` | `js/rmmz_core.js` | `package.json` with a page, and `nw.dll`, `nw.pak`, ... |
 | Version | `Utils.RPGMAKER_VERSION` in that file | the same | |
 | Title | `gameTitle` in `data/System.json` | the same | `window.title` |
-| Saves | `www/save/file1.rpgsave`, `global`, `config` | `save/file1.rmmzsave`, ... | anything, often `localStorage` |
+| Saves | `www/save/file1.rpgsave`, `global`, `config`; old versions: `save/` beside `www` | `save/file1.rmmzsave`, ... | anything, often `localStorage` |
 | Save format | JSON, `LZString.compressToBase64` | JSON, `pako.deflate` as text | |
 | Encrypted | `.rpgmvp`, `.rpgmvo`, `.rpgmvm` | `.png_`, `.ogg_` | |
 
@@ -101,8 +101,8 @@ That test shows no window. But read again how the new version's headless mode hi
 
 ## Saves
 
-They go to `~/Library/Application Support/Game Transfer/Saves/<app name>/`, or wherever the link there leads
-([saves.md](saves.md)). The file names stay, so saves can be carried to and from Windows. Two layers do it:
+They go to `~/Library/Application Support/Game Transfer/Saves/<title>/`, or wherever the link there leads
+([saves.md](saves.md), which also says what becomes of the title's version number). The file names stay, so saves can be carried to and from Windows. Two layers do it:
 
 1. **`page.js`** wraps `StorageManager.localFileDirectoryPath` (MV) and `fileDirectoryPath` (MZ) as soon as the script
    that makes them has run, and again after each later script, because plugins replace them. A folder that a plugin puts
@@ -121,7 +121,15 @@ They go to `~/Library/Application Support/Game Transfer/Saves/<app name>/`, or w
 - **RPG Maker's browser data** (window place, `localStorage`) is in `Game Transfer/Profiles/<app>`, not with the saves.
 - **Other NW.js games** may have all their progress in `localStorage` or IndexedDB. Their browser data is therefore in
   the save folder (`Browser data`), and moves with it.
-- **Saves that came with the game** are copied in when the save folder has none. Only files, no subfolders.
+- **Saves that came with the game** are copied in when the save folder has none.
+  - **They come from one folder.** MV saves in `www/save`. Its first versions made the path of the page's address and
+    save in `save`, beside `www`, and so do newer ones that were packed into one program. `www/save` then often has
+    what the author's own tests left. The load screen shows only the slots that `global.rpgsave` lists, so a mixture of
+    both hides the player's saves. When `localFileDirectoryPath` in `js/rpg_managers.js` asks for `location.pathname`,
+    only `save` counts, also when it is empty; otherwise the folder that was saved last. `SaveSpec.note` says which one
+    wasn't taken, and that it can be imported.
+  - Files that aren't the engine's own (`ENGINE_SAVE`), such as those of plugins, come from both folders.
+  - Only files, no subfolders, which some plugins make for several players. The note names those that have files.
 - **The folder can't be reached** (a disk that isn't connected): the game says so when it starts, and can be played
   without saving. It never makes an empty folder in the place of the link.
 
