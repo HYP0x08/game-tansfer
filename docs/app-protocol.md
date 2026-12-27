@@ -20,7 +20,7 @@ game: { engine "godot|rpgmaker-mv|rpgmaker-mz|nwjs|rpgmaker-xp|rpgmaker-vx|rpgma
                 unity|...",
         engine_name, engine_version|null, support "supported|experimental|recognized",
         product (the title), company|null, app_name, can_run (true: `run` can play it without converting),
-        saves (the object of `saves` below, or null),
+        saves (the object of `saves` below, or null), evidence[] (why it was recognised, for people),
         unity|null, backend|null, architecture|null, packed_data, shader_count|null, video_clips|null }  (Unity only)
 ```
 
@@ -56,7 +56,7 @@ is ignored. One that comes before the first event ends the program without a `do
 known what helps; `next_steps` has that, as for `unsupported`: the steps of the requirements that aren't met (`action`),
 with their links. `report.json` itself is always English. It has `result`,
 `profile` (`product`, ...), `summary` (`status`, `headline`, `what_we_did[]`, `whats_missing[]`, `next_steps[]`),
-`warnings[]`, `steps[]`.
+`warnings[]`; that of a Unity game is game-porter's own and has `steps[]` as well.
 
 ## run `<game> --progress-json`
 
