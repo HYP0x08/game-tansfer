@@ -1,4 +1,5 @@
 """The bridge to the Unity backend, with a stand-in for game-porter that sends the same events."""
+import ast
 import io
 import json
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures
+from test_language import template
 from gametransfer import cancel, convert, detect, paths, preflight, python, saves
 from gametransfer.engines import unity
 from gametransfer.language import translate
@@ -48,7 +50,9 @@ try:
         for name, step, text in ("shaders", "shader_check", "All work."), ("boot", "boot_test", "It ran."):
             say(event="check", name=name, state="passed", message=text)
             print(f"[{step}] state=passed, message={text}", file=sys.stderr)
-        print("warning: Careful.\\nbuilt: MyGame.app", file=sys.stderr)
+        print("warning: Windows-only plug-in not included: Voice.dll. Features that need it are unavailable.\\nwarning: "
+              "Compute shader not translated, left for Windows only: Fog. The game reports its kernels as missing on the "
+              "Mac.\\nbuilt: MyGame.app", file=sys.stderr)
 except KeyboardInterrupt:
     work.rmdir()
     say(event="done", result="failed", headline="Stopped.", message="", app=None, report_md=None,
@@ -224,10 +228,12 @@ class UnityTests(unittest.TestCase):
         with redirect_stderr(io.StringIO()) as screen:
             emit, log = convert.on_screen()
             self.convert("steps", log=log)
-            self.assertCountEqual(screen.getvalue().splitlines()[1:], ["a note", "Unpacking 3 files", "[1]"])
+            self.assertCountEqual(screen.getvalue().splitlines()[1:], [
+                "a note", "Unpacking 3 files", "[1]", "Warning: Compute shader not translated, left for Windows only: "
+                "Fog. The game reports its kernels as missing on the Mac."])  # no event says this one
             for event in self.events:
                 emit(event)
-        self.assertEqual(screen.getvalue().splitlines()[4:], [
+        self.assertEqual(screen.getvalue().splitlines()[5:], [
             "[inspect] Looking at the game", "[code] Translating",
             "[tools] Downloading Unity 2021.3.5f1's Mac player, Mac Build Support (Mono), once for this Unity version",
             "[video] Preparing (about a minute)", "[boot_test] Starting it (a window opens)",
@@ -236,6 +242,17 @@ class UnityTests(unittest.TestCase):
         what = "Making the Mac video effect with Unity 2021.3.5f1 (once per Unity version, usually a few minutes)"
         for so_far in "less than a minute", "3 min":  # as game-porter writes it (_so_far)
             self.assertNotRegex(translate(f"{what}: {so_far} so far", "zh-Hans"), "minute|min ")
+
+    def test_the_warnings_of_game_porter(self):
+        """Its events say most of them in other words; the others get through from its log, translated. When this fails
+        after an update of engines/unity, there is a new one: does an event say it (then it belongs into ECHO)?"""
+        source = Path(unity.__file__).parents[3] / "engines/unity/converter/gameport/convert.py"
+        found = [template(node.args[0]) for node in ast.walk(ast.parse(source.read_text(encoding="utf-8")))
+                 if isinstance(node, ast.Call) and ast.unparse(node.func) == "report['warnings'].append"]
+        self.assertEqual(len(found), 6)
+        for text in found:
+            text = text.replace("{}", "x")
+            self.assertTrue(unity.ECHO.match(f"warning: {text}") or translate(text, "zh-Hans") != text, text)
 
     def test_what_happened_to_the_saves_is_said_on_the_command_line(self):
         for number, there in enumerate((False, True)):

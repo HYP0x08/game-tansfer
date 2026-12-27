@@ -15,7 +15,7 @@ import threading
 from pathlib import Path
 
 from .. import boot, paths, python
-from ..language import remember
+from ..language import remember, translate
 from ..model import Action, Game, InputError, Need, SaveSpec, ToolError
 
 ID, NAME = "unity", "Unity"
@@ -25,8 +25,9 @@ VERSION = re.compile(rb"\d{1,4}\.\d+\.\d+[abcfpx]\d+")
 OF_UNITY = re.compile(r"UnityCrashHandler(32|64)?\.exe|UnityPlayer\.dll|GameAssembly\.dll", re.I)  # beside every game
 SUPPORT = "~/Library/Application Support"
 IDENTIFIER = "local.gameporting."  # what game-porter's bundle identifiers begin with
-# What game-porter writes although an event says it, too
-ECHO = re.compile(r"\[(shader_check|boot_test)\] state=|(warning|unsupported|built|Cannot convert): |"
+# What game-porter writes although an event says it, too. Its other warnings are only in what it writes
+ECHO = re.compile(r"\[(shader_check|boot_test)\] state=|(unsupported|built|Cannot convert): |"
+                  r"warning: (FMOD version|Steam library version|Windows-only plug-in|The app's location contains)|"
                   r"Downloading Unity \S+'s Mac player")
 STOP_WITHIN = 60  # seconds that game-porter has for removing what it made after a cancel
 NO_PYTHON = ("Unity games need Python 3.10 or newer (3.11 for IL2CPP games). Install it from python.org or with "
@@ -230,7 +231,8 @@ def convert(game, output, emit, log, boot_test=True, allow_missing=False):
             last.append(line.rstrip("\n"))
             del last[:-40]
             if not ECHO.match(line):
-                log(line.rstrip("\n"))
+                text = line.rstrip("\n")
+                log(translate(f"Warning: {text[9:]}") if text.startswith("warning: ") else text)
     readers = [threading.Thread(target=read, daemon=True) for read in (results, messages)]
     proc = subprocess.Popen(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
