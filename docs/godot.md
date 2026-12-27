@@ -167,7 +167,10 @@ real export was looked at.)
 
 A game can also save beside its program (`OS.get_executable_path()`). On a Mac that is inside the signed app. We can't
 see that beforehand; a folder `save` or `saves` beside the program gets a warning. Played without converting, such a
-game keeps its saves ("Playing without converting", below). They don't get into an app that is made later.
+game keeps its saves ("Playing without converting", below), also when the folder isn't the game's own and `saves` stays
+out of an app: `run()` takes it along in any case. Otherwise the game would begin anew, and that new save would hide the
+old one from then on. (Not in Downloads and the like, where nothing is said about it either.) Such saves don't get into
+an app that is made later.
 
 ## The test start
 

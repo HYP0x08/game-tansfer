@@ -444,9 +444,7 @@ def needs(game, config):
                         "have nothing to do with it. If the game needs them, make a new folder called "
                         f"“{facts['own_name']}”, put only the game and its files into it, these too, and choose that "
                         "folder.", files=facts["left_out"]))
-    kept = next((name for name in facts["around"] + facts["left_out"] if name.lower() in SAVES
-                 and (game.folder / name).is_dir()), None)
-    if kept:
+    for kept in _saves_beside(game)[:1]:
         out.append(Need("saves-beside", "Saves", "package", "warning",
                         f"There is a folder called {kept} next to the game. If the game keeps its saves there, the Mac "
                         "app can't keep them: what is in an app must not change. Play the game without converting it "
@@ -461,6 +459,11 @@ def needs(game, config):
                         f"{facts['black_pictures']} of the game's pictures are stored in a format (BPTC) that Godot 3 "
                         "can't show on a Mac. They will be black."))
     return out
+
+
+def _saves_beside(game):
+    return [name for name in game.facts["around"] + game.facts["left_out"]
+            if name.lower() in SAVES and (game.folder / name).is_dir()]
 
 
 def _size(facts):
@@ -589,9 +592,9 @@ def build(game, runtime, app, ctx):
         ctx.log("Files that don't fit their checksum: " + ", ".join(bad[:50]))
 
 
-def _names(game, app_name):
+def _names(game, app_name, more=()):
     """(the name of the program in the app, the names of what lies beside the game that get into the app with it)"""
-    names = [*game.facts["beside"], *game.facts["around"]]
+    names = [*game.facts["beside"], *game.facts["around"], *more]
     # A plain name (macapp.py), and not the usual "Game": the game may have another pack that is called Game.pck. A
     # folder or a pack beside the game keeps its name, so the program and its pack may not be called like one.
     taken = {name.lower() for name in names if name.lower().endswith(".pck") or (game.folder / name).is_dir()}
@@ -600,11 +603,12 @@ def _names(game, app_name):
     return program, [name for name in names if name.lower() != program.lower()]  # a file: the game's program for Linux
 
 
-def _assemble(game, runtime, app):
+def _assemble(game, runtime, app, more=()):
     """Everything in the app but the pack. Returns where that has to be: the engine looks for a file named like its
-    program, without the last extension. So the program's name has no dots."""
+    program, without the last extension. So the program's name has no dots. more: other names beside the game that are
+    to be in the app."""
     facts = game.facts
-    app.executable, names = _names(game, app.name)
+    app.executable, names = _names(game, app.name, more)
     app.copy(runtime / "godot", f"MacOS/{app.executable}")
     pack = app.resources / f"{app.executable}.pck"
     for name in names:
@@ -704,9 +708,10 @@ def _picture_spec(facts, minor):
 # ---- playing without converting -------------------------------------------------------------------------------------
 def run(game, runtime, saves_folder, work):
     """An app in the temporary folder with clones of the pack, or of the .exe with the pack in it, and of what lies
-    beside it. The engine finds a pack at the end of any file. No links: a game may write to what is beside its program."""
+    beside it. The engine finds a pack at the end of any file. No links: a game may write to what is beside its program.
+    A folder with saves is there in any case: the checklist promises that, and without it the game would begin anew."""
     app = macapp.AppBuilder(work / f"{game.app_name}.app", game.app_name, game.title, macapp.identifier(ID, game.title))
-    pack = _assemble(game, runtime, app)
+    pack = _assemble(game, runtime, app, [name for name in _saves_beside(game) if name in game.facts["left_out"]])
     if game.facts["linkable"]:
         app.copy(game.facts["pack"], pack)
     else:

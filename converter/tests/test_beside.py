@@ -130,6 +130,22 @@ class PlayTests(test_godot.Files):
                 for _start in range(2):
                     self.assertEqual(self.play('cat $(find "$here/../Resources/data" -type f)', folder), (wanted, []))
 
+    def test_saves_in_a_folder_with_another_name(self):
+        """Nothing else there is taken along, but the checklist says that playing keeps the saves. Later the user does
+        what it says about the folder's name, and the game goes on."""
+        self.file("Garden/Hero.exe", embedded(game()))
+        self.file("Garden/diary.docx", b"")
+        self.file("Garden/saves/1.sav", b"level 1")
+        (self.temp / "Garden/saves/lock").symlink_to("/nowhere/x")
+        found = detect.identify(self.temp / "Garden")[0]
+        self.assertEqual(found.facts["left_out"], ["diary.docx", "saves"])
+        self.assertTrue(any("its saves stay" in need.summary for need in godot.needs(found, {})))
+        act = 'ls "$here" | grep diary; cat "$here/saves/1.sav"; echo level 9 > "$here/saves/1.sav"'
+        self.assertEqual([self.play(act, self.temp / "Garden")[0] for _ in range(2)], ["level 1", "level 9"])
+        new = self.temp / "new" / found.facts["own_name"]
+        shutil.copytree(self.temp / "Garden", new, symlinks=True)
+        self.assertEqual(self.play('cat "$here/saves/1.sav"', new), ("level 9", []))
+
     def test_files_that_the_game_has_to_do_without(self):
         """They don't stop it, and there is a word about them."""
         self.file("Other/Hero/Hero.exe", embedded(game()))
