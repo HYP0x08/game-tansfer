@@ -6,6 +6,7 @@ import io
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures
-from gametransfer import detect, macapp, pipeline, run
+from gametransfer import detect, language, macapp, pipeline, run
 from gametransfer.engines import godot
 from gametransfer.godot_pck import (ENCRYPTED, FILE_ENCRYPTED, FILE_REMOVED, RELATIVE, NewerPack, NoPack, Pack,
                                     TYPES, PackError, Settings)
@@ -715,24 +716,169 @@ class BuildTests(Files):
         work.mkdir()
         how = godot.run(self.identify(exe), self.runtime, self.temp / "saves", work)
         self.assertEqual((Path(how.argv[0]).parent / "data/story.json").read_bytes(), b"{}")
-        for folder, wanted in (("Windows", (names, [])), ("My games", (names, [])), ("Stuff", ([], names)),
+        for folder, wanted in (("Windows", (names, [])), ("My games", ([], names)), ("Stuff", ([], names)),
                                ("Downloads", ([], []))):
             (self.temp / "Hero 1.2 (win)").rename(self.temp / folder)
             self.assertEqual(beside(folder), wanted, folder)
             found = self.identify(self.temp / folder / "Hero.exe")
-            self.assertEqual([(n.status, n.files) for n in godot.needs(found, {}) if n.id == "files"],
-                             [("optional", names)] if any(wanted) else [])
+            said = [(need.status, need.files) for need in godot.needs(found, {}) if need.name == "Other files"]
+            self.assertEqual(said, [("ready", [name for name in names if name != "Hero"])] if wanted[0] else  # the file
+                             [("warning", names)] if wanted[1] else [], folder)
             (self.temp / folder).rename(self.temp / "Hero 1.2 (win)")
-        for name, data in (("Editor.exe", fixtures.exe()), ("Other.pck", pack(game(more={"application/config/name": "O"})))):
-            other = self.file("Hero 1.2 (win)/" + name, data)
-            self.assertEqual(beside("Hero 1.2 (win)"), ([], []), name)
-            other.unlink()
-        for i in range(40):
-            self.file(f"Hero 1.2 (win)/{i}.txt", b"")
-        self.assertEqual(beside("Hero 1.2 (win)"), ([], []), "too many to be one game's")
-        self.file("Good old things/Go.exe", embedded(game(more={"application/config/name": "Go"})))
-        self.file("Good old things/letter.txt", b"")
-        self.assertEqual(beside("Good old things", "Go.exe"), ([], ["letter.txt"]), "two letters are in many names")
+
+    def test_a_folder_with_the_game_s_name_is_its_own(self):
+        """Also with a helper program, the same game again, an add-on or many files in it. Only a second game changes
+        that. In a folder with a name that says nothing, all of them do."""
+        def made(folder):
+            for name, data in (("Hero.exe", embedded(game())), ("voices/a.ogg", b"a")):
+                self.file(f"{folder}/{name}", data)
+
+        def beside(folder):
+            self.assertEqual(self.identify(self.temp / folder).problems, [], "the folder is chosen")
+            both = [self.identify(path).facts for path in (self.temp / folder, self.temp / folder / "Hero.exe")]
+            self.assertEqual(*([facts["around"], facts["left_out"]] for facts in both))
+            return both[0]["around"], both[0]["left_out"]
+        other, linux = pack(game(more={"application/config/name": "Another"})), fixtures.exe()
+        for what, name, data, more, unsure in (
+                ("a helper", "crashpad_handler.exe", fixtures.exe(), [], True),
+                ("the same game", "Hero (1).exe", embedded(game()), [], False),
+                ("the same game for Linux", "Hero.x86_64", embedded(game(a___txt=b"x"), program=linux), [], False),
+                ("an add-on of its own", "dlc1.pck", other, ["dlc1.pck"], True)):
+            for folder in ("Hero", "Game"):
+                made(folder)
+                names, extra = sorted([*more, "voices"]), self.file(f"{folder}/{name}", data)
+                with self.subTest(what, folder=folder):
+                    self.assertEqual(beside(folder), ([], names) if folder == "Game" and unsure else (names, []))
+                extra.unlink()
+        names = [f"{i:02}.ogg" for i in range(41)]
+        for name in names:
+            self.file(f"Hero/{name}", b"")
+            self.file(f"Game/{name}", b"")
+        self.assertEqual((beside("Hero"), beside("Game")), (([*names, "voices"], []), ([], [*names, "voices"])))
+
+    def test_a_second_game_in_the_folder(self):
+        """Nobody knows whose the other files are, so none are taken, and the checklist says which."""
+        secret = {"application/config/name": "Secret"}
+        encrypted = pack(game(more=secret), file_flags=dict.fromkeys(game(), FILE_ENCRYPTED))
+        newer, program = game(version___txt=b"2"), fixtures.exe(sections=[("pck", b"")])
+        for what, files, wanted in (
+                ("in one file", {"Secret.exe": embedded(game(more=secret))}, []),
+                ("another version", {"Hero 2.exe": embedded(newer)}, []),
+                ("another version, in two files", {"Hero 2.exe": program, "Hero 2.pck": pack(newer)}, ["Hero 2.pck"]),
+                ("for Linux", {"Secret.x86_64": embedded(game(more=secret))}, []),
+                ("with an encrypted list", {"Secret.exe": program, "Secret.pck": pack({}, pack_flags=ENCRYPTED)},
+                 ["Secret.pck"]),
+                ("with encrypted files", {"Secret.exe": program, "Secret.exe.pck": encrypted}, ["Secret.exe.pck"])):
+            for folder in ("Hero", "Downloads"):
+                shutil.rmtree(self.temp / "Hero", ignore_errors=True)
+                shutil.rmtree(self.temp / "Downloads", ignore_errors=True)
+                for name, data in {"voices/a.ogg": b"a", **files}.items():
+                    self.file(f"{folder}/{name}", data)
+                facts = self.identify(self.file(f"{folder}/Hero.exe", embedded(game()))).facts
+                with self.subTest(what, folder=folder):
+                    self.assertEqual((facts["beside"], facts["around"], facts["left_out"]),
+                                     ([], [], [*wanted, "voices"] if folder == "Hero" else []))
+
+    def test_a_folder_for_all_games(self):
+        """Its name says nothing about this game, but what lies there may be anybody's."""
+        for folder in ("Games", "My Games", "Windows Games", "游戏", "遊戲", "ゲーム", "게임"):
+            self.file(f"{folder}/diary.docx", b"")
+            found = self.identify(self.file(f"{folder}/Hero.exe", embedded(game())))
+            self.assertEqual((found.facts["around"], found.facts["left_out"]), ([], ["diary.docx"]), folder)
+        for name, wanted in (("Other/Other.exe", []), ("Other/data.pck", []), ("levels/1.txt", ["levels"])):
+            shutil.rmtree(self.temp / "New", ignore_errors=True)
+            self.file(f"New/{name}", b"")
+            facts = self.identify(self.file("New/Hero.exe", embedded(game()))).facts
+            self.assertEqual(facts["around"], wanted, "a folder with a program is another game's")
+        titled = {"application/config/name": "Hungry games"}
+        self.file("Hungry Games/a.txt", b"")
+        found = self.identify(self.file("Hungry Games/Game.exe", embedded(game(more=titled))))
+        self.assertEqual(found.facts["around"], ["a.txt"], "but this is the game's name")
+
+    def test_the_game_s_name_and_the_folder_s(self):
+        for title, folder, program, same in (
+                ("归途", "归途", "Godot", True), ("归途", "归途 v1.2", "Godot", True), ("夜", "夜", "Godot", True),
+                ("归途", "旅途", "Godot", False), ("归途", "归途", "归途", True), ("夜", "夜晚的照片", "Godot", False),
+                ("Go", "Go", "Go", True), ("Go", "Go v1.2 (win)", "x", True), ("Go", "Good old things", "Go", False),
+                ("Hero", "My Hero 2", "x", True), ("夏の庭", "Hero (2)", "Hero", True), ("夏の庭", "Hero", "x", False),
+                ("Game", "Game stuff", "Game", False), ("New Game Project", "New Game Project", "Game", True),
+                ("Winter", "win", "x", False), ("Hero: One?", "Hero One", "x", True)):
+            self.assertEqual(godot._named(folder, title, program), same, (title, folder, program))
+
+    def test_the_advice_works(self):
+        """When somebody does what the checklist says, the files that were left out are in the app."""
+        def needs(chosen):
+            found = self.identify(chosen)
+            found.app_name = "Hero"
+            return found, {need.id: need for need in godot.needs(found, {})}
+        second = {"Secret.exe": embedded(game(more={"application/config/name": "Secret"}))}
+        for number, (folder, title, exe, more) in enumerate((
+                ("夏日花园", "Hero", "Hero.exe", {}), ("Hero", "Hero", "Hero.exe", second),
+                ("Game", "归途", "Game.exe", {f"{i}.txt": b"" for i in range(41)}), ("Games", "Go", "Game.exe", {}),
+                ("Win", "Hero: One?", "a.exe", {"vcredist_x64.exe": fixtures.exe()}),
+                ("Game", "New Game Project", "Game.exe", {"setup.exe": fixtures.exe()}))):
+            files = {exe: embedded(game(more={"application/config/name": title})), "voices/a.ogg": b"a",
+                     "Read me. First.dat": b"b", **more}
+            for name, data in files.items():
+                self.file(f"{number}/{folder}/{name}", data)
+            with self.subTest(folder, title=title):
+                found, said = needs(self.temp / f"{number}/{folder}/{exe}")
+                self.assertEqual((said["left-out"].status, "files" in said), ("warning", False))
+                self.assertIn("voices", said["left-out"].files)
+                name = re.search("a new folder called “(.*)”, put only the game and these", said["left-out"].summary)[1]
+                for file in (exe, *said["left-out"].files):
+                    (self.temp / f"new/{number}/{name}").mkdir(parents=True, exist_ok=True)
+                    (self.temp / f"{number}/{folder}/{file}").rename(self.temp / f"new/{number}/{name}/{file}")
+                found, after = needs(self.temp / f"new/{number}/{name}")
+                self.assertEqual((after["files"].status, after["files"].files, "left-out" in after),
+                                 ("ready", said["left-out"].files, False))
+        chinese = language.translate(said["left-out"].summary, "zh-Hans")
+        self.assertRegex(chinese, "^游戏旁边的其他文件不会放进 App：Read me. First.dat, voices。.*“New Game Project”.*。$")
+        self.assertNotIn("the game", chinese)
+
+    def test_what_is_opened_beside_the_game(self):
+        """Not every film on the Desktop: macOS would fetch those that are only in iCloud."""
+        hero = self.file("Stuff/Hero.exe", embedded(game()))
+        for name in ("film.mp4", "letter.docx", "noname", "a.zip", "b.exe", "c.pck", "d.x86_64", "e.app/x"):
+            self.file(f"Stuff/{name}", b"x")
+        os.mkfifo(self.temp / "Stuff/pipe.pck")
+        os.mkfifo(self.temp / "Stuff/pipe")
+        (self.temp / "Stuff/link").symlink_to("/nowhere/x")
+        away = self.file("Stuff/away.exe", b"x")
+        os.chflags(away, stat.UF_HIDDEN)  # stands for macOS's own mark, which only macOS can set
+        for folder, wanted in (("Stuff", ["b.exe", "c.pck", "d.x86_64"]), ("Downloads", ["c.pck"])):
+            hero.parent.rename(self.temp / folder)
+            hero = self.temp / folder / "Hero.exe"
+            with mock.patch.object(godot, "IN_ICLOUD", stat.UF_HIDDEN), \
+                    mock.patch.object(godot, "Pack", wraps=Pack) as opened:
+                facts = self.identify(hero).facts
+            self.assertEqual([call[0][0].name for call in opened.call_args_list], ["Hero.exe", *wanted])
+            self.assertEqual(facts["unreadable"], ["link", "pipe", "pipe.pck"] if folder == "Stuff" else [])
+
+    def test_files_that_cant_be_read_beside_the_game(self):
+        """They are left out, and the checklist says so. Before, they stopped the whole conversion."""
+        exe = self.file("Hero/Hero.exe", embedded(game()))
+        (self.temp / "Hero/latest").symlink_to("/nowhere/x")
+        closed = self.file("Hero/closed.txt", b"x")
+        closed.chmod(0)
+        self.file("Hero/open.txt", b"x")
+        found = self.identify(exe)
+        said = {need.id: need for need in godot.needs(found, {})}
+        self.assertEqual((said["files"].files, said["unreadable"].files, said["unreadable"].status),
+                         (["open.txt"], ["closed.txt", "latest"], "warning"))
+        self.assertTrue((self.build(exe).macos / "open.txt").is_file())
+
+    def test_names_that_the_program_would_have(self):
+        """The app's program, and the pack that is named after it, get another name than what the game brings."""
+        for name, program in (("Hero/a.txt", "Godot"), ("Hero.pck", "Godot"), ("hero", "Hero")):
+            exe = self.file("Hero/Hero.exe", embedded(game()))
+            self.file(f"Hero/{name}", pack({"a.txt": b"x"}))
+            app = self.build(exe, name="Hero")
+            self.assertEqual((app.executable, (app.resources / f"{program}.pck").is_file()), (program, True), name)
+            there = app.macos / name
+            self.assertEqual(there.read_bytes()[:4] == b"GDPC", name != "hero", name)
+            shutil.rmtree(app.path)
+            shutil.rmtree(exe.parent)
 
     def test_damaged_files_are_a_warning(self):
         data = embedded(game(a___txt=b"0123456789"))

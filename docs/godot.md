@@ -105,16 +105,34 @@ sorts what is there:
 | | What | In the app |
 |---|---|---|
 | `beside` | `override.cfg`; packs without a project of their own, or with this game's title | always |
-| `around` | everything else, when the folder is surely this game's own | yes; the checklist lists it |
-| `left_out` | the same, when the folder has another name | no; the checklist says what to do if the game needs it |
+| `around` | everything else, when the folder is this game's own | yes; the checklist names it (`ready`) |
+| `left_out` | the same, when it isn't, or when that can't be told | no; a warning names it, also in the report, and says what to do |
+| `unreadable` | links that lead nowhere, files that macOS doesn't let us read | no; a warning names them |
 
-The folder is the game's own when it is named like the title, the program or the pack (one name in the other) or has a
-name that says nothing (`Game`, `win64`), holds no other program or game, isn't Desktop, Downloads or the like, and has
-at most 40 other files and folders. Never taken: programs and libraries of any system, read-me files, licences.
+Whose folder is it?
+
+- **Named like the game** (title, program or pack; one name may be in the other): the game's own, unless there is a
+  second game: a program with another pack, for any system, or with another version of this one. A helper program, the
+  same game a second time, an add-on, or many files change nothing. Two characters are enough for a name (`归途`), but a
+  Latin one of two letters has to be the first word (`Go v1.2`, not `Good old things`), and names that say nothing
+  (`Game`) only count when they are the whole title.
+- **A name that says nothing** (`Game`, `win64`): the game's own, unless there is any other program or pack with a title
+  of its own, a folder with a program or a pack in it, or more than 40 other files and folders.
+- **A folder for all games** (`Games`, `游戏`) or any other name: not the game's.
+- **Desktop, Downloads and the like**: only `override.cfg` and packs are looked at, and nothing is said about the rest.
+
+Whoever follows the advice (a new folder with the name that the checklist gives, with only the game and these files) gets
+all of them into the app; `test_the_advice_works` does that for every reason. Never taken: programs and libraries of any
+system, read-me files, licences.
+
+Only files that can hold a pack are opened (`.pck`, `.exe`, Godot's endings for Linux programs), and none that is still
+in iCloud: macOS would fetch it. When a folder beside the game has the name of the app's program, or a pack that of its
+pack, the program is called `Godot` instead. (A file with that name is the game's Linux program and stays out.)
 
 **More than one game** in a folder is an error that names the packs: different titles, but also two programs whose packs
 have the same title and different content (an old and a new version, the demo). One pack for two kinds of processors
-(`Game.x86_32.exe`, `Game.x86_64.exe`) is one game.
+(`Game.x86_32.exe`, `Game.x86_64.exe`) is one game. A pack without a program, beside one that has its game, is an add-on
+and no second game, whatever its title is: Godot's exporter writes a project into such a pack, too.
 
 ## Saves
 

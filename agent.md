@@ -23,6 +23,10 @@ things work is in `docs/`.
 - **A backend that says "incomplete" ends the search.** The backends after it aren't asked, and no folder below is looked
   at. NW.js's files beside an RPG Maker VX Ace game, or above any other, hid the game that way. Say so only when nothing
   else is there.
+- **Advice has to work when somebody follows it to the letter.** "Give the folder the game's name" was said to people
+  whose folder had that name already. A test now does what the checklist says and checks that it helped.
+- **Looking into a file can fetch it from iCloud.** A Desktop can hold hundreds of files whose names alone are on this
+  Mac (`st_flags` says so). Choose by the name which ones are worth opening.
 - **Copies are often incomplete, or there are two of them.** A download that broke off, only the engine without the
   data, an old and a new version in one folder: say which file is missing, and let the user choose between two.
 
