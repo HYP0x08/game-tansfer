@@ -231,7 +231,11 @@ class UnityTests(unittest.TestCase):
             "[inspect] Looking at the game", "[code] Translating",
             "[tools] Downloading Unity 2021.3.5f1's Mac player, Mac Build Support (Mono), once for this Unity version",
             "[video] Preparing (about a minute)", "[boot_test] Starting it (a window opens)",
-            "[boot_test] It has started", "[boot_test] Graphics effects (passed): All work.", "[boot_test] Test start (passed): It ran."])
+            "[boot_test] It has started", "[boot_test] Graphics effects (passed): All work.",
+            "[boot_test] Test start (passed): It ran."])
+        what = "Making the Mac video effect with Unity 2021.3.5f1 (once per Unity version, usually a few minutes)"
+        for so_far in "less than a minute", "3 min":  # as game-porter writes it (_so_far)
+            self.assertNotRegex(translate(f"{what}: {so_far} so far", "zh-Hans"), "minute|min ")
 
     def test_what_happened_to_the_saves_is_said_on_the_command_line(self):
         for number, there in enumerate((False, True)):
