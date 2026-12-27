@@ -65,6 +65,7 @@ if mode.startswith("failed "):
 if mode == "crash":
     print("Traceback: boom", file=sys.stderr); sys.exit(1)
 if mode == "late": time.sleep(0.5)
+if mode == "whole": signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGINT])  # from here on it's made and reported
 app = out / "MyGame.app/Contents"
 (app / "Resources/Data").mkdir(parents=True)
 (app / "Resources/Data/app.info").write_text("ACME\\nMy Game\\n")
@@ -420,6 +421,45 @@ class UnityTests(unittest.TestCase):
         self.assertEqual((report["result"], self.events[-1]["app"]), ("built", str(self.out / "MyGame.app")))
         self.assertEqual(self.events[-1]["saves"]["folder"], "~/Library/Application Support/ACME/My Game")
         self.nothing_runs()
+
+    def test_cancelling_before_every_line(self):
+        """The app is there and that is said, or neither. Nothing goes on in either case."""
+        (self.data / "mode").write_text("whole")
+        game, said, step, came, seen = unity.inspect(Source(self.data)), self.tmp / "said", 0, True, set()
+
+        def action():
+            said.write_text("cancelled")
+            said.write_text(unity.convert(game, self.out, lambda event: None, lambda text: None)["result"])
+        while came:
+            step += 1
+            shutil.rmtree(self.out, ignore_errors=True)
+            self.out.mkdir()
+            came = fixtures.stopped(action, step, functions={"_run", "convert", "pass_on", "stop"})
+            running = subprocess.run(["pgrep", "-f", str(self.out)], capture_output=True, text=True).stdout
+            seen.add((said.read_text(), (self.out / "MyGame-report.json").exists(), running))
+        self.assertGreater(step, 30)
+        self.assertEqual(seen, {("cancelled", False, ""), ("built", True, "")})
+
+    @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
+    def test_cancelling_while_a_package_is_added(self):
+        """game-porter gets the time to remove what it has unpacked, also when the app asks a second time."""
+        (self.tmp / "unity/converter/gameport/preflight.py").write_text(
+            "import os, sys, time\nos.mkdir(sys.argv[3])\ntry: time.sleep(60)\n"
+            "except KeyboardInterrupt: time.sleep(1); os.rmdir(sys.argv[3])\n")
+        env = dict(os.environ, GAMETRANSFER_UNITY_PYTHON=str(NEWER_PYTHON), PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONPATH=str(Path(convert.__file__).parents[1]))
+        half, until = self.tmp / "half", time.monotonic() + 20
+        proc = subprocess.Popen([sys.executable, "-m", "gametransfer.preflight", "--install-package", "unity_player",
+                                 str(half), "--json"], env=env, text=True, stdout=subprocess.PIPE)
+        self.addCleanup(proc.stdout.close)
+        while not half.is_dir() and proc.poll() is None and time.monotonic() < until:
+            time.sleep(0.05)
+        for number in signal.SIGINT, signal.SIGTERM:
+            proc.send_signal(number)
+            time.sleep(0.1)
+        self.assertEqual(json.loads(proc.stdout.read()), {"ok": False, "error": "Stopped."})
+        self.assertEqual(proc.wait(timeout=20), 2)
+        self.assertFalse(half.exists())
 
     def test_cancelling_when_it_hangs(self):
         with mock.patch("gametransfer.engines.unity.STOP_WITHIN", 0.5), self.assertRaises(KeyboardInterrupt):

@@ -27,6 +27,9 @@ game: { engine "godot|rpgmaker-mv|rpgmaker-mz|nwjs|rpgmaker-xp|rpgmaker-vx|rpgma
 
 `preflight --install-package <kind> <file> --json`: as in game-porter; the kinds come from `requirements[].action.kind`.
 
+After a cancel (SIGINT, SIGTERM or SIGHUP) both answer `{"ok": false, "error": "Stopped."}` with exit code 2. A package
+that was being unpacked is removed first, which can take a few seconds.
+
 ## convert `<game> <output folder> --progress-json`
 
 Without an output folder it is the current one.

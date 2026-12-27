@@ -318,6 +318,13 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   7 hung, got lost or came out as "cannot release un-acquired lock". Block the signal while the pool works
   (`signal.pthread_sigmask`), ask for it in between (`signal.sigpending`), and take every error after a cancel for the
   cancel. game-porter's `gameport/cancel.py` does that.
+- **After Ctrl-C, `subprocess.run` gives a program a quarter of a second, then kills it.** What it has begun stays: up to
+  1 GB of a half unpacked Mac player, and macOS's `pkgutil` went on writing. A program that has to clean up needs `Popen`,
+  a SIGINT of its own, and time (`_run` in `engines/unity.py`).
+- **A cancel after the end is too late.** The Unity bridge looked for what was left running when the app was finished. A
+  cancel in that tenth of a second was reported as "cancelled", and the next conversion found the app in its way.
+- **Test a cancel through the whole chain, not only in each part.** game-porter had passed 2,000 of them. Through this
+  project's own command 6 of 132 went wrong, all in the bridge between the two.
 - **The workers of a process pool outlive a parent that was killed**, and wait for work for ever. Each needs a thread that
   waits for the parent's end (`multiprocessing.parent_process().join()`).
 - **Replacing a file takes two renames, and a cancel can come between them.** Then the old one is gone and the new one

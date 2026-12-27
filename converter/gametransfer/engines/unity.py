@@ -12,9 +12,10 @@ import shlex
 import signal
 import subprocess
 import threading
+from contextlib import suppress
 from pathlib import Path
 
-from .. import boot, paths, python
+from .. import boot, cancel, paths, python
 from ..detect import some
 from ..language import remember, translate
 from ..model import Action, Game, InputError, Need, SaveSpec, ToolError
@@ -168,15 +169,47 @@ def _command(module, *args, il2cpp=False):
     return [interpreter, "-m", f"gameport.{module}", *map(str, args)], str(root / "converter")
 
 
-def _answer(command, folder, timeout=600):
+def _run(command, folder, output, messages, meanwhile):
+    """Run game-porter. output and messages read what it writes to stdout and stderr, in threads of their own.
+    meanwhile(process) waits for its end; after a cancel or an error in there it gets the time to remove what it made."""
+    proc, readers = None, []
     try:
-        done = subprocess.run(command, cwd=folder, env=_environment(), capture_output=True, text=True, timeout=timeout)
+        with cancel.later():  # or it could go on without anyone knowing of it
+            proc = subprocess.Popen(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                                    errors="replace", start_new_session=True)
+            for read, stream in (output, proc.stdout), (messages, proc.stderr):
+                reader = threading.Thread(target=read, args=(stream,), daemon=True)
+                reader.start()
+                readers.append((reader, stream))
+        meanwhile(proc)
+    except BaseException:
+        if proc:
+            proc.send_signal(signal.SIGINT)
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(STOP_WITHIN)
+        raise
+    finally:
+        with cancel.later():
+            if proc:
+                boot.stop(proc)  # when it doesn't react, and for whatever it has left running
+            for reader, stream in readers:
+                reader.join(timeout=5)
+                if not reader.is_alive():
+                    stream.close()
+
+
+def _answer(command, folder, timeout=600):
+    said = {"out": "", "err": ""}
+    try:
+        _run(command, folder, lambda stream: said.update(out=stream.read()),
+             lambda stream: said.update(err=stream.read()), lambda proc: proc.wait(timeout))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ToolError("The Unity converter didn't answer.", str(exc)) from None
     try:
-        return json.loads(done.stdout)
+        return json.loads(said["out"])
     except ValueError:
-        raise ToolError("The Unity converter stopped unexpectedly.", (done.stderr or done.stdout)[-3000:]) from None
+        raise ToolError("The Unity converter stopped unexpectedly.", (said["err"] or said["out"])[-3000:]) from None
 
 
 def preflight(game):
@@ -222,10 +255,10 @@ def convert(game, output, emit, log, boot_test=True, allow_missing=False):
                                il2cpp=game.facts["backend"] == "il2cpp")
     events, last, done = queue.SimpleQueue(), [], None
 
-    def results():  # in a thread, like the messages: a cancel can't make it lose the line that it is just reading
+    def results(stream):  # a cancel can't make it lose the line that it is just reading
         nonlocal done
         try:
-            for line in proc.stdout:
+            for line in stream:
                 try:
                     event = dict(json.loads(line))
                 except (ValueError, TypeError):
@@ -238,38 +271,24 @@ def convert(game, output, emit, log, boot_test=True, allow_missing=False):
         finally:
             events.put(None)
 
-    def messages():
-        for line in proc.stderr:
+    def messages(stream):
+        for line in stream:
             last.append(line.rstrip("\n"))
             del last[:-40]
             if not ECHO.match(line):
                 text = line.rstrip("\n")
                 log(translate(f"Warning: {text[9:]}") if text.startswith("warning: ") else text)
-    readers = [threading.Thread(target=read, daemon=True) for read in (results, messages)]
-    proc = subprocess.Popen(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                            start_new_session=True)
-    try:
-        for reader in readers:
-            reader.start()
+
+    def pass_on(proc):
         for event in iter(events.get, None):
             emit(event)
         proc.wait()
-    except BaseException as exc:  # cancelled: it removes what it made, then sends its "done"
-        proc.send_signal(signal.SIGINT)
-        try:
-            proc.wait(STOP_WITHIN)
-            readers[0].join(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
-        if not isinstance(exc, KeyboardInterrupt) or not done or done.get("result") != "built":
+    try:
+        _run(command, folder, results, messages, pass_on)
+        cancel.no_more()
+    except KeyboardInterrupt:
+        if not done or done.get("result") != "built":
             raise  # else the app was finished already
-    finally:
-        boot.stop(proc)  # when it doesn't react, and for whatever it has left running
-        for reader, stream in zip(readers, (proc.stdout, proc.stderr)):
-            reader.join(timeout=5)
-            if not reader.is_alive():
-                stream.close()
     if done is None:
         raise ToolError("The Unity converter stopped unexpectedly.", "\n".join(last))
     return done

@@ -104,6 +104,8 @@ game's own code (`gameport/inspect_game.py`). What people are told depends on wh
 - A cancel can come between any two steps, also inside Python's own library, where it can hang, get lost or turn into
   another error. `gameport/cancel.py` lets it wait where something mustn't be cut in two, and only the first one counts.
   None of more than 2,000 cancels at random moments and lines hung or got lost.
+- The bridge (`engines/unity.py`) passes a cancel on as one SIGINT and gives game-porter a minute to clean up, also when
+  a downloaded package is being added. Once game-porter has said that the app is built, a cancel comes too late.
 - The programs that translate shaders end with the converter, also after a crash or "Force Quit".
 - HLSLcc can run for ever on a damaged shader. It has a minute for each; then that one is left out.
 - A full disk is named as such, whichever program ran into it.

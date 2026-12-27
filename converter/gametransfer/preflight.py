@@ -9,7 +9,7 @@ import subprocess
 import sys
 import traceback
 
-from . import detect, saves
+from . import cancel, detect, saves
 from .cli import command, parser, typed
 from .language import any_terminal, print_json, translate
 from .model import InputError, Need, TransferError
@@ -100,13 +100,17 @@ def main(argv=None):
     if args.game and args.install_package:
         ap.error("give a game, or --install-package KIND FILE")
     any_terminal()
+    cancel.on_signals()
     try:
         out = install_package(*args.install_package) if args.install_package else preflight(args.game)
     except TransferError as exc:
         out = {"ok": False, "error": str(exc)}
+    except KeyboardInterrupt:
+        out = {"ok": False, "error": "Stopped."}
     except Exception as exc:  # whatever it is, the app has to get an answer
         traceback.print_exc()
         out = {"ok": False, "error": f"Something unexpected went wrong: {type(exc).__name__}: {exc}"}
+    cancel.no_more()
     if args.json:
         print_json(out)
     else:
