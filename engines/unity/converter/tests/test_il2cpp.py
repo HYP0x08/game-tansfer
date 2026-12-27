@@ -197,14 +197,18 @@ class PehostRuntimeTests(unittest.TestCase):
     program (pehost_*_test.c) that prints "N checks, F failed"."""
 
     def run_c_test(self, name, make_args=lambda tmp: [], link=(), included=None):
-        """included: the runtime source the test includes itself, for its static functions."""
+        """included: the runtime source the test includes itself, for its static functions. lib.c and picture.c, which
+        call the DLL's il2cpp exports, are left out."""
         src = il2cpp.PEHOST / "src"
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             subprocess.run([sys.executable, il2cpp.PEHOST / "tools/gen_bridges.py", src, tmp], check=True,
                            capture_output=True)
+            names = {n for f in ("lib.c", "picture.c") for n in re.findall(r"\bAPI_il2cpp_\w+", (src / f).read_text())}
+            names |= {f"API_il2cpp_{n}" for n in re.findall(r"\bIL2CPP\((\w+)", (src / "picture.c").read_text())}
+            (tmp / "api_index.h").write_text(f"enum {{ {', '.join(sorted(names))} }};\n")
             exe = tmp / name
-            runtime = [s for s in sorted(src.glob("*.c")) if s.name not in ("main.c", "lib.c", included)]
+            runtime = [s for s in sorted(src.glob("*.c")) if s.name not in ("main.c", "lib.c", "picture.c", included)]
             build = subprocess.run(
                 ["clang", *il2cpp.RUNTIME_FLAGS, "-I", il2cpp.LIFT / "rt", "-I", src, "-I", tmp, *runtime,
                  Path(__file__).parent / f"{name}.c", "-lffi", *link, "-o", exe], capture_output=True, text=True)
@@ -271,10 +275,17 @@ class PehostRuntimeTests(unittest.TestCase):
         """Finding lifted functions by address, exports that run on their own, and an exception from a Mac function
         reaching the DLL code that called it (il2cpp_raise_exception), through the calls in between (lib.c,
         native.c)."""
-        with tempfile.TemporaryDirectory() as tmp:  # lib.c's list of il2cpp exports: none of them called here
-            names = sorted(set(re.findall(r"\bAPI_\w+", (il2cpp.PEHOST / "src/lib.c").read_text())))
-            Path(tmp, "api_index.h").write_text(f"enum {{ {', '.join(names)} }};\n")
-            self.run_c_test("pehost_calls_test", link=("-I", tmp))
+        self.run_c_test("pehost_calls_test", link=(il2cpp.PEHOST / "src/picture.c",))
+
+    def test_stopping_threads_for_the_collector(self):
+        """A thread that is stopped goes on with what it waits for in the kernel (CoreAudio's never recovered from
+        less), and the collector finds the values in its registers (k32_thread.c)."""
+        self.run_c_test("pehost_threads_test")
+
+    def test_the_picture_chosen_at_the_start(self):
+        """The question as the game starts, and the 3D drawn smaller only while the render pipeline draws
+        (picture.c)."""
+        self.run_c_test("pehost_picture_test", link=("-framework", "AppKit"), included="picture.c")
 
     def test_calls_of_engine_functions(self):
         """The Mac player's functions get the DLL's arguments and give back their results, with and without libffi

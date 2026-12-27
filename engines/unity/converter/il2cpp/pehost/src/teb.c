@@ -114,6 +114,8 @@ void ph_thread_detach(void) {
             teb->fls[i] = NULL;
             GCALL(ph_fls_callbacks[i], v);
         }
+    extern void ph_thread_over(ph_thread *t);
+    ph_thread_over(teb->thread);
 #if PH_X86
     uint64_t zero = 0;
     __asm__ volatile("movq %0, %%gs:0x30" ::"r"(zero) : "memory");

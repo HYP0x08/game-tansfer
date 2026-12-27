@@ -7,7 +7,7 @@ lifted code (ph_api in lib.c). Every il2cpp API parameter is an integer, a point
 here: a float or a struct by value stops the generator), so arguments pass through as 64-bit values; return values
 are converted to their declared C type, since Apple's ABI expects bool and 8/16-bit returns extended by the callee.
 
-Functions listed in MANUAL are written by hand in lib.c (paths to convert, icalls to record).
+Functions listed in MANUAL are written by hand in lib.c (paths to convert, icalls to record, the picture to choose).
 """
 import re
 import sys
@@ -16,6 +16,7 @@ from pathlib import Path
 MANUAL = {
     "il2cpp_set_data_dir", "il2cpp_set_config_dir", "il2cpp_set_temp_dir", "il2cpp_set_config",
     "il2cpp_set_commandline_arguments", "il2cpp_add_internal_call", "il2cpp_set_find_plugin_callback",
+    "il2cpp_init", "il2cpp_runtime_invoke",
 }
 
 SCALARS = {  # declared type -> C type of the export

@@ -153,6 +153,20 @@ What remains is the graphics chip's own code, made per combination of shaders, p
 
 Tests: `python3 -m unittest tests.test_shader_library` (the archive, and that a conversion puts it in the app); `tests.test_il2cpp` reads one with pehost.
 
+### A choice of picture
+
+On a big screen the graphics chip sets the frame rate, and little but drawing fewer pixels helps it: at 2560×1440 on an M4 and without vertical sync, NatsunoAto makes 73 frames per second in one room and 23 in front of the kitchen's glass. With the 3D at 75% of the width and height it makes 102 and 43. With vertical sync a frame waits for the screen, so less of that shows: on a 100 Hz screen five places go from 66, 64, 56, 65 and 23 to 79, 67, 71, 67 and 43. Unity's Universal Render Pipeline can draw that way by itself, with AMD's FSR 1.0 to enlarge and sharpen the picture, but games made for Windows PCs rarely offer it.
+
+It changes the picture, so the player decides. Each time the app starts, it asks for *Original*, as the game draws it, or *Smoother*. Return takes the last answer, the first time Original, which leaves everything as it is. pehost's `src/picture.c` asks and does it:
+
+- Menus and text drawn over the picture keep the screen's size, and so do cameras that draw into a texture. What is part of the 3D, such as a phone in the character's hand, is drawn smaller and enlarged with it.
+- The game never sees the other size: the two settings are changed only while the pipeline draws a frame.
+- In three still views of NatsunoAto the enlarged picture is 33 to 39 dB (PSNR) from the original, with 10 to 28% more fine detail from the sharpening.
+
+`picture.py` decides whether the app asks. It does for an IL2CPP game whose files have the shaders FSR needs, translated: a build can leave out variants its makers didn't use, and Unity then takes the nearest one, which shows wrong colours. `GamePorterSmallerPicture` in the app's `Info.plist` has the size and makes it ask; `PEHOST_PICTURE=original` or `smaller` answers for the player, as in the boot test. In test mode the last answer isn't remembered: its sandbox keeps the app from saving preferences.
+
+Tests: `python3 -m unittest tests.test_picture` (which games get the choice); `tests.test_il2cpp` asks the question with AppKit, without showing it, and draws with a made-up engine.
+
 Windows known folders (`SHGetKnownFolderPath`) map where a Mac Mono build of the game would look: AppData to `~/.config`, LocalAppData to `~/.local/share`, Documents to `~`.
 
 **Tried so far:** Lantern Run (28,997 functions, about a minute to convert, passes its 69-check playthrough) and Vampire Survivors (a 158 MB `GameAssembly.dll` with about 367,000 functions; it starts, connects to Steam and renders on Metal). An instruction or Windows function that isn't covered yet stops the game with a message that names it. `python3 -m unittest tests.test_il2cpp` covers inspection, the template, the tool checks, the lifter report, the boot test's log lines and, when the lifter is set up, the translated instructions.

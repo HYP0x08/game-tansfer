@@ -5,10 +5,12 @@
 
 Writes <output>/<Name>.app, <Name>-test-mode/, <Name>-report.json and <Name>-report.md. The input is never
 modified and nothing existing is overwritten (except the reports of an earlier run that made no app). Steps:
-inspect -> tools -> the packages the game needs (preflight.py) -> (IL2CPP: translate GameAssembly.dll into an arm64 GameAssembly.dylib, il2cpp.py) -> convert shaders -> graphics API -> Mac-only engine shaders (for a game with videos: made once
-per Unity version by the user's Unity, video_shader.py; --no-unity skips that) -> game adapters -> sounds that drop out
-at every repeat (sound_loops.py) -> shader check (IL2CPP: its compiled programs go into the app, shader_library.py) ->
-assemble + sign -> boot test and test mode (validate.py) -> report.
+inspect -> tools -> the packages the game needs (preflight.py) -> (IL2CPP: translate GameAssembly.dll into an arm64
+GameAssembly.dylib, il2cpp.py) -> convert shaders (IL2CPP: whether the app can offer a smaller picture, picture.py) ->
+graphics API -> Mac-only engine shaders (for a game with videos: made once per Unity version by the user's Unity,
+video_shader.py; --no-unity skips that) -> game adapters -> sounds that drop out at every repeat (sound_loops.py) ->
+shader check (IL2CPP: its compiled programs go into the app, shader_library.py) -> assemble + sign -> boot test and
+test mode (validate.py) -> report.
 A game whose Mac Steam or FMOD package is missing, or that needs something with no Mac version (Wwise, anti-cheat, ...),
 stops at the package check, before the slow steps: "failed" when there is something to add, else "unsupported".
 --allow-missing-packages converts it without those parts.
@@ -38,7 +40,8 @@ import time
 import traceback
 from pathlib import Path
 
-from . import bootconfig, bundle, cinematics, fmod, il2cpp, preflight, shader_library, sound_loops, steam, validate
+from . import (bootconfig, bundle, cinematics, fmod, il2cpp, picture, preflight, shader_library, sound_loops, steam,
+               validate)
 from .video_shader import MAC_VIDEO_SHADER, VideoShaderError, build_video_shader, cached_video_shader
 from .assemble import Template, TemplateError, app_identity, assemble
 from .gfxapi import GraphicsApiError, patch_graphics_api
@@ -274,6 +277,7 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
         replacements, added = {}, {}
         shader_tree, cs_tree = layouts.release_tree(48), compute_tree(layouts)
         totals = {"files": 0, "shaders": 0, "dropped": [], "detail": [], "compute": 0, "compute_failed": []}
+        enlarging = {}  # the shaders a smaller picture needs (picture.NEEDS) -> the converted files that have them
         # the shader check compiles every translated Metal program; collected only when it can run
         sources = validate.MetalSources(work / "metal-sources") if shader_check and gpu["state"] == "ok" else None
         # packed data (data.unity3d): its changed serialized files are taken out one by one (work/packed), converted
@@ -309,6 +313,8 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                 totals["compute_failed"] += [f"{r['compute_shader']}: {r['kernel']} ({r['reason']})" for r in result
                                              if r["result"] == "failed" and "compute_shader" in r]
                 for r in result:
+                    if r.get("shader") in picture.NEEDS and r["result"] == "converted" and not bundle.is_unityfs(out):
+                        enlarging.setdefault(r["shader"], []).append(out)
                     for d in r.get("dropped", []):
                         totals["dropped"].append(
                             f"{r['shader']}: {d['stage']} {' '.join(d['keywords'])} ({d['reason']})")
@@ -321,6 +327,14 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
         for failed in totals["compute_failed"]:
             report["warnings"].append(f"Compute shader not translated, left for Windows only: {failed}. The game "
                                       "reports its kernels as missing on the Mac.")
+
+        info = {}
+        if is_il2cpp:  # pehost does it
+            lacking = picture.missing(enlarging, shader_tree)
+            if not lacking:
+                info[picture.INFO_KEY] = picture.SCALE
+            step("smaller_picture", offered=not lacking, **({"missing": lacking} if lacking else
+                                                            {"scale": picture.SCALE}))
 
         stage("graphics_api", "Switching the game's graphics to Metal", 0.62)
         if (data / "globalgamemanagers").is_file():
@@ -467,7 +481,7 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                 raise FileExistsError(f"{p} already exists; choose another output folder or move it away.")
         run["created"].append(app)
         manifest = assemble(data, template, app, replacements, added, progress=assembling, launcher=launcher,
-                            plugins=plugins or None, info_env=info_env, frameworks=frameworks)
+                            plugins=plugins or None, info_env=info_env, frameworks=frameworks, info_entries=info)
         dropped = sorted(k for k, v in manifest["files"].items() if isinstance(v, str))
         step("assemble", app=str(app), files=len(manifest["files"]), dropped=dropped)
         for p in profile["native_plugins"]:

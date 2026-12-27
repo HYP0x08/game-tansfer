@@ -101,7 +101,7 @@ class PackTests(unittest.TestCase):
 class ConvertTests(unittest.TestCase):
     """convert(): the shader check writes the libraries, and the app gets them."""
 
-    def convert(self, unity="2022.3.22f1", backend="il2cpp", compiles=True, **options):
+    def convert(self, unity="2022.3.22f1", backend="il2cpp", compiles=True, shaders=(), **options):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
@@ -121,7 +121,7 @@ class ConvertTests(unittest.TestCase):
             for text in ("one", "two"):
                 if sink:
                     sink(text, {"shader": "S/One", "subshader": 0, "pass": 0, "stage": "progVertex", "keywords": []})
-            return []
+            return [{"shader": name, "result": "converted"} for name in shaders]
 
         def check_shaders(sources, gpu, progress=None, tool=None, arguments=()):
             seen["arguments"] = list(arguments)
@@ -133,6 +133,7 @@ class ConvertTests(unittest.TestCase):
 
         def assemble(win_data, template, app, replacements, added, **kw):
             seen["added"] = {name: read(path) for name, path in added.items()}
+            seen["info_entries"] = kw["info_entries"]
             return {"files": {}, "bundle_identifier": "local.gameporting.co.game"}
 
         with mock.patch.multiple(conv, inspect=mock.Mock(return_value=profile), blockers=mock.Mock(return_value=[]),

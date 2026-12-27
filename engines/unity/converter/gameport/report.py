@@ -297,6 +297,11 @@ def _built(report, p, game):
                    f"{'it starts and ends' if len(loops) == 1 else 'they start and end'} with silence, so a sound that "
                    f"repeats (rain, a fan, music) drops out for up to {max(gap / 1000, 0.1):.1f} seconds every time, "
                    "on Windows too. Now it goes on without a break.")
+    picture = steps.get("smaller_picture") or {}
+    if picture.get("offered"):
+        did.append("Added a choice of picture. Each time the game starts it asks for one: Original, as the game draws "
+                   f"it, or Smoother, with the 3D drawn at {picture['scale']:.0%} of the size, then enlarged and "
+                   "sharpened, for more frames per second.")
     if steps.get("launcher"):
         did.append("Added a small starter so the game's built-in videos play wherever the app is kept: when the "
                    "app's path has a space or another special character, it starts the game through a link with a "

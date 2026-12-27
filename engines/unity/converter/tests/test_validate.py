@@ -196,6 +196,7 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('"/usr/bin/sandbox-exec" "-D" "REAL_HOME=$real_home" "-D" "APP=$app" "-D" "TEST_DIR=$here" '
                       '"-f" "$here/protect-saves.sb" "$exe" "-logFile" "$log" "-screen-fullscreen" "0" '
                       '"-screen-width" "1280" "-screen-height" "720"', text)
+        self.assertNotIn("PEHOST_PICTURE", text)  # a player is there to answer
         self.assertNotIn("/Users/", text)
         self.assertNotIn("/tmp", text)
 
@@ -482,7 +483,8 @@ exec "$@"
 """
 GAME_HEAD = """#!/bin/sh
 echo $$ > "$HOME/pid"
-echo "HOME=$HOME CFFIXED_USER_HOME=$CFFIXED_USER_HOME AVOID=$__CFPREFERENCES_AVOID_DAEMON" > "$HOME/env.txt"
+echo "HOME=$HOME CFFIXED_USER_HOME=$CFFIXED_USER_HOME AVOID=$__CFPREFERENCES_AVOID_DAEMON PICTURE=$PEHOST_PICTURE" \
+  > "$HOME/env.txt"
 """
 GAMES = {
     "good": GAME_HEAD + "mkdir -p \"$HOME/Library/Application Support/local.gameporting.co.game\"\n"
@@ -531,7 +533,7 @@ class BootRunTests(unittest.TestCase):
         self.assertEqual(rec["environment"]["gpu"], "Fake GPU")
         home = test_dir / "boot-test/home"
         self.assertEqual((home / "env.txt").read_text().split(),
-                         [f"HOME={home}", f"CFFIXED_USER_HOME={home}", "AVOID=1"])
+                         [f"HOME={home}", f"CFFIXED_USER_HOME={home}", "AVOID=1", "PICTURE=original"])
         self.assertEqual(rec["home_files"], ["Library/Application Support/local.gameporting.co.game/save.dat",
                                              "env.txt", "pid"])
         self.assertEqual(rec["saved_in"], ["~/Library/Application Support/local.gameporting.co.game", "~/env.txt",

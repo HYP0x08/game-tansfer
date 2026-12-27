@@ -174,7 +174,7 @@ def datapath_links(win_data, contents):
 
 
 def assemble(win_data, template, app, replacements=None, added=None, progress=None, launcher=None,
-             plugins=None, info_env=None, frameworks=None):
+             plugins=None, info_env=None, frameworks=None, info_entries=None):
     """Build `app` (must not exist). replacements/added map Data-relative paths to files. launcher: the launcher
     binary to start the app with (install_launcher), or None. plugins: optional dict mapping PlugIns-relative
     names (e.g. "steam_api64.bundle") to source files or bundle directories to install in Contents/PlugIns/; a
@@ -182,6 +182,7 @@ def assemble(win_data, template, app, replacements=None, added=None, progress=No
     info_env: optional dict of environment variables to merge into Info.plist's LSEnvironment.
     frameworks: optional dict of file names to files for Contents/Frameworks/ (an IL2CPP game's GameAssembly.dylib
     and GameAssembly.dll).
+    info_entries: optional dict of further entries for Info.plist.
     Returns the manifest.
     progress(what, done, total) is called before each file ("copy", files done so far) and before signing ("sign")."""
     progress = progress or (lambda what, done, total: None)
@@ -215,6 +216,7 @@ def assemble(win_data, template, app, replacements=None, added=None, progress=No
         env = dict(info.get("LSEnvironment") or {})
         env.update({str(k): str(v) for k, v in info_env.items()})
         info["LSEnvironment"] = env
+    info.update(info_entries or {})
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))
     if launcher:
         install_launcher(app, launcher)

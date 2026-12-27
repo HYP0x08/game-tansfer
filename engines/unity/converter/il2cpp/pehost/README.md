@@ -32,6 +32,7 @@ This repository has no build script for the two test programs, because the check
 | `PEHOST_LIFT_REPORT=1` | bench: count the lifted functions that ran, fallbacks and calls into unlifted code |
 | `PEHOST_TIMEOUT=N` | test programs: stop after N seconds (default 120) |
 | `LIFT_TSO=0` | arm64 builds: plain loads and stores instead of x86 memory ordering |
+| `PEHOST_PICTURE=original\|smaller` | dylib: the picture to draw, without asking the player |
 | `PEHOST_SHADERS=off\|path` | dylib: leave out the app's ready-made shader libraries, or use another archive |
 | `PEHOST_DLL=path`, `PEHOST_SYMBOLS=file` | dylib: the Windows DLL (default: `GameAssembly.dll` beside the dylib); symbol map for reports |
 
@@ -41,7 +42,7 @@ This repository has no build script for the two test programs, because the check
 |---|---|
 | `src/pehost.h` | Windows types, the stand-in registry (`WIN(dll, ret, name, params...)`), `GCALL`, shared declarations |
 | `src/main.c` | Test programs: startup, `il2cpp_init`, the managed checks |
-| `src/lib.c` | Dylib: lazy start on the first `il2cpp_*` call, player-thread adoption, guest stacks carved from player stacks, exports that need neither (`run_leaf`), the hand-written exports (paths, icall registration) |
+| `src/lib.c` | Dylib: lazy start on the first `il2cpp_*` call, player-thread adoption, guest stacks carved from player stacks, exports that need neither (`run_leaf`), the hand-written exports (paths, icall registration, the picture) |
 | `src/foreign.c` | arm64: DLL code calling Mac code; icall signatures from the DLL's metadata, each called the quickest way its signature allows (`plan`; libffi for structs by value); integer calls for callbacks |
 | `src/pe.c` | PE loader (relocation, imports, TLS), symbols from `tools/pdb_symbols.py` |
 | `src/teb.c` | TEB/PEB, logging, last error, handles |
@@ -53,6 +54,7 @@ This repository has no build script for the two test programs, because the check
 | `src/crash.c` | Crash reports and traps for unimplemented imports |
 | `src/cursor.c` | Mac player: custom cursors shown at Windows' cursor size (32 points), not the texture's; the pointer's place, which scripts read and set through USER32; no jump of the view as the pointer is locked |
 | `src/occlusion.c` | Mac player: vertical sync off while the game's window is covered, where Unity's clock would run slow and movie sound break up |
+| `src/picture.c` | Mac player: the question which picture to draw as the game starts, and the 3D drawn smaller, then enlarged and sharpened by the game's render pipeline (`gameport/picture.py`) |
 | `src/shaderlib.c` | Mac player: shader libraries compiled at conversion (`gameport/shader_library.py`), given to the player instead of compiling them in the middle of the game |
 | `src/lift_host.c` | Bench: mixed-mode runtime (patched entries, shadow stacks, fallback to the original code) |
 | `src/native.c` | arm64: dispatch, `GCALL`, synthetic CPUID, guest-state stand-ins (`RtlCaptureContext`), reports |
@@ -65,9 +67,14 @@ This repository has no build script for the two test programs, because the check
 
 - **Stacks and the collector.** A thread pehost starts gets one mapping: its guest stack directly above its host
   stack. A player thread (dylib) keeps its own stack: at its outermost call into the DLL the guest stack is carved
-  below the player's frames and the lifted frames run below that. Either way a suspended thread's range, from the
-  suspend handler's host sp up to the stack top, covers the lifted frames, the registers the signal saved, the
-  guest frames and (player threads) the player's frames.
+  below the player's frames and the lifted frames run below that. Either way a suspended thread's range, from its host
+  sp up to the stack top, covers the lifted frames, the guest frames and (player threads) the player's frames.
+  `GetThreadContext` puts the host registers below that sp and gives their place as `Rsp`.
+- **Stopping threads.** The collector's `SuspendThread` is Mach's `thread_suspend`, as in Unity's own Mac builds. It
+  must not be a signal whose handler waits: that breaks off what the thread waits for in the kernel, and CoreAudio's
+  thread never recovers from it. A game whose scripts handle sound (`OnAudioFilterRead`, such as uLipSync's lip sync)
+  hands that thread to the collector, and with signals the next collection left 2 to 4% of the sound until the game was
+  restarted.
 - **Exceptions from Mac functions.** The player's icalls throw by calling `il2cpp_raise_exception` as they end, so the
   exception starts in a call back into the DLL and has to reach the DLL code that called the icall. The call back runs
   on a guest stack of its own, so it carries that code's guest rsp along for the unwinder (`caller_rsp`).

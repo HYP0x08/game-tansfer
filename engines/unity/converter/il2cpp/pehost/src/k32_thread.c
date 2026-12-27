@@ -1,26 +1,28 @@
 // Threads: CreateThread, thread handles, and SuspendThread/GetThreadContext for the garbage collector's
-// stop-the-world. Suspension uses a signal: the target captures its registers in the handler and waits there until
-// ResumeThread.
+// stop-the-world.
+//
+// A thread is stopped with thread_suspend, as the collector in Unity's own Mac builds does it, not with a signal in
+// whose handler it waits: a signal breaks off what the thread waits for in the kernel, and CoreAudio's thread never
+// recovers from that. The collector stops that thread too once a script has handled sound on it (OnAudioFilterRead;
+// NatsunoAto's lip sync), and the first collection after that left 2 to 4% of the sound until the game was restarted.
 //
 // arm64: DLL code runs as lifted C, with the guest's stack (what its rsp points into) separate from the host stack the
 // C runs on. Each thread gets one mapping: guest stack on top, host stack below it, so the range from a suspended
 // thread's host sp up to its guest stack top covers both, and the collector, scanning [Rsp, StackBase), sees the
-// pointers lifted code holds in host registers (saved by the signal) and host frames as well as the guest frames.
+// pointers lifted code holds in host registers (GetThreadContext puts them below that sp) and host frames as well as
+// the guest frames.
 #include "pehost.h"
 
 #include <errno.h>
 #include <mach/mach.h>
 #include <pthread.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <sys/ucontext.h>
 #include <unistd.h>
 
 #define CREATE_SUSPENDED 0x4
-#define SUSPEND_SIGNAL SIGUSR2
 #define DLL_PROCESS_ATTACH 1
 #define DLL_THREAD_ATTACH 2
 #define DLL_THREAD_DETACH 3
@@ -28,19 +30,22 @@
 struct ph_thread {
     ph_handle h;
     pthread_t pt;
+    thread_t port;  // 0 until the thread runs
     DWORD tid;
     DWORD WINAPI (*start)(void *);
     void *param;
     DWORD exit_code;
-    volatile int finished;
-    ph_teb *teb;
+    ph_teb *teb;  // set (with thread_lock held) while the thread can run DLL code, and SuspendThread stop it
     uint64_t stack_lo, stack_hi;
     int suspend_count;
-    volatile int start_gate;  // CREATE_SUSPENDED: 0 until the first ResumeThread
-    semaphore_t ack, resume;
+    bool stopped;                 // by thread_suspend
+    volatile int start_gate;      // 0: suspended before its first DLL code (CREATE_SUSPENDED), waiting for resume
+    semaphore_t resume;
     uint64_t guest_lo, guest_hi;  // arm64: the guest stack (stack_lo/stack_hi span host and guest stacks)
     bool foreign;                 // a thread the DLL did not create (the player's), adopted on its first call
-    _Alignas(16) uint8_t ctx[0x4d0];
+#if PH_NATIVE
+    const cpu_t *cpu;             // its guest registers, while teb is set
+#endif
     WCHAR *description;
     ph_thread *next;
 };
@@ -107,8 +112,8 @@ static void thread_close(ph_handle *h) {
     for (ph_thread **pp = &threads; *pp; pp = &(*pp)->next)
         if (*pp == t) { *pp = t->next; break; }
     pthread_mutex_unlock(&thread_lock);
-    semaphore_destroy(mach_task_self(), t->ack);
     semaphore_destroy(mach_task_self(), t->resume);
+    if (t->port) mach_port_deallocate(mach_task_self(), t->port);
     free(t->description);
     free(t);
 }
@@ -117,7 +122,6 @@ static ph_thread *thread_new(void) {
     ph_thread *t = calloc(1, sizeof *t);
     t->h.kind = H_THREAD;
     t->h.close = thread_close;
-    semaphore_create(mach_task_self(), &t->ack, SYNC_POLICY_FIFO, 0);
     semaphore_create(mach_task_self(), &t->resume, SYNC_POLICY_FIFO, 0);
     pthread_mutex_lock(&thread_lock);
     t->tid = next_tid;
@@ -126,6 +130,25 @@ static ph_thread *thread_new(void) {
     threads = t;
     pthread_mutex_unlock(&thread_lock);
     return t;
+}
+
+// The calling thread has all that DLL code needs, and SuspendThread can stop it.
+static void thread_ready(ph_thread *t) {
+    ph_teb *teb = ph_thread_attach(t);
+#if PH_NATIVE
+    t->cpu = ph_cpu_self();
+#endif
+    pthread_mutex_lock(&thread_lock);
+    t->port = mach_thread_self();  // given back in thread_close: until then no other thread gets the name
+    t->teb = teb;
+    pthread_mutex_unlock(&thread_lock);
+}
+
+// The calling thread has run its last DLL code: nothing stops it any more, and its TEB and guest registers can go.
+void ph_thread_over(ph_thread *t) {
+    pthread_mutex_lock(&thread_lock);
+    t->teb = NULL;
+    pthread_mutex_unlock(&thread_lock);
 }
 
 // A thread pehost did not start (GameAssembly.dylib: the player's threads), on its first call into the DLL. The TEB's
@@ -139,7 +162,7 @@ ph_thread *ph_adopt_thread(void) {
     t->stack_hi = (uint64_t)pthread_get_stackaddr_np(t->pt);
     t->stack_lo = t->stack_hi - pthread_get_stacksize_np(t->pt);
     t->guest_lo = t->stack_lo, t->guest_hi = t->stack_hi;
-    t->teb = ph_thread_attach(t);
+    thread_ready(t);
     return t;
 }
 
@@ -148,12 +171,8 @@ void ph_thread_native_stack(ph_thread *t, uint64_t *lo, uint64_t *hi) { *lo = t-
 
 ph_teb *ph_thread_teb(ph_thread *t) { return t->teb; }
 
-// The thread's last act (lib.c): no more suspension; FLS callbacks; its TEB freed.
+// The thread's last act (lib.c): FLS callbacks; its TEB freed.
 void ph_foreign_thread_exit(ph_thread *t) {
-    __atomic_store_n(&t->finished, 1, __ATOMIC_RELEASE);
-    pthread_mutex_lock(&thread_lock);
-    t->teb = NULL;
-    pthread_mutex_unlock(&thread_lock);
     ph_thread_detach();
     pthread_mutex_lock(&thread_lock);
     bool last = --t->h.refs == 0;
@@ -169,7 +188,7 @@ static void thread_register_self(ph_thread *t) {
     if (t->guest_hi != t->stack_hi + (t->guest_hi - t->guest_lo)) ph_fatal("thread stack layout");
     t->stack_hi = t->guest_hi;
 #endif
-    t->teb = ph_thread_attach(t);
+    thread_ready(t);
     ph_signal_stack();
 }
 
@@ -215,10 +234,6 @@ static void *thread_main(void *arg) {
 #else
     ph_thread_detach();
 #endif
-    t->teb = NULL;
-    __atomic_store_n(&t->finished, 1, __ATOMIC_RELEASE);
-    HANDLE self = NULL;
-    (void)self;
     pthread_mutex_lock(&thread_lock);
     bool last = --t->h.refs == 0;
     pthread_mutex_unlock(&thread_lock);
@@ -320,65 +335,22 @@ WIN("KERNEL32.dll", BOOL, CloseHandle, HANDLE h) {
 }
 
 // ---- suspension ----------------------------------------------------------------------------------------------------
-static __thread ph_thread *suspend_self;  // set before the signal is sent; read in the handler
-
-static void on_suspend(int sig, siginfo_t *si, void *uctx) {
-    (void)sig, (void)si;
-    ph_teb *teb = ph_current_teb();
-    ph_thread *t = teb ? teb->thread : NULL;
-    if (!t) return;
-    memset(t->ctx, 0, sizeof t->ctx);
-#if PH_NATIVE
-    // The guest registers as last synced to cpu_t, and Rsp = this handler's host sp: the signal frame (all host
-    // registers) and every host frame lie between it and the guest stack above (see the top of this file).
-    (void)uctx;
-    extern cpu_t *ph_cpu_self(void);
-    cpu_t *c = ph_cpu_self();
-    volatile uint64_t here = 0;
-    uint64_t regs[16];
-    memcpy(regs, c->r, sizeof regs);
-    regs[4] = (uint64_t)&here & ~15ull;
-    memcpy(t->ctx + 0x78, regs, sizeof regs);
-    memcpy(t->ctx + 0xf8, &c->rip, 8);
-    memcpy(t->ctx + 0x1a0, c->x, 16 * 16);
-#else
-    ucontext_t *uc = uctx;
-    _STRUCT_X86_THREAD_STATE64 *ss = &uc->uc_mcontext->__ss;
-    uint64_t regs[16] = {ss->__rax, ss->__rcx, ss->__rdx, ss->__rbx, ss->__rsp, ss->__rbp, ss->__rsi, ss->__rdi,
-                         ss->__r8,  ss->__r9,  ss->__r10, ss->__r11, ss->__r12, ss->__r13, ss->__r14, ss->__r15};
-    memcpy(t->ctx + 0x78, regs, sizeof regs);
-    memcpy(t->ctx + 0xf8, &ss->__rip, 8);
-    uint32_t eflags = (uint32_t)ss->__rflags;
-    memcpy(t->ctx + 0x44, &eflags, 4);
-    memcpy(t->ctx + 0x100, &uc->uc_mcontext->__fs, 512);  // FXSAVE area: XMM registers at +0xa0 -> CONTEXT 0x1a0
-    memcpy(t->ctx + 0x34, &uc->uc_mcontext->__fs.__fpu_mxcsr, 4);
-#endif
-    semaphore_signal(t->ack);
-    semaphore_wait(t->resume);
-}
-
-void ph_threads_install_signals(void) {
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = on_suspend;
-    sa.sa_flags = SA_SIGINFO | SA_RESTART;
-    sigfillset(&sa.sa_mask);
-    sigaction(SUSPEND_SIGNAL, &sa, NULL);
-}
-
 WIN("KERNEL32.dll", DWORD, SuspendThread, HANDLE h) {
     ph_thread *t = thread_from(h);
     if (!t) return (DWORD)-1;
     if (t == current_thread()) ph_fatal("SuspendThread on the current thread is not supported");
-    pthread_mutex_lock(&thread_lock);
+    kern_return_t err = KERN_SUCCESS;
+    pthread_mutex_lock(&thread_lock);  // held until it has stopped: so no stopped thread holds it
     int prev = t->suspend_count++;
-    pthread_mutex_unlock(&thread_lock);
-    if (prev == 0 && t->start_gate && !t->finished) {
-        int err = pthread_kill(t->pt, SUSPEND_SIGNAL);
-        if (err) ph_log("SuspendThread: pthread_kill failed: %s", strerror(err));
-        else semaphore_wait(t->ack);
+    if (prev == 0 && t->teb) {
+        do err = thread_suspend(t->port);
+        while (err == KERN_ABORTED);
+        t->stopped = !err;
+    } else if (prev == 0 && !t->port) {
+        t->start_gate = 0;  // it is still on its way to its first DLL code
     }
-    (void)suspend_self;
+    pthread_mutex_unlock(&thread_lock);
+    if (err) ph_log("SuspendThread: thread_suspend failed: %s", mach_error_string(err));
     return (DWORD)prev;
 }
 
@@ -388,14 +360,53 @@ WIN("KERNEL32.dll", DWORD, ResumeThread, HANDLE h) {
     pthread_mutex_lock(&thread_lock);
     int prev = t->suspend_count;
     if (prev > 0) t->suspend_count--;
-    pthread_mutex_unlock(&thread_lock);
-    if (prev == 1) {
-        if (!t->start_gate) {
-            __atomic_store_n(&t->start_gate, 1, __ATOMIC_RELEASE);
-            semaphore_signal(t->resume);
-        } else if (!t->finished) semaphore_signal(t->resume);
+    if (prev == 1 && t->stopped) {
+        t->stopped = false;
+        thread_resume(t->port);
+    } else if (prev == 1 && !t->start_gate) {
+        __atomic_store_n(&t->start_gate, 1, __ATOMIC_RELEASE);
+        semaphore_signal(t->resume);
     }
+    pthread_mutex_unlock(&thread_lock);
     return (DWORD)prev;
+}
+
+static void get_state(ph_thread *t, thread_state_flavor_t flavor, void *state, mach_msg_type_number_t count) {
+    kern_return_t err;
+    do err = thread_get_state(t->port, flavor, state, &count);
+    while (err == KERN_ABORTED);
+    if (err) ph_fatal("thread_get_state failed: %s", mach_error_string(err));
+}
+
+// The registers of a stopped thread, as a CONTEXT.
+static void stopped_context(ph_thread *t, uint8_t *ctx) {
+#if PH_NATIVE
+    // The guest registers as last synced to cpu_t, and Rsp = where the host registers now lie: on the thread's own
+    // stack, below its sp and the 128 bytes there that a function may use as they are. All its frames lie between them
+    // and the guest stack above (see the top of this file).
+    struct { arm_thread_state64_t x; arm_neon_state64_t v; } host;
+    get_state(t, ARM_THREAD_STATE64, &host.x, ARM_THREAD_STATE64_COUNT);
+    get_state(t, ARM_NEON_STATE64, &host.v, ARM_NEON_STATE64_COUNT);
+    uint64_t below = (arm_thread_state64_get_sp(host.x) - 128 - sizeof host) & ~15ull;
+    memcpy((void *)below, &host, sizeof host);
+    memcpy(ctx + 0x78, t->cpu->r, 8 * 16);
+    memcpy(ctx + 0x78 + 8 * 4, &below, 8);
+    memcpy(ctx + 0xf8, &t->cpu->rip, 8);
+    memcpy(ctx + 0x1a0, t->cpu->x, 16 * 16);
+#else
+    x86_thread_state64_t ss;
+    x86_float_state64_t fs;
+    get_state(t, x86_THREAD_STATE64, &ss, x86_THREAD_STATE64_COUNT);
+    get_state(t, x86_FLOAT_STATE64, &fs, x86_FLOAT_STATE64_COUNT);
+    uint64_t regs[16] = {ss.__rax, ss.__rcx, ss.__rdx, ss.__rbx, ss.__rsp, ss.__rbp, ss.__rsi, ss.__rdi,
+                         ss.__r8,  ss.__r9,  ss.__r10, ss.__r11, ss.__r12, ss.__r13, ss.__r14, ss.__r15};
+    memcpy(ctx + 0x78, regs, sizeof regs);
+    memcpy(ctx + 0xf8, &ss.__rip, 8);
+    uint32_t eflags = (uint32_t)ss.__rflags;
+    memcpy(ctx + 0x44, &eflags, 4);
+    memcpy(ctx + 0x100, &fs.__fpu_fcw, 512);  // FXSAVE area: XMM registers at +0xa0 -> CONTEXT 0x1a0
+    memcpy(ctx + 0x34, &fs.__fpu_mxcsr, 4);
+#endif
 }
 
 WIN("KERNEL32.dll", BOOL, GetThreadContext, HANDLE h, uint8_t *ctx) {
@@ -403,10 +414,8 @@ WIN("KERNEL32.dll", BOOL, GetThreadContext, HANDLE h, uint8_t *ctx) {
     if (!t) return FALSE;
     if (t == current_thread()) ph_fatal("GetThreadContext on the current thread is not supported");
     if (!t->suspend_count) { ph_set_last_error(ERROR_INVALID_PARAMETER); return FALSE; }
-    DWORD flags;
-    memcpy(&flags, ctx + 0x30, 4);
-    memcpy(ctx + 0x34, t->ctx + 0x34, 0x4d0 - 0x34);
-    memcpy(ctx + 0x30, &flags, 4);
+    memset(ctx + 0x34, 0, 0x4d0 - 0x34);  // all from MxCsr on; before it: ContextFlags, the caller's
+    if (t->stopped) stopped_context(t, ctx);  // else it runs no DLL code: not yet, or no more
     return TRUE;
 }
 

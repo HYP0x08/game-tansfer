@@ -43,7 +43,6 @@ extern const int ph_api_count;
 extern const char *const ph_api_names[];
 extern uint64_t ph_api_addr[];
 
-extern void ph_threads_install_signals(void);
 extern void ph_files_init(void);
 extern void ph_vm_register_image(const ph_image *img);
 extern void lift_init(void);
@@ -53,6 +52,9 @@ extern ph_teb *ph_thread_teb(ph_thread *t);
 extern void ph_icall_register(const char *name, uint64_t fn);
 extern void *ph_occlusion_icall(const char *name, void *fn);
 extern void ph_cursor_icall(const char *name, void *fn);
+extern void *ph_picture_icall(const char *name, void *fn);
+extern bool ph_picture_smaller, ph_picture_begin(const void *method, void **args);
+extern void ph_picture_choose(void), ph_picture_end(void);
 
 // ---- running guest code on a player thread -------------------------------------------------------------------------
 // void ph_run_below(uint64_t gap, void (*fn)(void *arg, uint64_t guest_top), void *arg): calls fn with sp moved gap
@@ -270,7 +272,6 @@ static void lib_init(void) {
     pthread_key_create(&exit_key, on_thread_exit);
     double t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6;
     ph_crash_install();
-    ph_threads_install_signals();
     ph_files_init();
     ph_teb_global_init();
     ph_symbols_load(getenv("PEHOST_SYMBOLS"));
@@ -332,12 +333,27 @@ PH_EXPORT void il2cpp_set_commandline_arguments(int argc, const char *const argv
     free(w);
 }
 
+// The picture is chosen before the game's code starts (picture.c).
+PH_EXPORT int il2cpp_init(const char *domain) {
+    ph_picture_choose();
+    return (int)ph_api(API_il2cpp_init, 1, (const uint64_t[]){(uint64_t)domain});
+}
+
+// The player calls a method of the game's: with the smaller picture, the one that draws is prepared (picture.c).
+PH_EXPORT void *il2cpp_runtime_invoke(const void *method, void *obj, void **args, void **exception) {
+    bool drawing = __builtin_expect(ph_picture_smaller, 0) && ph_picture_begin(method, args);
+    void *result = (void *)ph_api(API_il2cpp_runtime_invoke, 4, (const uint64_t[]){
+        (uint64_t)method, (uint64_t)obj, (uint64_t)args, (uint64_t)exception});
+    if (drawing) ph_picture_end();
+    return result;
+}
+
 // The player registers its icalls (Mac functions): remembered by address, so a call from DLL code can be translated
-// from the Windows calling convention with the method's signature (foreign.c). A few are wrapped (occlusion.c), one is
-// called from here too (cursor.c).
+// from the Windows calling convention with the method's signature (foreign.c). A few are wrapped (occlusion.c,
+// picture.c), one is called from here too (cursor.c).
 PH_EXPORT void il2cpp_add_internal_call(const char *name, void *fn) {
     pthread_once(&once, lib_init);
-    fn = ph_occlusion_icall(name, fn);
+    fn = ph_picture_icall(name, ph_occlusion_icall(name, fn));
     ph_cursor_icall(name, fn);
     ph_icall_register(name, (uint64_t)fn);
     ph_api(API_il2cpp_add_internal_call, 2, (const uint64_t[]){(uint64_t)name, (uint64_t)fn});

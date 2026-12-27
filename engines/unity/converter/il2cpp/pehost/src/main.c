@@ -20,7 +20,6 @@
 #define DLL_PROCESS_ATTACH 1
 
 extern void ph_run_main_thread(void *(*fn)(void *), size_t guest_stack);
-extern void ph_threads_install_signals(void);
 extern void ph_files_init(void);
 extern void ph_vm_register_image(const ph_image *img);
 
@@ -223,7 +222,6 @@ int main(int argc, char **argv) {
 
     double t0 = now_ms();
     ph_crash_install();
-    ph_threads_install_signals();
     ph_files_init();
     ph_teb_global_init();
     ph_symbols_load(symbols);

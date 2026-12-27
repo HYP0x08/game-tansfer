@@ -493,6 +493,7 @@ def boot_test(app, test_dir, company, product, gpu, progress=None, real=None, ba
     executable = app_executable(app)
     env, argv = protected_command(app, str(executable), str(profile), real, str(test_dir),
                                   str(folder / "home"), str(log), BOOT_SIZE)
+    env["PEHOST_PICTURE"] = "original"  # an IL2CPP game may ask which picture to draw (picture.py): nobody answers here
     launcher = executable.name == LAUNCHER_NAME
     if launcher:  # start through the launcher's link even from a plain path, so every conversion tests it
         env["GAMEPORTER_START_THROUGH_LINK"] = "1"
