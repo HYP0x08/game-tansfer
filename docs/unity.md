@@ -23,8 +23,8 @@ Everything about converting Unity games is documented there: start with `engines
 - Before a conversion the bridge asks for game-porter's checklist (`unity.needs`), and when one of the helper programs
   is missing, the conversion ends there as for every other engine: with a report that says what to do. game-porter
   itself looks for them only after it got Unity's Mac player, which has up to 700 MB. Its hint names the script as seen
-  from its own folder; `unity.preflight` puts the whole path of `setup.sh` there. Whatever else is missing it says
-  itself.
+  from its own folder; `unity.preflight` puts the whole path of `setup.sh` there. The standalone app has no `setup.sh`
+  inside, so the hint is to build the app again there. Whatever else is missing game-porter says itself.
 - Its events and exit codes are the protocol of the whole project ([app-protocol.md](app-protocol.md)), so they pass
   through unchanged; the bridge only adds `saves` to the `done` event.
 - Ctrl-C and SIGTERM are passed on as SIGINT. game-porter then removes what it made and sends its own `done`. It has a

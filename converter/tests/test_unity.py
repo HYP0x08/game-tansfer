@@ -156,6 +156,10 @@ class UnityTests(unittest.TestCase):
         answer = {"ok": False, "can_override": False, "requirements": needs, "blockers": missing, "game": {},
                   "missing_packages": [], "unsupported_packages": [], "warnings": []}
         (self.tmp / "unity/converter/gameport/preflight.py").write_text(f"print({json.dumps(answer)!r})")
+        step = preflight.preflight(self.data.parent)["requirements"][0]["action"]["instructions"]
+        self.assertRegex(step, "^This app was built without .* run: zsh engines/unity/setup.sh && ")  # it isn't inside
+        self.assertRegex(translate(step, "zh-Hans"), "“终端”.*zsh engines/unity/setup.sh && ")
+        (self.tmp / "unity/setup.sh").touch()
         checked = preflight.preflight(self.data.parent)
         step = checked["requirements"][0]["action"]["instructions"]
         self.assertIn(f"In Terminal, run: zsh {self.tmp}/unity/setup.sh\n", step + "\n")

@@ -169,15 +169,22 @@ def preflight(game):
     out = _answer(*_command("preflight", game.facts["data"], "--json", il2cpp=game.facts["backend"] == "il2cpp"))
     if "error" in out:
         raise InputError(out["error"])
-    script = shlex.quote(str(paths.unity_dir() / "setup.sh"))
-    remember(script)
     for action in [need["action"] for need in out["requirements"] if need["action"]]:
         if re.search(r"\bsetup\w*\.sh\b", action["instructions"]):
-            action["instructions"] = (
-                "The helper programs for Unity games have to be set up once. That needs Apple's Command Line Tools and "
-                "the internet, and for games made with IL2CPP also Python 3.11 or newer. In Terminal, run: "
-                f"zsh {script}")
+            action["instructions"] = _setup()
     return out
+
+
+def _setup():
+    script = paths.unity_dir() / "setup.sh"
+    if not script.is_file():  # the standalone app: what was there when it was built is inside
+        return ("This app was built without some of the helper programs for Unity games. In Terminal, go to the folder "
+                "with Game Transfer's source code and run: zsh engines/unity/setup.sh && zsh app/build_app.sh --bundle")
+    script = shlex.quote(str(script))
+    remember(script)
+    return ("The helper programs for Unity games have to be set up once. That needs Apple's Command Line Tools and "
+            "the internet, and for games made with IL2CPP also Python 3.11 or newer. In Terminal, run: "
+            f"zsh {script}")
 
 
 def needs(game, config):
