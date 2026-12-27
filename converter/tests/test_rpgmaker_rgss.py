@@ -176,6 +176,11 @@ class Games(unittest.TestCase):
             path.rename(folder / f"{change('灯台守')}{path.suffix}")
         return folder
 
+    def answered(self):
+        """{library: names of the functions that are answered}, as the scripts in ANSWERED noted them."""
+        lines = [line.split() for line in (self.home / "answered.txt").read_text().splitlines()]
+        return {library.lower(): set(functions) for library, *functions in lines}
+
 
 # ---- recognising -------------------------------------------------------------------------------------------------------
 class RecogniseTests(Games):
@@ -301,6 +306,17 @@ class ScriptReadingTests(Games):
         move = "MOVE = Win32API.new('kernel32', 'RtlMoveMemory', 'pii', 'i')\n"
         self.assertEqual(self.look(move + "MOVE.call(data, object_id * 2 + 16, 4)")["windows_functions"], [])
         self.assertEqual(self.look(move + "MOVE.call(data, 0x10001000, 4)")["windows_functions"], ["RtlMoveMemory"])
+        for library, function, told in (
+                ("user32.DLL", "FindWindow", ""), ("KERNEL32", "GetPrivateProfileIntA", ""),
+                ("winmm", "timeGetTime", ""), (r"C:\\WINDOWS\\system32\\user32.dll", "GetFocus", ""),
+                ("System/KGL2.klib", "kglLoad", ""), ("user32", "GetTickCount", "functions"),
+                ("kernel32", "GetPrivateProfileStringW", "functions"), ("user32", "GetKeyStates", "functions"),
+                ("kernel32", "_lopen", "functions"), ("System/bass.DLL", "BASS_Init", "libraries"),
+                ("7z.dll", "SevenZip", "libraries")):
+            facts = self.look(f'x = Win32API.new("{library}", "{function}", "l", "l")')
+            self.assertEqual([facts["windows_functions"], facts["windows_libraries"]],
+                             [[function] if told == "functions" else [], [library] if told == "libraries" else []])
+            self.assertEqual(facts["uses_lights"], "KGL2" in library)
         self.assertTrue(self.look("require 'dl/import'")["uses_dl"])
         self.assertTrue(self.look("x = DL::CPtr.new(1)")["uses_dl"])
         self.assertFalse(self.look("HDL::X.new; MODEL.new")["uses_dl"])
@@ -408,7 +424,7 @@ class BuildTests(Games):
 
     def test_settings(self):
         (self.data / "rtp/RPGVXAce/Graphics").mkdir(parents=True)
-        folder = self.game(3, settings=ini(3, "É 試験 😀", RTP="RPGVXAce"), Main="Win32API.new('KGL2.dll', 'x', '', '')")
+        folder = self.game(3, settings=ini(3, "É 試験 😀", RTP="RPGVXAce"), Main="Win32API.new('KGL2.klib', 'x', '', '')")
         app = self.convert(folder)
         settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
         ours = "game-transfer/"
@@ -426,6 +442,10 @@ class BuildTests(Games):
             app = self.convert(self.game(3, encoding, ini(3, title).encode(encoding)))
             settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
             self.assertEqual((settings["windowTitle"], settings["gameTransfer"]["encoding"]), (title, name))
+        for packed in (False, True):  # scripts in an encrypted archive may use the library for lights, too
+            app = self.convert(self.game(3, f"packed {packed}", ini(3, f"Packed {packed}"), packed=packed))
+            settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
+            self.assertEqual("game-transfer/kgl2_wrap.rb" in settings["preloadScript"], packed)
 
     def names(self, folder):
         return {unicodedata.normalize("NFC", name) for name in self.contents(folder)}
@@ -605,10 +625,25 @@ class Picture < Bitmap
   def object_id; 8 * (ALL.index(self) + 1) end  # small numbers, as in mkxp-z's Ruby
 end
 def ObjectSpace._id2ref(id) id > 0 && Picture::ALL[id / 8 - 1] or raise(RangeError) end
-module Win32API_Impl
-  module User32
+module Graphics
+  class << self
+    attr_accessor :show_cursor, :display_width, :display_height
   end
 end
+module Win32API_Impl  # win32_wrap.rb's
+  module User32
+    class ShowCursor
+      def initialize; @cursor_count = 0 end
+      def call(args) raise "the old one" end
+    end
+  end
+end
+class Win32API
+  def initialize(library, function, *) Win32API_Impl.const_get(library.capitalize).const_get(function) end
+end
+KEYS = {}
+def common_keystate(key) KEYS[key] ? 1 : 0 end
+def hold(key, down = true) KEYS[key] = down end
 '''
 # The files of the game that the checks below are made in, besides its scripts
 FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.txt": b"ready", "System/k.txt": b"keep",
@@ -754,9 +789,40 @@ check("names without an encoding, or in that of the game's country") do
 end
 check("mkxp-z's folder for settings") { System.data_directory == GameTransfer::SAVES + "/" }
 
-READ = Win32API_Impl::Kernel32::GetPrivateProfileStringA.new
-WRITE = Win32API_Impl::Kernel32::WritePrivateProfileString.new
-NUMBER = Win32API_Impl::Kernel32::GetPrivateProfileInt.new
+WINDOWS = lambda { |library, function, *values| Win32API.new(library, function, "", "l").call(*values) }
+check("a library in every spelling") do
+  ["user32", "USER32", "User32.dll", "user32.DLL", "C:\\Windows\\System32\\user32.dll", "./user32.dll"].all? do |name|
+    WINDOWS[name, "GetActiveWindow"] == 42
+  end
+end
+check("a function in every spelling") do
+  WINDOWS["kernel32", "GetPrivateProfileInt", "Game", "none", 7, "./Game.ini"] == 7 &&
+    WINDOWS["kernel32", "GetPrivateProfileIntW", "Game", "none", 7, "./Game.ini"] == 0 &&
+    WINDOWS["winmm", "timeGetTime"] > 0 && Win32API.new("user32.dll".freeze, "getFocus".freeze, "", "l").Call == 42
+end
+check("what nobody answers") do
+  names = [["System/fmodex", "FMOD_System_Create"], ["System\\fmodex.dll", "x"], ["xaudio2-9.dll", "x"], ["", "x"],
+           ["7z.dll", "x"], ["user32", ""], ["kernel32", "_lopen"], ["user32", "String"], ["\u65E5.dll", "\u672C"]]
+  2.times.all? { names.all? { |library, function| WINDOWS[library, function, "\0" * 900, 1] == 0 } } &&
+    System::LOG.grep(/\A\[Win32API\] \[System\/fmodex:FMOD_System_Create\] \["\\u0000/).map(&:size) == [200] &&
+    System::LOG.grep(/_lopen|7z/).size == 2
+end
+check("keys") do
+  space, now = 0x20, Win32API.new("user32", "GetAsyncKeyState", "i", "i")
+  answers = [false, true, true, false, true].map do |down|
+    hold(space, down)
+    [WINDOWS["user32", "GetKeyState", space], now.call(space)]
+  end
+  answers == [[0, 0], [-128, 0x8001], [-128, 0x8000], [0, 0], [-128, 0x8001]] && now.call(0x41) == 0
+end
+check("the mouse pointer: how often it was shown") do
+  two = [Win32API.new("user32", "ShowCursor", "i", "i"), Win32API.new("user32", "ShowCursor", "i", "i")]
+  two[0].call(1) == 1 && two[1].call(0) == 0 && two[1].call(0) == -1 && two[0].call(0) == -2 && two[1].call(1) == -1
+end
+
+READ, WRITE, NUMBER = %w[GetPrivateProfileString WritePrivateProfileString GetPrivateProfileInt].map do |name|
+  Win32API_Impl.answer("kernel32", name)
+end
 def setting(section, key, default = "", size = 40)
   buffer = "\0" * size
   buffer.byteslice(0, READ.call([section, key, default, buffer, size, ".\\Game.ini\0"]))
@@ -773,9 +839,7 @@ check("odd arguments") do
   setting(0, 0, "x") == "x" && READ.call(["Game", "Title", 0, 0, 0, nil]) == 0 && WRITE.call([nil, 0, 0, nil]) == 0 &&
     NUMBER.call([nil, "x", 7, 0]) == 7
 end
-check("the clock") { Win32API_Impl::WINMM::TimeGetTime.new.call([]) > 0 }
-check("the game's window") { Win32API_Impl::User32::GetForegroundWindow.new.call([]) == 42 }
-COPY = Win32API_Impl::Kernel32::CopyFile.new
+COPY = Win32API_Impl.answer("kernel32", "CopyFile")
 check("copying a save") do
   File.binwrite("Save02.rvdata2", "2")
   COPY.call(["Save02.rvdata2\0", ".\\Save03.rvdata2", 0]) == 1 && File.binread("Save03.rvdata2") == "2" &&
@@ -783,7 +847,7 @@ check("copying a save") do
     COPY.call(["nope", "x", 0]) == 0 && COPY.call([nil, 0, 0]) == 0
 end
 
-MOVE = Win32API_Impl::Kernel32::RtlMoveMemory.new
+MOVE = Win32API_Impl.answer("kernel32", "RtlMoveMemory")
 def points_of(picture)  # how scripts for Windows find a picture's points
   [8, 16, 0].inject(picture.object_id * 2 + 16) do |address, step|
     pointer = "\0" * 4
@@ -812,7 +876,7 @@ check("memory that isn't a picture") do
     MOVE.call([4000, "x", 1]) == 0 && MOVE.call([text, points_of(PICTURE) + 24, 4]) == 0 && MOVE.call([text, "ab", 9]) == 2
 end
 
-WIDE, NARROW = Win32API_Impl::Kernel32::MultiByteToWideChar.new, Win32API_Impl::Kernel32::WideCharToMultiByte.new
+WIDE, NARROW = %w[MultiByteToWideChar WideCharToMultiByte].map { |name| Win32API_Impl.answer("kernel32", name) }
 def converted(text, from, to)  # by way of UTF-16; every step first asks how long the answer is
   wide = "\0" * (2 * WIDE.call([from, 0, text, -1, nil, 0]))
   WIDE.call([from, 0, text, -1, wide, wide.size / 2])
@@ -944,6 +1008,13 @@ class ScriptTests(Games):
             self.assertEqual(lines, ["[game-transfer] first frame", "[game-transfer] running"] * len(test) + [
                 "3 frames, 6 calls"])
 
+    def test_what_the_checklist_knows(self):
+        """A function that is answered must be in ANSWERED, or the checklist speaks of missing extras."""
+        self.play(ANSWERED)
+        theirs = {"Keybd_event", "GetKeyboardState", "GetCursorPos", "GetClientRect", "ScreenToClient", "FindWindowA"}
+        known = {**rgss.ANSWERED, "user32": rgss.ANSWERED["user32"] - theirs}  # those are in win32_wrap.rb
+        self.assertEqual(self.answered(), known)
+
     def test_save_folder_that_is_a_link(self):
         place = self.home / "Library/Application Support/Game Transfer/Saves/T"
         place.parent.mkdir(parents=True)
@@ -1013,6 +1084,7 @@ def play
   IN.call(points_of(to), points, size)
   same = [[0, 0], [5, 9], [63, 1], [63, 63]].all? { |x, y| to.get_pixel(x, y) == from.get_pixel(x, y) }
   say "points #{points.unpack("C4").join(",")} #{same}"
+  say "lights #{Win32API.new("System/KGL2.klib", "kglVersion", "v", "l").call}"
   text.bitmap = Bitmap.new(400, 60)
   text.bitmap.font.size = 32
   text.bitmap.draw_text(0, 0, 400, 60, "\u6e38\u620f \u5192\u967a", 1)
@@ -1021,15 +1093,30 @@ def play
   say "the end after #{$frames} frames"
 end
 '''
+# The functions that are answered, a line for each library
+ANSWERED = r'''
+File.open(ENV["HOME"] + "/answered.txt", "w") do |file|
+  Win32API_Impl.constants.each do |library|
+    place = Win32API_Impl.const_get(library)
+    names = place.constants.select { |name| Class === place.const_get(name) }
+    file.puts([library, *names].join(" ")) unless names.empty?
+  end
+end
+'''
 # Runs before our own scripts: what CHECKS otherwise gets from the stand-ins.
 IN_THE_ENGINE = r'''
 module System
-  MOUNTS = CFG["patches"].to_a + ["."] + CFG["RTP"].to_a
+  MOUNTS, LOG = CFG["patches"].to_a + ["."] + CFG["RTP"].to_a, []
   FOUND, READ = File.method(:exist?), File.method(:binread)
   singleton_class.prepend(Module.new do
     def mount(path, *rest) super; MOUNTS << path end
     def unmount(path, *rest) super; MOUNTS.delete(path) end
+    def puts(*texts) super; LOG.concat(texts) end
   end)
+end
+def hold(_key, down = true)  # the space bar
+  $win32KeyStates = Array.new(512, false)
+  $win32KeyStates[Scancodes::SDL[:SPACE]] = down
 end
 class Picture < Bitmap
   def initialize(width, height, data)
@@ -1045,7 +1132,11 @@ check("a save that came with the game, deleted") do
   File.binread("Save09.rvdata2") == "old" && File.delete("Save09.rvdata2") == 1
 end
 check("fonts: only the game's and the built-in one") { Font.exist?("Andale Mono") && !Font.exist?("Helvetica") }
-check("an unknown Windows function") { Win32API.new("user32", "NoSuchThing", "l", "l").call(1) == 0 }
+check("the size of the window, for the mouse") do
+  window = Win32API.new("user32", "FindWindow", "pp", "l").call("RGSS Player", 0)
+  Win32API.new("user32", "GetClientRect", "lp", "l").call(window, size = "\0" * 16) == 1 &&
+    size.unpack("l4") == [0, 0, Graphics.width, Graphics.height]
+end
 '''
 SECOND_START = r'''
 check("what was deleted") do
@@ -1085,6 +1176,7 @@ class EngineTests(Games):
             self.assertRegex(console, "game: folder .*/Library/Application Support/Game Transfer/Saves/" + re.escape(title))
             self.assertIn("game: played 0 times before, 女王, own", console)
             self.assertIn("game: points 99,252,0,255 true", console)  # blue, green, red, alpha of the lowest line
+            self.assertIn("game: lights 200", console)  # answered in encrypted games, too
             self.assertIn("ANGLE Metal Renderer", console)
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]], check=True)
             self.assertEqual(self.contents(folder), before)
@@ -1120,7 +1212,7 @@ class EngineTests(Games):
             folder = self.game(version, title, ini(version, title).encode("gbk"), {**FILES, "A font.ttf": font},
                                Main='load ENV["CHECKS"]  # and APPDATA')
             before = self.contents(folder)
-            for code in (FIRST_START + more + CHECKS, SECOND_START):
+            for code in (ANSWERED + FIRST_START + more + CHECKS, SECOND_START):
                 checks.write_text(CHECK + code, encoding="utf-8")
                 with mock.patch.dict(os.environ, CHECKS=str(checks)), mock.patch.object(rgss, "run", self.unseen), \
                         mock.patch.object(rgss, "_scripts", prepared):
@@ -1129,6 +1221,7 @@ class EngineTests(Games):
                 lines = (self.home / "checks.txt").read_text(encoding="utf-8").splitlines()
                 self.assertEqual([line for line in lines if not line.startswith("ok")], [], "\n".join(console + lines))
                 self.assertEqual(len(lines), code.count("\ncheck("), console)  # they all ran
+                self.assertEqual(self.answered(), rgss.ANSWERED)
                 (self.home / f"Library/Application Support/Game Transfer/Saves/{title}/mkxp.json").write_text(
                     '{"smoothScaling": 3}', encoding="utf-8")
             self.assertEqual(self.contents(folder), before)

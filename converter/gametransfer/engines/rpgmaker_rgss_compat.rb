@@ -2,8 +2,38 @@
 # Game Transfer: small things that games made for Windows and for an old Ruby expect. Runs after mkxp-z's win32_wrap.rb,
 # which answers the usual questions about keys, mouse and window. Any other Windows function returns 0 and is named once
 # in the log ("[Win32API] ..."), so a game goes on without what it was for.
+#
+# The checklist says what works: ANSWERED in rpgmaker_rgss.py lists the functions here and in win32_wrap.rb.
 
 module Win32API_Impl
+  @unanswered = {}
+
+  # The module with the functions of a library. As on Windows, it may be in a folder, and its name may have any case and
+  # ".dll" or not.
+  def self.place(library)
+    name = library.to_s.b.split(/[\\\/]/n).last.to_s.downcase.sub(/\.dll\z/n, "")
+    return KGL2_Impl if name == "kgl2.klib" && defined?(KGL2_Impl)  # mkxp-z's kgl2_wrap.rb
+    known = constants.find { |constant| constant.to_s.downcase == name }
+    known && const_get(known)
+  end
+
+  # What answers a function. When there is none of that name, the one with an A at the end is meant, as in Ruby for
+  # Windows. The classes here are named like the functions, with a capital at the beginning.
+  def self.answer(library, function)
+    place = place(library)
+    names = [function.to_s, "#{function}A"].map { |name| name.sub(/\A[a-z]/) { |letter| letter.upcase } }
+    known = place && names.find { |name| name =~ /\A[A-Z]\w*\z/ && place.const_defined?(name, false) }
+    return lambda { |args| unanswered("[#{library}:#{function}]", args) } unless known
+    found = place.const_get(known).new
+    place.name == "KGL2_Impl" ? lambda { |args| found.call(*args) } : found
+  end
+
+  def self.unanswered(name, args)
+    System.puts("[Win32API] #{name} #{args}"[0, 200]) unless @unanswered[name]
+    @unanswered[name] = true
+    0
+  end
+
   module Arguments
     # A text up to its end mark, as bytes. nil when it is something else.
     def text(value)
@@ -242,11 +272,6 @@ module Win32API_Impl
         0
       end
     end
-
-    GetPrivateProfileString = GetPrivateProfileStringA
-    GetPrivateProfileInt = GetPrivateProfileIntA
-    WritePrivateProfileString = WritePrivateProfileStringA
-    CopyFile = CopyFileA
   end
 
   module User32
@@ -262,13 +287,52 @@ module Win32API_Impl
         { 0 => Graphics.display_width, 1 => Graphics.display_height }[args[0]] || 0
       end
     end
+
+    # These three are in win32_wrap.rb, too, but don't answer there what Windows does.
+    class GetKeyState  # the highest bit says that the key is down. (1, as there, means: it is up, but switched on.)
+      def call(args)
+        common_keystate(args[0]) == 1 ? -128 : 0
+      end
+    end
+
+    class GetAsyncKeyState  # here the lowest bit counts, too: the key went down since the last question
+      DOWN = {}
+
+      def call(args)
+        before, now = DOWN[args[0]], common_keystate(args[0]) == 1
+        DOWN[args[0]] = now
+        now ? (before ? 0x8000 : 0x8001) : 0
+      end
+    end
+
+    class ShowCursor  # how many times more it was shown than hidden
+      COUNT = [0]
+
+      def call(args)
+        COUNT[0] += args[0].to_i == 0 ? -1 : 1
+        Graphics.show_cursor = COUNT[0] >= 0
+        COUNT[0]
+      end
+    end
   end
 
   module Winmm
     TimeGetTime = Kernel32::GetTickCount
   end
+end
 
-  KERNEL32, USER32, WINMM = Kernel32, User32, Winmm
+# win32_wrap.rb takes the names for constants of Ruby. For "System/fmodex", "7z.dll" or "_lopen" that stops the game.
+if defined?(Win32API)
+  class Win32API
+    def initialize(library, function, *)
+      @game_transfer_answer = Win32API_Impl.answer(library, function)
+    end
+
+    def call(*args)
+      @game_transfer_answer.call(args)
+    end
+    alias_method :Call, :call  # Ruby on Windows has both
+  end
 end
 
 # XP and VX games were written for Ruby 1.8, which allowed "when 1: ..." and "if x: ..." where today only "then" works.

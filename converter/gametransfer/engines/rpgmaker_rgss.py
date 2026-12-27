@@ -266,16 +266,20 @@ def _texts(code):
     return out
 
 
-CALL = re.compile(r"""Win32API\s*\.\s*new\s*\(?\s*(["'])(.+?)\1\s*,\s*(["'])(\w+)\3""")
+CALL = re.compile(r"""Win32API\s*\.\s*new\s*\(?\s*(["'])([^"'\n]+)\1\s*,\s*(["'])(\w+)\3""")
 SYSTEM = {"user32", "kernel32", "gdi32", "winmm", "shell32", "advapi32", "msvcrt", "comdlg32", "comctl32", "ole32",
           "wininet", "winhttp", "ws2_32", "wsock32", "ntdll", "imm32", "gdiplus", "msimg32", "dinput8", "xinput1_3",
           "xinput9_1_0", "urlmon", "psapi", "crypt32", "version", "winspool.drv", "wsock32"}
-# what mkxp-z's win32_wrap.rb and our compat.rb answer
-KNOWN_CALLS = {"keybd_event", "getkeystate", "getasynckeystate", "getkeyboardstate", "showcursor", "getcursorpos",
-               "getclientrect", "screentoclient", "findwindow", "getactivewindow", "getforegroundwindow", "getfocus",
-               "getsystemmetrics", "getprivateprofilestring", "getprivateprofileint", "writeprivateprofilestring",
-               "copyfile", "multibytetowidechar", "widechartomultibyte", "gettickcount", "timegettime", "sleep"}
-PICTURE_MEMORY = re.compile(r"(object_id|__id__)\s*\*\s*2\s*\+\s*16")  # RtlMoveMemory for that is answered, too
+# What mkxp-z's win32_wrap.rb and our compat.rb answer: the names of their classes. A test compares them.
+ANSWERED = {
+    "user32": {"Keybd_event", "GetKeyState", "GetAsyncKeyState", "GetKeyboardState", "ShowCursor", "GetCursorPos",
+               "GetClientRect", "ScreenToClient", "FindWindowA", "GetActiveWindow", "GetForegroundWindow", "GetFocus",
+               "GetSystemMetrics"},
+    "kernel32": {"GetPrivateProfileStringA", "GetPrivateProfileIntA", "WritePrivateProfileStringA", "CopyFileA",
+                 "RtlMoveMemory", "MultiByteToWideChar", "WideCharToMultiByte", "GetTickCount", "Sleep"},
+    "winmm": {"TimeGetTime"}}
+PICTURE_MEMORY = re.compile(r"(object_id|__id__)\s*\*\s*2\s*\+\s*16")  # the only use of RtlMoveMemory that works
+LIGHTS = "kgl2.klib"  # a library that VX Ace games bring for light and shadow. mkxp-z's kgl2_wrap.rb stands in for it
 
 
 def _look_at_scripts(path):
@@ -283,21 +287,27 @@ def _look_at_scripts(path):
         scripts = read_scripts(path)
     except (NotReadable, OSError, RecursionError):
         return {"scripts_read": False}
-    calls, libraries, dl = set(), set(), False
+    calls, libraries, dl, lights = set(), set(), False, False
     for _name, code in scripts:
         code = re.sub(r"^=begin\b.*?^=end\b|^\s*#.*?$", "", code, flags=re.M | re.S)
         for _quote, library, _quote2, function in CALL.findall(code):
             name = re.split(r"[\\/]+", library)[-1].lower()
             name = name[:-4] if name.endswith(".dll") else name
-            plain = function.lower()
-            if name not in SYSTEM:
+            if name == LIGHTS:
+                lights = True
+            elif name not in SYSTEM:
                 libraries.add(library)
-            elif plain not in KNOWN_CALLS and plain[:-1] not in KNOWN_CALLS and \
-                    not (plain == "rtlmovememory" and PICTURE_MEMORY.search(code)):
+            elif not _answered(name, function) or function == "RtlMoveMemory" and not PICTURE_MEMORY.search(code):
                 calls.add(function)
         dl = dl or bool(re.search(r"^\s*require\s*\(?\s*[\"'](dl|fiddle)\b|\bDL(::|\.)\w", code, re.M))
     return {"scripts_read": bool(scripts), "script_count": len(scripts), "windows_functions": sorted(calls),
-            "windows_libraries": sorted(libraries), "uses_dl": dl}
+            "windows_libraries": sorted(libraries), "uses_dl": dl, "uses_lights": lights}
+
+
+def _answered(library, function):
+    """Whether a function of Windows is answered, by the rules of compat.rb (Win32API_Impl.answer)."""
+    name = function[0].upper() + function[1:]
+    return bool({name, name + "A"} & ANSWERED.get(library, set()))
 
 
 # ---- the checklist ---------------------------------------------------------------------------------------------------
@@ -497,8 +507,8 @@ def _scripts(runtime, game):
 
 
 def _shipped(game):
-    uses_kgl = any("kgl2" in name.lower() for name in game.facts.get("windows_libraries", ()))
-    return SHIPPED + (("kgl2_wrap.rb",) if uses_kgl else ())
+    lights = game.facts.get("uses_lights", True)  # scripts in an encrypted archive may use it, too
+    return SHIPPED + (("kgl2_wrap.rb",) if lights else ())
 
 
 def _mkxp_json(game):

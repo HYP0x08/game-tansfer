@@ -127,7 +127,7 @@ Not copied: programs beside `Game.ini`, `RGSS*.dll`, saves beside the program, `
 | `execName` | the name of the `.ini` file and of the encrypted archive |
 | `rgssVersion`, `windowTitle` | |
 | `dataPathOrg`, `dataPathApp` | the engine's folder below `~/Library/Application Support` for the player's keys. It is the save folder, so everything of a game is in one place |
-| `preloadScript` | the order matters: mkxp-z's three, `compat.rb`, `saves.rb`, the game's own, `test.rb` |
+| `preloadScript` | the order matters: mkxp-z's, `compat.rb`, `saves.rb`, the game's own, `test.rb` |
 | `rubyLoadpath` | the standard library, for games that `require` something. Its `openssl` isn't usable |
 | `RTP` | standard packages, as further places to look for files |
 | `midiSoundFont` | `gs_instruments.dls` of macOS, unless the game names one it brings |
@@ -162,21 +162,26 @@ described above.
 
 ## Windows functions, and old Ruby
 
-Games call Windows through `Win32API.new(library, function, ...)`. mkxp-z's `win32_wrap.rb` looks the names up in the
-module `Win32API_Impl`; `rpgmaker_rgss_compat.rb` adds to it.
+Games call Windows through `Win32API.new(library, function, ...)`. What answers is in the module `Win32API_Impl`: the
+functions of mkxp-z's `win32_wrap.rb` and those that `rpgmaker_rgss_compat.rb` adds. `Win32API_Impl.answer` looks the
+names up as Windows and Ruby do there: the library may be in a folder and in any spelling (`user32.DLL`), and
+`FindWindow` means `FindWindowA`, but not `FindWindowW`.
 
 | | Answer |
 |---|---|
-| Keys, mouse, `FindWindow`, `GetClientRect`, Alt+Return by `keybd_event` | mkxp-z's |
+| Mouse, `GetKeyboardState`, `FindWindow` (`RGSS Player`), `GetClientRect`, Alt+Return by `keybd_event` | mkxp-z's |
+| `GetKeyState`, `GetAsyncKeyState`, `ShowCursor` | ours, because mkxp-z's differ from Windows: the first gives 1 for a key that is down (Windows: the highest bit), the second never says that a key went down since the last question (the lowest bit), the third gives no number |
 | `GetActiveWindow`, `GetForegroundWindow`, `GetFocus` | the same number as `FindWindow` (42). Mouse scripts compare them |
 | `GetPrivateProfileString`, `...Int`, `WritePrivateProfileString` | settings files, in the two folders above |
 | `CopyFile` | the same |
 | `RtlMoveMemory` | only for pictures, see below |
 | `MultiByteToWideChar`, `WideCharToMultiByte` | text conversion. Code page 0 is UTF-8 here, as everything that came from Windows is (file names); a text that isn't valid UTF-8 is read in the encoding of the game's country (from `Game.ini`) |
 | `GetSystemMetrics` (0 and 1), `GetTickCount`, `timeGetTime`, `Sleep` | |
+| `KGL2.klib`, a library for light and shadow that VX Ace games bring | mkxp-z's `kgl2_wrap.rb`. It goes into the app when a script names the library, or when the scripts are in an encrypted archive and can't be read |
 | Any other | returns 0 and is named once in the log: `[Win32API] [user32:SetWindowPos] ...` |
 
-The checklist names what isn't in the table (`KNOWN_CALLS`), libraries that the game brings (`.dll`), and `DL`.
+The checklist names what isn't in the table (`ANSWERED`; the tests compare it with what is there in the engine),
+libraries that the game brings (`.dll`), and `DL`.
 
 **Pictures in memory.** A script that is in very many games ("quickly store Bitmaps") keeps a picture of the screen in
 every save. It reads the points from the memory of the Windows program: they start at
@@ -276,6 +281,9 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
   test start failed for the first and the app itself stopped for the others. Now our scripts change functions the way
   games do (`alias_method`), and none of the changed ones calls another one that a game can extend. In the tests a
   made-up game extends all of them in three ways, and then everything is checked again (`EXTENDED`).
+- **mkxp-z's `win32_wrap.rb` takes the names of libraries and functions for constants of Ruby.** `System/fmodex`,
+  `user32.DLL`, `7z.dll` or `_lopen` ended the game with a `NameError`, mostly before its title screen. And only `call`
+  was changed there, not `Call`, which Ruby on Windows has, too. `compat.rb` replaces all three.
 - **Errors in our first scripts are only noticed later.** An exception or `exit` there is ignored at that moment, the
   remaining ones still run, and then the engine stops before the game's scripts.
 - **The engine lists all files at the start.** What a game writes and then loads as a picture isn't found:
