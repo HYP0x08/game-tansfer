@@ -512,30 +512,37 @@ def _fingerprint(files):
 def seed(spec, home=None):
     """Copy saves that came with the Windows game into the save folder, if that has none yet. Returns how many."""
     sources, now = _seeds(spec), look(spec.folder, home)
-    place, room = Path(now["location"]), _has_room(sources, now)
-    if not sources or not room and not _are_there(sources, place):
+    place, missing = Path(now["location"]), _to_copy(sources, now, home)
+    if not missing and not _are_there(sources, place):
         return 0
     with cancel.later():
-        if room:
-            folders.add(place, lambda draft: _copy_files(sources, draft))
+        if missing:
+            folders.add(place, lambda draft: _copy_files(missing, draft))
         _leave(spec.folder, _fingerprint(sources), home)
-    return len(sources) if room else 0
+    return len(missing)
 
 
 def _seeds(spec):
     return [Path(path) for path in spec.seed if Path(path).is_file()]
 
 
-def _has_room(sources, now):
-    """Settings are no saves. But no file is ever replaced, not even one of these."""
+def _to_copy(sources, now, home):
+    """Those of the saves that can be copied beside what is there. Settings are no saves. But no file is ever replaced,
+    not even one of these. When a crash or a power cut came while they got there one by one, the rest follows. (If all
+    were there once, the player has deleted some.)"""
     place = Path(now["location"])
-    return now["reachable"] and now["readable"] and all(SETTINGS.fullmatch(path.name) for path in saved(place)) and \
-        not any(os.path.lexists(place / source.name) for source in sources)
+    there = [source for source in sources if os.path.lexists(place / source.name)]
+    if not now["reachable"] or not now["readable"] or there and (
+            not _are_there(there, place) or _fingerprint(sources) in _left(now["folder"], home)):
+        return []
+    others = set(saved(place)) - {place / source.name for source in there}
+    return [source for source in sources if source not in there] if all(
+        SETTINGS.fullmatch(path.name) for path in others) else []
 
 
 def _are_there(sources, place):
     copies = [place / source.name for source in sources]
-    there = _fingerprint(copies) if all(map(os.path.isfile, copies)) else None
+    there = _fingerprint(copies) if copies and all(map(os.path.isfile, copies)) else None
     return there is not None and there == _fingerprint(sources)
 
 
@@ -544,7 +551,7 @@ def left_out(spec, game, home=None):
     from them: without a word they would seem to be lost. {} or, as in _answer(), "message" and "other_saves".
     game: its folder."""
     sources, now = _seeds(spec), look(spec.folder, home)
-    if not sources or now["problem"] or _has_room(sources, now) or _are_there(sources, Path(now["location"])) or \
+    if not sources or now["problem"] or _to_copy(sources, now, home) or _are_there(sources, Path(now["location"])) or \
             _fingerprint(sources) in _left(spec.folder, home):
         return {}
     return {"other_saves": str(game), "message": f"The saves of the Windows game ({amount(len(sources))}) aren't used, "

@@ -1,7 +1,8 @@
 """Folders with files that must never get lost, a game's saves: looking, comparing, copying and changing places.
 
 A copy is there completely or not at all, whatever happens: it is made under a hidden name beside its place and gets
-there in one step. What was there before gets another name ("Quest (kept 2026-12-26 19.04.12)") and is never overwritten.
+there in one step (only add() needs one for each file). What was there before gets another name ("Quest (kept
+2026-12-26 19.04.12)") and is never overwritten.
 """
 import ctypes
 import errno

@@ -1068,6 +1068,31 @@ class SavesTests(SavesCase):
         self.put(game / "www/save", **{"file1.rpgsave": "later"})
         self.assertEqual((saves.seed(spec, self.home), saves.left_out(spec, game, self.home)), (0, left))
 
+    def test_a_power_cut_while_seeds_get_there(self):
+        """Beside settings they get there one by one. The next time brings the rest."""
+        texts, came, partly = {"volume.cfg": "3"}, True, 0
+        for step in itertools.count(1):
+            shutil.rmtree(self.home)
+            game, spec = self.windows_game("file1.rpgsave", "file2.rpgsave", "global.rpgsave")
+            texts.update({path.name: "windows" for path in spec.seed})
+            self.play(**{"volume.cfg": "3"})
+            came = fixtures.stopped(lambda: saves.seed(spec, self.home), step, killed=True)
+            partly += 1 < len(self.loaded()) < 4
+            self.assertEqual(saves.left_out(spec, game, self.home), {}, step)
+            saves.seed(spec, self.home)
+            self.assertEqual(self.loaded(), texts, step)
+            if not came:
+                break
+        self.assertGreater(partly, 1)
+        # but what the player deletes later stays deleted, and nothing is mixed with saves of the Mac game
+        (self.place / "file2.rpgsave").unlink()
+        self.assertEqual((saves.seed(spec, self.home), saves.left_out(spec, game, self.home)), (0, {}))
+        shutil.rmtree(self.home)
+        for name, text in ("file1.rpgsave", "mine"), ("file9.rpgsave", "windows"):
+            shutil.rmtree(self.place, ignore_errors=True)
+            self.play(**{"file2.rpgsave": "windows", name: text})
+            self.assertEqual((saves.seed(spec, self.home), len(self.loaded())), (0, 2))
+
     def test_seeds_that_are_there_already(self):
         """Somebody copied them there by hand, or an older version of this program did."""
         game, spec = self.windows_game("file1.rpgsave")

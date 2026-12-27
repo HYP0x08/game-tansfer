@@ -33,9 +33,10 @@ Rules the code keeps, each with a test in `tests/test_saves.py`:
 
 - **Saves are never deleted and never overwritten.** What gives way is renamed to `<name> (kept <date>)`, beside its old
   place. `saves <game>` lists these, and `--use <folder>` goes on with a copy of one of them.
-- **A copy is there completely or not at all.** It is made under a hidden name (`.<name>.new-<pid>`), compared, and gets
-  its place in one step. Otherwise a full disk or a cancel would leave half of the saves in the new folder, and the next
-  try would take them for saves "from another Mac". Copies that a crash left are removed the next time.
+- **A copy is there completely or not at all.** It is made under a hidden name (`.<name>.new-<pid>`), compared, and
+  gets its place in one step (with one exception, see "Those of the Windows game"). Otherwise a full disk or a cancel
+  would leave half of the saves in the new folder, and the next try would take them for saves "from another Mac".
+  Copies that a crash left are removed the next time.
 - **There is no moment without the saves**, whenever a cancel, a crash or a power cut comes: the finished copy and what
   is there change their names in one step (`renamex_np` with `RENAME_SWAP`). Only APFS can do that. On other disks it
   takes two renames, and a crash exactly between them leaves the saves under their `(kept ...)` name. The last steps of a
@@ -111,6 +112,11 @@ folder too deep, and the game would find none. So `saves._saves_in` looks what t
 Saves that came with the Windows game (`SaveSpec.seed`) are copied into the save folder by `convert` and `run`, as long
 as that has none yet. Settings are no saves (`saves.SETTINGS`: the volume, the window, the keys): whoever only tried the
 game before has some. They stay, and because no file is ever replaced, nothing is copied when one of the names is taken.
+
+Beside settings the copied files get their names one after the other. This is the only place where a crash or a power
+cut can leave a part of a copy. The next `play` or conversion brings the rest: when all that is there is settings and
+files that are the same as those from Windows, and it isn't noted that all of them were there once (then the player
+deleted some).
 
 When there are others already, the saves from Windows are left out, and the game hides them from itself. That would look
 as if they were lost, so `check`, `convert` and `run` say it, with the command that uses them (`saves.left_out`,
