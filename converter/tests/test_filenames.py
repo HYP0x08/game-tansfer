@@ -4,6 +4,7 @@ such names; in test_rpgmaker_2k.py they are games whose data is in a code page, 
 import os
 import shutil
 import tempfile
+import time
 import unicodedata
 import unittest
 from pathlib import Path
@@ -95,6 +96,13 @@ class TextTests(unittest.TestCase):
         quotes = [b"Don\x92t go!", b"\x93Hello, Anna.\x94", b"I\x92m lost\x85"] * 4
         self.assertEqual((filenames.mostly_western(quotes), filenames.mostly_western(quotes[:9])), (True, False))
         self.assertFalse(filenames.mostly_western(quotes[:8] + [title.encode("cp932") for title in TITLES["cp932"]]))
+
+    def test_a_very_long_line(self):
+        """Game.ini can have one, when it is damaged. The time must not grow with the square of its length."""
+        line, start = b"key=" + b"x7" * 100_000 + b"\xe9", time.monotonic()
+        self.assertIsNone(filenames.likely_code_page([line]))
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(filenames.likely_code_page([b"HP" + "回復の薬を飲んだ".encode("cp932") * 50]), "cp932")
 
     def test_a_translated_game_with_its_first_title(self):
         for title in ("カモメ", "ゆめの話", "ドラゴンの塔"):

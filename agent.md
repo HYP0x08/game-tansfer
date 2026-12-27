@@ -292,6 +292,8 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   `/usr/bin/python3` (3.9) work. Choose a Python by trying the imports, never by its version number (`python.py`).
 - **Code must run on Python 3.9**: no `match`, no `X | Y` types at run time, no `zip(strict=)`.
 - **`io.BufferedReader(raw)` closes `raw` when it is garbage-collected.** A temporary one closed our download stream.
+- **`(?!\S*…)` at every word reads the rest of the line again and again.** A line of 40 KB in a damaged `Game.ini` took 12
+  seconds. Give what looks ahead a limit (`\S{0,99}`).
 - **A regular expression that begins with a fixed character is 5 to 40 times as fast** on big files as one that begins
   with a choice (`[34]`) or a look-behind: up to 3 GB instead of 70 MB per second. Find the fixed part first, then look
   around it.

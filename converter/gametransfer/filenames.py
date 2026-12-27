@@ -53,7 +53,7 @@ KOREAN = frozenset(
 # without accents, too, and capitals only at its start or nowhere else. Then quotes, dashes, ©, ² and the like; and what
 # no text has there: two letters that aren't in such a word, and bytes without a letter
 BIG, SMALL = rb"A-Z\xc0-\xd6\xd8-\xde", rb"a-z\xdf-\xf6\xf8-\xff"
-WESTERN = re.compile(rb"(?<![A-Za-z\xc0-\xff])(?=[\xc0-\xff]{0,2}[A-Za-z])(?!\S*[\x80-\xff]{4})(?:[%s]+|[%s]?"
+WESTERN = re.compile(rb"(?<![A-Za-z\xc0-\xff])(?=[\xc0-\xff]{0,2}[A-Za-z])(?!\S{0,99}[\x80-\xff]{4})(?:[%s]+|[%s]?"
                      rb"(?:[%s]|(?<=[a-z])[\x9a\x9c\x9e\x9f\xb3\xb9\xbf])+)(?![A-Za-z\xc0-\xff])" % (BIG, BIG, SMALL))
 MARKS = re.compile(rb"[\x80\x84\x85\x8b\x91-\x97\x99\x9b\xa0\xa1\xa9-\xab\xae\xb0\xb2\xb3\xb7\xb9-\xbb\xbf]{1,2}"
                    rb"(?![\x80-\xff])")
