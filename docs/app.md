@@ -85,9 +85,12 @@ folder and repeats no rule of `saves.py`: an earlier version only planned a chan
 
 - `problem` (the disk isn't connected, ...) stands in place of the number of files.
 - `reachable: false` switches **Open Folder** off: there is nothing to open, and the game won't make the folder either.
-  With any other `problem` it stays on, because Finder may open what this app isn't allowed to read.
-- `other_saves` adds the button **Use the Other Saves Instead**. Its answer names the ones that gave way, so the same
-  button leads back.
+  **Check Again** appears below it (`gametransfer.saves` without a change), for when the disk is back. With any other
+  `problem` Open Folder stays on and gives the folder to Finder, which may open what this app isn't allowed to read.
+- **Open Folder** says "The game makes it when it saves for the first time" only about the normal place. A chosen folder
+  that isn't there any more was there at the last check: the converter is asked again, and its `problem` is shown.
+- `other_saves` adds the button **Use the Other Saves Instead**, unless there is a `problem`: then the converter refuses
+  that. Its answer names the ones that gave way, so the same button leads back.
 
 ## Running the converter
 

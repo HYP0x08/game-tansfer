@@ -62,7 +62,7 @@ def look():
     """The `saves` object, as gametransfer.saves.look() makes it."""
     state = _state()
     where = state["custom"] or os.path.expanduser(NORMAL)
-    gone = "Not Connected" in where
+    gone = "Not Connected" in where or (bool(state["custom"]) and (folder() / "disk-gone").exists())
     return {"folder": NORMAL, "location": where, "custom": bool(state["custom"]), "exists": not gone, "reachable": not gone,
             "readable": True, "files": 0 if gone else state["files"],
             "problem": f"The saves are in {where}, which can't be reached now. Connect that disk, or go back to the normal "

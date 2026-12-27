@@ -1,6 +1,6 @@
 """Stand-in for gametransfer.saves: looks, moves (--move-to), brings back (--default) and goes on with others (--use). A folder
 whose path contains "Has Saves" already has saves; one with "Not Allowed" is refused; one with "Not Connected" is on a disk
-that is gone; one with "Slow" takes a second."""
+that is gone; one with "Slow" takes a second. While $GAMETRANSFER_STUB_DIR/disk-gone exists, every chosen folder is gone."""
 import json
 import sys
 import time

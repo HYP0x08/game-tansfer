@@ -304,14 +304,18 @@ final class AppModel: ObservableObject {
     }
 
     /// Changes the saves of the game on the screen with `gametransfer.saves`, right away, and shows what it answers.
-    func changeSaves(_ change: SavesChange) {
+    /// nil: only looks again whether they can be reached. What the last change or the check has said stays then.
+    func changeSaves(_ change: SavesChange?) {
         let isResult = screen == .result
         guard !isChangingSaves, !isBusy, let target = isResult ? result?.app : game else { return }
         isChangingSaves = true
         (savesMessage, savesError) = (nil, nil)
         Task {
             do {
-                let saves = try await converter.saves(of: target, change)
+                var saves = try await converter.saves(of: target, change)
+                if change == nil, let before = self.saves {
+                    (saves.message, saves.otherSaves) = (before.message, before.otherSaves)
+                }
                 if isResult {
                     result?.saves = saves
                 } else if case .loaded(var preflight) = preflightState, preflight.game.saves?.folder == saves.folder {
@@ -332,8 +336,10 @@ final class AppModel: ObservableObject {
     func openSavesFolder() {
         guard let saves, saves.reachable else { return }
         let folder = saves.location.fileURL
-        if FileManager.default.fileExists(atPath: folder.path) {
-            open(folder)
+        if saves.problem != nil || FileManager.default.fileExists(atPath: folder.path) {
+            open(folder)  // also one that this app can't see: Finder may be allowed to
+        } else if saves.custom {  // it was there: the converter knows what to say about that
+            changeSaves(nil)
         } else {
             savesMessage = String(localized: "The folder isn't there yet. The game makes it when it saves for the first time.")
         }

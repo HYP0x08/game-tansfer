@@ -350,7 +350,7 @@ enum UISnapshots {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return url
         }
-        let change = { (change: SavesChange) in
+        let change = { (change: SavesChange?) in
             model.changeSaves(change)
             wait { !model.isChangingSaves }
         }
@@ -397,6 +397,27 @@ enum UISnapshots {
                   && model.saves?.location == "\(work)/Has Saves/Stub Game" && model.saves?.otherSaves == "\(work)/My Saves/Stub Game", said())
         render(ResultView(model: model, result: model.result!), "4-result-saves-others", height: 820)
         render(ResultView(model: model, result: model.result!), "4-result-saves-others-narrow", width: 560, height: 820)
+
+        // Its disk goes away after that, and comes back. Only the converter can tell.
+        let (before, note) = (model.saves!, "\(stub)/disk-gone")
+        let useOthers = { Reading(ResultView(model: model, result: model.result!)).buttons("Use the Other Saves Instead") }
+        let menu = { () -> [String]? in
+            if #available(macOS 14.4, *) { return Choices(SavesMenu(model: model, saves: model.saves!)).enabled }
+            return nil
+        }
+        FileManager.default.createFile(atPath: note, contents: nil)
+        let nothing = opened(model, model.openSavesFolder)
+        let asks = model.isChangingSaves
+        wait { !model.isChangingSaves }
+        check("ui-saves-disk-gone", asks && nothing.isEmpty && calls("saves").last == [app.path, "--json"] && model.savesMessage == nil
+                  && model.savesError == nil && model.saves?.reachable == false && model.saves?.problem?.contains("Connect that disk") == true
+                  && useOthers() == [] && menu()?.first != "Open Folder", model.savesMessage ?? model.saves?.problem ?? "no problem")
+        check("ui-saves-disk-gone-menu", menu().map { $0.first == "Check Again" } ?? true, "can be chosen: \(menu() ?? [])")
+        try? FileManager.default.removeItem(atPath: note)
+        change(nil)
+        check("ui-saves-disk-back", model.saves == before && useOthers() == [true] && menu().map { $0.first == "Open Folder" } ?? true,
+              "as before, with what was said: \(said())")
+
         change(.use(model.saves!.otherSaves!.fileURL))
         check("ui-saves-use-others", calls("saves").last == [app.path, "--use", "\(work)/My Saves/Stub Game", "--json"]
                   && model.saves?.location == "\(work)/Has Saves/Stub Game" && model.saves?.otherSaves?.contains("(kept ") == true,
@@ -420,8 +441,8 @@ enum UISnapshots {
         check("ui-saves-unreachable-once", model.savesMessage == nil, "nothing else is said about the folder: \(model.savesMessage ?? "nothing")")
         if #available(macOS 14.4, *) {
             let menu = Choices(SavesMenu(model: model, saves: model.saves!))
-            check("ui-saves-unreachable-menu", menu.titles == ["Open Folder", "Import Saves…", "Use the Normal Place"]
-                      && menu.enabled == ["Import Saves…", "Use the Normal Place"], "can be chosen: \(menu.enabled.joined(separator: ", "))")
+            check("ui-saves-unreachable-menu", menu.titles == ["Open Folder", "Check Again", "Import Saves…", "Use the Normal Place"]
+                      && menu.enabled == ["Check Again", "Import Saves…", "Use the Normal Place"], "can be chosen: \(menu.enabled.joined(separator: ", "))")
         }
         forgetSaves()
     }
@@ -886,7 +907,24 @@ enum UISnapshots {
         check("real-saves-back", model.saves?.location == normal && model.saves?.custom == false && model.saves?.files == 1 && exists(save),
               said())
         change(.move(to: chosen))
+
+        // A folder that may not be read isn't one that the game will make. Finder may be allowed to open it.
+        chmod(chosen.path, 0)
+        model.recheck()
+        settle(model)
+        let shown = opened(model, model.openSavesFolder)
+        check("real-saves-not-allowed", model.saves?.problem != nil && model.saves?.reachable == true && model.savesMessage == nil
+                  && shown == [moved.deletingLastPathComponent().path], model.savesMessage ?? model.saves?.problem ?? "no problem")
+        chmod(chosen.path, 0o755)
+        model.recheck()
+        settle(model)
+
+        // The folder goes away while the window shows it.
         try? FileManager.default.moveItem(at: chosen, to: URL(fileURLWithPath: "\(work)/Unplugged"))
+        let nothing = opened(model, model.openSavesFolder)
+        wait { !model.isChangingSaves }
+        check("real-saves-gone-meanwhile", nothing.isEmpty && model.saves?.reachable == false && model.saves?.problem != nil
+                  && model.savesMessage == nil && model.saves?.message == nil, model.savesMessage ?? model.saves?.problem ?? "no problem")
         model.recheck()
         settle(model)
         check("real-saves-unreachable", model.saves?.problem != nil && model.saves?.reachable == false, model.saves?.problem ?? "no problem")

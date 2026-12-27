@@ -302,7 +302,7 @@ struct SavesRow: View {
             if let message = model.savesMessage ?? saves.message {
                 Text(verbatim: message).font(.caption).textSelection(.enabled).padding(.top, 2)
             }
-            if let others = saves.otherSaves {
+            if let others = saves.otherSaves, saves.problem == nil {  // with a problem the converter refuses that
                 Button("Use the Other Saves Instead") { model.changeSaves(.use(others.fileURL)) }
                     .controlSize(.small)
                     .disabled(model.isChangingSaves)
@@ -351,6 +351,9 @@ struct SavesMenu: View {
 
     var body: some View {
         Button("Open Folder", action: model.openSavesFolder).disabled(!saves.reachable)
+        if !saves.reachable {  // the result screen has no other way to say that the disk is back
+            Button("Check Again") { model.changeSaves(nil) }
+        }
         Button("Import Saves…", action: model.importSaves)
         if saves.custom {
             Divider()
