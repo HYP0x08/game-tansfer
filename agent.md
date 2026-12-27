@@ -161,6 +161,8 @@ More in `docs/file-names.md`.
   `renamex_np` lets two folders change their names in one step.
 - **Compare folders by what the disk calls them** (`paths.spot`): upper and lower case, `が` as one or two characters,
   and links all give several spellings for one place.
+- **A path on a disk that isn't connected gives "Permission denied"**, not "No such file": only macOS may make folders
+  in `/Volumes`. People then look for a permission that is missing. `model.disk_gone` knows better.
 
 ## The test start
 

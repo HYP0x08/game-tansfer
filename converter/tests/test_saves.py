@@ -852,6 +852,30 @@ class SavesTests(SavesCase):
         out = self.move(f"{self.tmp}/way/../saves")  # behind the link that is in "deep"
         self.assertEqual(out["location"], str(self.tmp / "deep/saves/Game"))
 
+    def test_a_disk_that_isnt_connected(self):
+        """macOS itself only says "Permission denied": nobody else may make a folder beside the disks."""
+        disks, link = self.tmp / "Volumes", self.tmp / "link"
+        (disks / "USB").mkdir(parents=True)
+        disks.chmod(0o555)
+        self.addCleanup(disks.chmod, 0o755)
+        link.symlink_to(disks / "Disk No. 1/Saves")
+        with mock.patch("gametransfer.model.DISKS", disks):
+            for chosen in disks / "Disk No. 1/Saves", link:
+                for action in self.move, lambda folder: saves.use(FOLDER, folder, self.home):
+                    with self.assertRaises(InputError) as refused:
+                        action(chosen)
+                    where, text = f"{chosen}/Game" if action == self.move else str(chosen), str(refused.exception)
+                    self.assertEqual(text, f"{where} can't be reached now: there is no disk called Disk No. 1. Connect "
+                                           "it, or check its name.")
+                    self.assertEqual(language.translate(text, "zh-Hans"),
+                                     f"现在访问不到 {where}：没有名为“Disk No. 1”的磁盘。请接上它，或检查名字有没有写对。")
+            with self.assertRaisesRegex(InputError, "isn't a folder that can be read"):
+                saves.use(FOLDER, disks / "USB/missing", self.home)
+            with self.assertRaisesRegex(InputError, "can't be kept in .*Permission denied"):
+                (disks / "USB").chmod(0o555)
+                self.addCleanup((disks / "USB").chmod, 0o755)
+                self.move(disks / "USB")
+
     def test_folders_that_macos_doesnt_open(self):
         self.play(a="1", sub__b="2")
         self.move()

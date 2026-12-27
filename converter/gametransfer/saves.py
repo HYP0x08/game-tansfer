@@ -27,7 +27,7 @@ from pathlib import Path
 from . import cancel, folders
 from .folders import IN_ICLOUD, OURS, ignored, saved, saved_at
 from .language import any_terminal, print_json, remember, translate
-from .model import InputError, TransferError, not_allowed, plain_name, reason
+from .model import InputError, TransferError, disk_gone, not_allowed, plain_name, reason
 from .paths import expand, inside, plain, same, shown, spot, unlock
 
 UNKNOWN = "This game doesn't say where it keeps its saves, so they can't be kept in another folder."
@@ -228,7 +228,7 @@ def _writable(folder):
             probe.write_bytes(b"")
             probe.unlink()
     except OSError as exc:
-        raise InputError(f"Saves can't be kept in {shown(folder)}: {reason(exc)}.") from None
+        raise disk_gone(folder) or InputError(f"Saves can't be kept in {shown(folder)}: {reason(exc)}.") from None
 
 
 def _is_kept(chosen):
@@ -438,7 +438,7 @@ def _saves_in(source, now, home):
     except PermissionError:
         raise not_allowed(where) from None
     except OSError:
-        raise InputError(f"{where} isn't a folder that can be read.") from None
+        raise disk_gone(source) or InputError(f"{where} isn't a folder that can be read.") from None
     whole = _is_kept(source) or _key(_owner(source) or "") == _key(now["folder"])  # it was the save folder itself
     found = detect.game_at(source)
     inner = [] if found or whole else _games_in(source)

@@ -7,7 +7,9 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .paths import expand, plain
+from .paths import expand, plain, shown
+
+DISKS = Path("/Volumes")  # where each disk that is connected has a folder
 
 
 class TransferError(Exception):
@@ -41,6 +43,17 @@ def not_allowed(where):
                       "Permissions.")
 
 
+def disk_gone(path):
+    """The error for a path on a disk that isn't connected, else None. macOS itself only says "Permission denied" when
+    something is to be made there: nobody else may add a folder to those of the disks."""
+    real = Path(os.path.realpath(path))
+    disk = DISKS / real.relative_to(DISKS).parts[0] if DISKS in real.parents else None
+    if disk is None or os.path.lexists(disk):
+        return None
+    return InputError(f"{shown(path)} can't be reached now: there is no disk called {disk.name}. Connect it, or check "
+                      "its name.")
+
+
 class Source:
     """What the user chose: a file (an .exe, a .pck, ...) or the game's folder. Backends only read it. Names are
     compared as macOS does it, and a file that can't be looked at doesn't hide the others."""
@@ -51,7 +64,7 @@ class Source:
         try:
             self.is_file = stat.S_ISREG(os.stat(self.path).st_mode)
         except (FileNotFoundError, NotADirectoryError):
-            raise InputError(f"{self.path} doesn't exist.") from None
+            raise disk_gone(self.path) or InputError(f"{self.path} doesn't exist.") from None
         except OSError as exc:
             raise self._refused(exc) from None
         self.folder = self.path.parent if self.is_file else self.path  # where the game's other files would be

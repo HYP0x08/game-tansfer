@@ -798,6 +798,19 @@ echo "engine ready"; echo "title shown"; exec sleep 30
             convert.convert(unknown, unknown / "apps", emit=self.events.append)
         self.assertEqual(sorted(p.name for p in unknown.iterdir()), ["Hero.exe", "data.win"])
 
+    def test_a_disk_that_isnt_connected(self):
+        disks = self.tmp / "Volumes"
+        disks.mkdir()
+        disks.chmod(0o555)
+        self.addCleanup(disks.chmod, 0o755)
+        text = "can't be reached now: there is no disk called USB. Connect it, or check its name."
+        with mock.patch("gametransfer.model.DISKS", disks):
+            with self.assertRaisesRegex(InputError, re.escape(f"{disks}/USB/Games {text}")):
+                convert.convert(self.game, disks / "USB/Games", emit=self.events.append)
+            self.assertIn(text, self.done()["message"])
+            with self.assertRaisesRegex(InputError, re.escape(f"{disks}/USB/Game.exe {text}")):
+                preflight.preflight(disks / "USB/Game.exe")
+
     def test_links_in_the_games_folder(self):
         """People move big folders to another disk and leave a link. What is there belongs to them and isn't touched."""
         far = self.tmp / "big disk/movies"

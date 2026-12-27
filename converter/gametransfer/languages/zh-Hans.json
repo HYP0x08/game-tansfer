@@ -147,6 +147,7 @@
 "The game's save folder is {} ({}).": "游戏的存档文件夹是 {}（{}）。",
 "no save files": "还没有存档文件",
 "The game's save folder is {} ({}, last saved {}).": "游戏的存档文件夹是 {}（{}，最后一次存档是 {}）。",
+"{} can't be reached now: there is no disk called {}. Connect it, or check its name.": "现在访问不到 {}：没有名为“{}”的磁盘。请接上它，或检查名字有没有写对。",
 "The saves are in {}, which can't be reached now. Connect that disk, or go back to the normal place.": "存档在 {}，现在访问不到。请接上那块磁盘，或改回默认位置。",
 "The folder with the saves, {}, isn't there any more. Move it back or give it its old name again, choose it where it is now, or go back to the normal place.": "存档文件夹 {} 不见了。如果它被移动或改名了，请移回去、改回原来的名字，或者选择它现在的位置；也可以改回默认位置。",
 "The game now uses the {} already in {}, last saved {}.": "游戏现在使用 {2} 里已有的 {1}，最后一次存档是 {3}。",

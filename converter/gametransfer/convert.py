@@ -20,7 +20,7 @@ import traceback
 from pathlib import Path
 
 from . import boot, cancel, detect, language, macapp, preflight, report as reports, saves
-from .model import InputError, TransferError, reason
+from .model import InputError, TransferError, disk_gone, reason
 from .paths import alive, expand, inside, load_config, shown
 from .pipeline import Context
 
@@ -254,7 +254,7 @@ def _output_folder(output, game):
     try:
         output.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise InputError(f"The output folder can't be used: {reason(exc)}.") from None
+        raise disk_gone(output) or InputError(f"The output folder can't be used: {reason(exc)}.") from None
     if not os.access(output, os.W_OK):
         raise InputError(f"Nothing can be written into {output}. Choose another output folder.")
 
