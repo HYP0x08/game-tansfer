@@ -564,6 +564,17 @@ class BuildTests(Games):
                          (3, True, "A Game", []))
         self.assertEqual(settings["preloadScript"][-2:], ["../Game/Scripts/first.rb", "game-transfer/test.rb"])
 
+    def test_files_that_a_game_made_for_mkxpz_names(self):
+        """The engine looks for them from the folder it starts in: that is the game's in the app, but not in `play`."""
+        own = {"patches": ["Patches/one", 5, "/elsewhere/two"], "midiSoundFont": "Audio/own.sf2"}
+        folder = self.game(3, files={"mkxp.json": json.dumps(own).encode(), "Patches/one/x": b"", "Audio/own.sf2": b""})
+        (self.temp / "work").mkdir()
+        rgss.run(self.identify(folder), self.engine, self.temp / "saves", self.temp / "work")
+        for app, place in (self.convert(folder), ""), (self.temp / "work/A Game.app", f"{folder}/"):
+            settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
+            self.assertEqual(settings["patches"], [f"{place}Patches/one", "/elsewhere/two"])
+            self.assertEqual(settings["midiSoundFont"], f"{place}Audio/own.sf2")
+
     def test_playing_without_converting(self):
         folder = self.game(3, files={"Save01.rvdata2": b"one", "My font.otf": b"font"}, packed=False)
         shutil.copy(folder / "Data/Scripts.rvdata2", folder / "Game.rgss3a")
@@ -679,6 +690,9 @@ module Graphics
   class << self
     attr_accessor :show_cursor, :display_width, :display_height
   end
+end
+module Audio
+  def self.setup_midi; puts "sound font: #{File.file?(CFG["midiSoundFont"])}" end
 end
 module Win32API_Impl  # win32_wrap.rb's
   module User32
@@ -1092,15 +1106,15 @@ class ScriptTests(Games):
     def part(self, name):
         return Path(rgss.__file__).with_name(f"rpgmaker_rgss_{name}.rb")
 
-    def play(self, checks, saves="~/Library/Application Support/Game Transfer/Saves/T", date=1_000_000_000):
-        """Run our scripts in a game's folder and then the checks. date: of the game's files."""
+    def play(self, checks, saves="~/Library/Application Support/Game Transfer/Saves/T", date=10 ** 9, sounds="/x"):
+        """Run our scripts in a game's folder and then the checks. date: of the game's files; sounds: a sound font."""
         folder = self.temp / "game"
         for path, data in {**FILES, "Game.ini": b"[Game]\r\nTitle=T\r\n"}.items():
             (folder / path).parent.mkdir(parents=True, exist_ok=True)
             (folder / path).write_bytes(data)
             os.utime(folder / path, (date, date))
         before = self.contents(folder)
-        settings = {"execName": "Game", "rgssVersion": 3, "patches": [], "RTP": [],
+        settings = {"execName": "Game", "rgssVersion": 3, "patches": [], "RTP": [], "midiSoundFont": sounds,
                     "gameTransfer": {"saves": saves, "hidden": ["Save09.rvdata2"], "unreachable": "Not there: {}",
                                      "encoding": "GBK"}}
         (self.temp / "checks.rb").write_text(CHECK + checks, encoding="utf-8")
@@ -1155,6 +1169,11 @@ class ScriptTests(Games):
         place.symlink_to(self.temp / "not there")
         self.assertEqual(self.play("puts 'the game started'"), [f"box: Not there: {place}"])
         self.assertFalse((self.temp / "not there").exists())
+
+    def test_a_sound_font_that_the_game_brings(self):
+        """The engine looks for it in the current folder, so it has to read it before that is the save folder."""
+        self.assertEqual(self.play("puts 'game'", sounds="Texts/hello.txt"), ["sound font: true", "game"])
+        self.assertEqual(self.play("puts 'game'"), ["game"])  # macOS's own can be read later, when it is needed
 
     def test_deleted_files_stay_deleted(self):
         ask = 'puts File.exist?("System/note.txt"), Dir.glob("Texts/[l-r]*").size'
@@ -1290,9 +1309,12 @@ class EngineTests(Games):
             self.skipTest(f"that cache has no mkxp-z {rgss.VERSION}")
 
     def real_game(self, version, title, packed=False):
+        files = {"Data/Own.dat": dump("own"), "Audio/BGM/theme.mid": MIDI, "Graphics/Pictures/Back.png": png(64)}
+        if not packed:  # a patch, as games made for mkxp-z may have
+            files.update({"mkxp.json": b'{"patches": ["Patch"]}', "Patch/Data/Own.dat": dump("own"),
+                          "Data/Own.dat": dump("without the patch")})
         folder = self.game(version, f"{title} {version}", ini(version, title), packed=packed, Game=GAME,
-                           Main=MAIN[version], files={"Data/Own.dat": dump("own"), "Audio/BGM/theme.mid": MIDI,
-                                                      "Graphics/Pictures/Back.png": png(64)})
+                           Main=MAIN[version], files=files)
         (folder / "Backup").mkdir()  # the game saves there, too
         (folder / "Backup/.DS_Store").write_bytes(b"")
         return folder

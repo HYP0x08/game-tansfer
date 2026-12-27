@@ -57,7 +57,7 @@ OWN_SETTINGS = {
     "enableBlitting",
     "maxTextureSize", "enableReset", "enableSettings", "midiChorus", "midiReverb", "SESourceCount", "BGMTrackCount",
     "fontSub", "fontScale", "fontKerning", "fontHinting", "fontHeightReporting", "fontOutlineCrop", "bindingNames",
-    "patches", "useScriptNames"}
+    "useScriptNames"}
 
 
 # ---- recognising -----------------------------------------------------------------------------------------------------
@@ -533,11 +533,15 @@ def _mkxp_json(game):
         return {}
 
 
+def _names(value):
+    """A setting of mkxp-z that can be one text or a list of them."""
+    values = value if isinstance(value, list) else [value]
+    return [name for name in values if isinstance(name, str)]
+
+
 def _own_preloads(game):
     """Scripts in the game's folder that its own mkxp.json wants to run first."""
-    names = _mkxp_json(game).get("preloadScript")
-    names = [names] if isinstance(names, str) else names if isinstance(names, list) else []
-    return [name for name in names if isinstance(name, str) and (game.folder / name).is_file()]
+    return [name for name in _names(_mkxp_json(game).get("preloadScript")) if (game.folder / name).is_file()]
 
 
 def _config(game, saves, ours, own_scripts, ruby, packages, folder=None):
@@ -550,11 +554,13 @@ def _config(game, saves, ours, own_scripts, ruby, packages, folder=None):
     sounds = settings.get("midiSoundFont")
     if not (isinstance(sounds, str) and (game.folder / sounds).is_file()):
         sounds = INSTRUMENTS
+    here = Path(folder or "")  # what the game's own settings name is found from the folder that mkxp-z starts in
     out.update({
         "rgssVersion": facts["rgss"], "execName": facts["name"], "windowTitle": game.title,
         "dataPathOrg": place, "dataPathApp": name,  # where mkxp-z keeps the player's keys: the same folder
         "preloadScript": [f"{ours}/{n}" for n in (*names, *SCRIPTS[:2])] + own_scripts + [f"{ours}/{SCRIPTS[2]}"],
-        "rubyLoadpath": [ruby, f"{ruby}/arm64-darwin"], "RTP": packages, "midiSoundFont": sounds,
+        "rubyLoadpath": [ruby, f"{ruby}/arm64-darwin"], "RTP": packages, "midiSoundFont": str(here / sounds),
+        "patches": [str(here / name) for name in _names(settings.get("patches"))],
     })
     out["gameTransfer"] = {
         "saves": str(saves), "encoding": facts["encoding"],

@@ -133,12 +133,12 @@ that is missing stops them. VX Ace's own `System\` often holds nothing but the l
 | `preloadScript` | the order matters: mkxp-z's, `compat.rb`, `saves.rb`, the game's own, `test.rb` |
 | `rubyLoadpath` | the standard library, for games that `require` something. Its `openssl` isn't usable |
 | `RTP` | standard packages, as further places to look for files |
-| `midiSoundFont` | `gs_instruments.dls` of macOS, unless the game names one it brings |
+| `midiSoundFont` | `gs_instruments.dls` of macOS, unless the game names one it brings. The engine looks for that one in the current folder and reads it late in VX Ace games, so `saves.rb` has it read before it changes the folder |
 | `gameTransfer` | ours: the save folder, the saves that were copied, the encoding of the game's country, a message. The scripts read it as `CFG["gameTransfer"]` |
 
 Paths are relative to `Contents/Game`, where the engine starts. Only scripts are looked for in `Contents/Resources`
 first, hence `game-transfer/saves.rb`. A game that was made for mkxp-z brings its own `mkxp.json`: looks and behaviour
-are taken from it (`OWN_SETTINGS`), and its own first scripts run after ours.
+are taken from it (`OWN_SETTINGS`), and its patches; its own first scripts run after ours.
 
 ## Saves: two folders that look like one
 
@@ -227,8 +227,9 @@ also found with one or two folders around it, as in `rtp/Enterbrain/RGSS3/RPGVXA
 
 `run()` makes a temporary copy of the runtime whose start folder has only our `mkxp.json`, `Game.ini` and fonts. The
 game's folder is one more place to look for files, like a standard package, and `gameTransfer.game` names it for our
-scripts. Saves are in the same folder as those of the converted app. The original save files are hidden (`hidden`),
-because copies of them are in the save folder.
+scripts. So paths from the game's own `mkxp.json` have to be full ones here: with a patch that it can't find, the engine
+doesn't start the game. Saves are in the same folder as those of the converted app. The original save files are hidden
+(`hidden`), because copies of them are in the save folder.
 
 The copy loses macOS's mark for downloaded files (`xattr -crs`), which every file of a downloaded Game Transfer has:
 macOS may refuse to start a program with it. In a conversion `macapp.sign()` does the same.

@@ -256,6 +256,8 @@ module GameTransfer
 
   $:.map! { |path| File.expand_path(path, START) }
   $: << GAME unless $:.include?(GAME)
+  # A sound font that the game brings is read from the current folder. VX Ace would do that later, from the wrong one.
+  Audio.setup_midi if defined?(Audio) && CFG["midiSoundFont"].to_s =~ /\A[^\/]/
   begin
     make(SAVES)
     Dir.chdir(SAVES)
