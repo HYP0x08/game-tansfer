@@ -66,8 +66,8 @@ read the names. `look()` finds this pair for games whose data is in Unicode (RPG
    in Russian letters (`PLAIN`), nobody has read them in a code page of East Asia: garbled names have such letters only
    among Chinese characters. With 10 or more characters from East Asia (`SURE`) the checklist says that the names
    are put right, with fewer it has a warning (`need()`). Either way the files have **both names** in the app
-   (`names_guessed`): a clone takes no space, a wrong name that nobody asks for does no harm, and a guess that is wrong
-   doesn't take a right name away.
+   (`names_guessed`): a wrong name that nobody asks for does no harm, and a guess that is wrong doesn't take a right name
+   away. The second file is a clone, which takes no space on APFS. On other disks (exFAT, HFS+) it is a copy.
 3. **What can't be put right** (`left()`) is named in the checklist, too.
 
 Everything happens in the copy (`put_right()`). The game's own folder is never changed; "Play without converting" makes a

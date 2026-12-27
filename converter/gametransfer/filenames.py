@@ -357,8 +357,8 @@ def wrong(facts):
 
 
 def put_right(folder, facts):
-    """Rename what is in a copy of the game. When the right names are only a guess, the files get both: a clone takes no
-    space, and a wrong name that nobody asks for does no harm. A right one that is gone would stop the game."""
+    """Rename what is in a copy of the game. When the right names are only a guess, the files get both: a wrong name that
+    nobody asks for does no harm, but a right one that is gone would stop the game. (A clone takes no space on APFS.)"""
     work = clone if facts.get("names_guessed") else os.rename
     for top, folders, names in os.walk(folder, topdown=False) if wrong(facts) else ():
         for name in folders + names:
