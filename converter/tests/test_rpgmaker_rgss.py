@@ -1082,6 +1082,7 @@ end
 class << Graphics
   alias full_screen_update update
   def update; full_screen_update; $calls += 1 end
+  prepend(Module.new { def update; super; $calls += 1 end })
 end
 3.times { Graphics.update }
 puts "#{Graphics.frames} frames, #{$calls} calls"
@@ -1170,7 +1171,7 @@ class ScriptTests(Games):
             lines = self.ruby(self.temp, SCREEN, self.part("test"), self.temp / "game.rb",
                               **({"GAME_TRANSFER_TEST": test} if test else {}))
             self.assertEqual(lines, ["[game-transfer] first frame", "[game-transfer] running"] * len(test) + [
-                "3 frames, 6 calls"])
+                "3 frames, 9 calls"])
 
     def test_what_the_checklist_knows(self):
         """A function that is answered must be in ANSWERED, or the checklist speaks of missing extras."""
