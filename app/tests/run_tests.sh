@@ -200,7 +200,8 @@ screen_tests() {
   snapshots screens-zh-Hans GAMETRANSFER_CONVERTER_PATH=$stub -- --pictures $game $work/screens-zh-Hans $pictures/zh-Hans \
     -AppleLanguages '(zh-Hans)'
 
-  # A made-up RPG Maker MV game, and a made-up app of it that keeps its saves where the converter would put them.
+  # A made-up RPG Maker MV game, a made-up app of it that keeps its saves where the converter would put them, and an RPG
+  # Maker 2000 game without the pictures that came with RPG Maker, by the converter's own test helper.
   for language in en zh-Hans; do
     local made="$work/real-screens-$language/Made-Up Quest" converted="$work/real-screens-$language/Made-Up Quest.app"
     mkdir -p $made/www/{js,data} $converted/Contents
@@ -211,6 +212,10 @@ screen_tests() {
     print "not really a program" > $made/Game.exe
     plutil -create xml1 $converted/Contents/Info.plist
     plutil -insert GameTransferSaves -string "~/Library/Application Support/Game Transfer/Saves/Made-Up Quest" $converted/Contents/Info.plist
+    (cd $repo/converter/tests && PYTHONPATH=.. PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -c 'import sys
+from pathlib import Path
+from test_rpgmaker_2k import make
+make(Path(sys.argv[1]), title=b"Needs Pictures", complete=b"0", have=("title",))' "${made:h}/Needs Pictures")
     snapshots real-screens-$language GAMETRANSFER_CONVERTER_PATH=$repo/converter $real_data -- --real $made/Game.exe \
       $work/real-screens-$language $converted -AppleLanguages "($language)"
   done

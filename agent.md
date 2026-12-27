@@ -210,6 +210,9 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   compile with Apple's Command Line Tools alone.
 - **`UserDefaults.standard` ignores `$HOME`.** A test that uses it changes the user's real settings.
 - **Read a process's stdout and stderr on threads of their own.** `FileHandle.bytes` makes one wait for the other.
+- **What VoiceOver reads can be tested without a window**: a view's texts, its buttons, and pressing them (`Reading` in
+  `app/tests/UISnapshots.swift`). A view only tells it while `accessibilityEnhancedUserInterface` is set on the
+  `NSApplication`.
 
 ## Texts and translations
 

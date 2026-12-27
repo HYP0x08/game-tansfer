@@ -42,7 +42,7 @@ It shows what the converter answers, so a new backend needs no change here.
 | something blocking with `status: missing` | the checklist with what to do; Convert is off |
 | `can_override: true` | a checkbox "Convert anyway, without the missing parts" (`--allow-missing-packages`), off for every new game |
 | `can_run: true` and no `blockers` | **Play Now** |
-| `requirements[].action` | its instructions, a button for `url` ("Learn More…" for `kind: tool`, else "Download…"), and one to add the downloaded file when it has `accept_extensions` |
+| `requirements[].action` | its instructions, a button for `url` ("Learn More…" for `kind: tool`, else "Download…"), and one to add the downloaded file when it has `accept_extensions`. `label` is the name of that second one, so it says "use" or "add", not "get" |
 
 - **Test-start the Mac app** is the converter's `--test`: in the background (`auto`, the default), with the game's
   window (`window`), or `off`. The default isn't passed on as an option, because an option beats `$GAMETRANSFER_TEST`,
@@ -141,7 +141,7 @@ nothing runs that it would break off (`canRestart`).
 | Part | What it shows |
 |---|---|
 | headless runs with the stand-in converter (`tests/stub_converter`) | arguments, environment, events as they happen, results, exit codes, cancelling, a broken first Python |
-| `tests/UISnapshots.swift` | the window's model through every kind of answer; both menus (test start, language) and the questions; every screen as a picture, without opening a window |
+| `tests/UISnapshots.swift` | the window's model through every kind of answer; the menus, the questions, and buttons as VoiceOver reads them; every screen as a picture, without opening a window |
 | the same with the real converter | the app understands what the real one says, and really moves saves and back |
 | texts, Command Line Tools | every text has a translation; it compiles without Xcode |
 | the standalone app, moved to another folder | complete with all licenses, signed, no path of this Mac in it, still signed after running; the Unity part answers; a VX Ace game (made up) is converted with the mkxp-z inside (made up, too) |
@@ -217,6 +217,10 @@ macOS 13 to 15, an account without Homebrew.
   languages. `persistentDomain(forName:)` has the app's own entry, or nothing.
 - **A menu can be tested without a window**: `NSHostingMenu(rootView:)` (macOS 14.4) makes the NSMenu. To choose an
   item, send its `action` to its `target`: `performActionForItem(at:)` does nothing unless an app is running.
+- **So can the texts and buttons of a view**, as VoiceOver reads them (`Reading` in `UISnapshots.swift`). An
+  `NSHostingView` only has `accessibilityChildren` once `accessibilityEnhancedUserInterface` is set on the
+  `NSApplication`, which VoiceOver does. Ask the children by key (`value(forKey:)`): cast to `NSAccessibilityProtocol`
+  they give no role. What is in a `Menu` isn't among them.
 - **`NSHomeDirectory()` leaves out `/private`**: compare it with `/var/...`, not `/private/var/...`.
 - **NSOpenPanel and `.bundle`**: `UTType(filenameExtension: "bundle")` alone is a made-up type that no real bundle
   has. Ask for the type that conforms to `.package` as well.

@@ -664,6 +664,13 @@ enum UISnapshots {
         try? FileManager.default.moveItem(at: URL(fileURLWithPath: "\(work)/Unplugged"), to: chosen)
         change(.useDefault)
 
+        // Two buttons for a package that the user has to get: the web page, and adding the file. The converter names
+        // the second.
+        choose(model, URL(fileURLWithPath: "\(work)/Needs Pictures"), "")
+        let needs = Reading(SetupView(model: model))
+        let names = Converter.language == "zh-Hans" ? ["下载…", "使用已下载的安装包…"] : ["Download…", "Use Downloaded Package…"]
+        check("real-package-buttons", names.map(needs.buttons) == [[true], [true]], needs.texts.joined(separator: " | "))
+
         model.setGame(chosen)  // a folder without a game
         settle(model)
         var message = ""
@@ -832,6 +839,50 @@ enum UISnapshots {
         NSGraphicsContext.restoreGraphicsState()
         view.cacheDisplay(in: view.bounds, to: rep)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(pictures)/\(name).png"))
+    }
+}
+
+/// A view the way VoiceOver reads it: to see what is on it, and to press its buttons, without a window.
+@MainActor struct Reading {
+    private let host: NSView
+
+    init<V: View>(_ view: V) {
+        // VoiceOver switches this on in the app that it reads. Until then SwiftUI has nothing to read.
+        NSApplication.shared.setValue(true, forKey: "accessibilityEnhancedUserInterface")
+        host = NSHostingView(rootView: view.frame(width: 640, height: 1500))
+        host.frame = NSRect(x: 0, y: 0, width: 640, height: 1500)
+        host.layoutSubtreeIfNeeded()
+    }
+
+    /// All texts, from top to bottom. A symbol is there with what is said for it.
+    var texts: [String] { parts.compactMap(Self.text) }
+
+    /// The buttons with this name: whether each can be pressed.
+    func buttons(_ name: String) -> [Bool] { parts(name).map { Self.get("accessibilityEnabled", $0) as? Bool ?? false } }
+
+    func press(_ name: String) {
+        _ = parts(name).first?.perform(NSSelectorFromString("accessibilityPerformPress"))
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))  // until then it shows what was before
+    }
+
+    private func parts(_ button: String) -> [NSObject] {
+        parts.filter { Self.get("accessibilityRole", $0) as? String == "AXButton" && Self.text($0) == button }
+    }
+
+    private var parts: [NSObject] {
+        func below(_ part: NSObject) -> [NSObject] {
+            (Self.get("accessibilityChildren", part) as? [NSObject] ?? []).flatMap { [$0] + below($0) }
+        }
+        return below(host)
+    }
+
+    private static func text(_ part: NSObject) -> String? {
+        ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].lazy.compactMap { get($0, part) as? String }.first { !$0.isEmpty }
+    }
+
+    private static func get(_ key: String, _ part: NSObject) -> Any? {
+        let getters = [key, "is" + key.prefix(1).uppercased() + key.dropFirst()]
+        return getters.contains { part.responds(to: NSSelectorFromString($0)) } ? part.value(forKey: key) : nil
     }
 }
 

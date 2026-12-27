@@ -431,7 +431,7 @@ def _rtp_need(game):
     if not _rtp(runtimes_dir()).is_dir():
         text += f" It will be downloaded once ({RTP_SIZE / 1e6:.0f} MB)."
     return Need("rtp", name, "package", "warning", text, files=missing[:40], action=Action(
-                    f"rpgmaker-{maker}-rtp", "Get the original",
+                    f"rpgmaker-{maker}-rtp", "Use Downloaded Package…",
                     "With the original package nothing is missing. RPG Maker's makers offer it as a free download for "
                     f"playing games. Download the one for RPG Maker {maker}, and add the file here. It stays on this "
                     "Mac: its licence doesn't allow passing it on, so it isn't put into the app.",
