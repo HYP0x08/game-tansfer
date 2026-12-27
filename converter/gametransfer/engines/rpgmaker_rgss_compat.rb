@@ -335,8 +335,12 @@ module Win32API_Impl
       def answer(number, buffer)
         return unless buffer.is_a?(String)
         name = FOLDERS[number.to_i & 0xFF] || ""
-        folder = GameTransfer.windows(name)
-        fill(buffer, (folder.bytesize < buffer.bytesize ? folder : "Windows/" + name) + "\0")
+        folder, short = [GameTransfer.windows(name), "Windows/" + name].map { |path| encoded(path + "\0") }
+        fill(buffer, folder.bytesize <= buffer.bytesize ? folder : short)
+      end
+
+      def encoded(path)
+        path
       end
     end
 
@@ -344,6 +348,18 @@ module Win32API_Impl
       def call(args)
         answer(args[2], args[1])
         1
+      end
+    end
+
+    class SHGetFolderPathW < SHGetFolderPathA  # for scripts that want the path in Unicode
+      def encoded(path)
+        path.encode(Encoding::UTF_16LE)
+      end
+    end
+
+    class SHGetSpecialFolderPathW < SHGetSpecialFolderPathA
+      def encoded(path)
+        path.encode(Encoding::UTF_16LE)
       end
     end
   end

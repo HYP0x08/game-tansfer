@@ -185,7 +185,7 @@ names up as Windows and Ruby do there: the library may be in a folder and in any
 | `CopyFile` | the same |
 | `RtlMoveMemory` | only for pictures, see below |
 | `MultiByteToWideChar`, `WideCharToMultiByte` | text conversion. Code page 0 is UTF-8 here, as everything that came from Windows is (file names); a text that isn't valid UTF-8 is read in the encoding of the game's country (from `Game.ini`) |
-| `SHGetFolderPath`, `SHGetSpecialFolderPath` | the user's folders in Windows, see above |
+| `SHGetFolderPath`, `SHGetSpecialFolderPath`, both also with `W` (the path in UTF-16) | the user's folders in Windows, see above |
 | `GetSystemMetrics` (0 and 1), `GetTickCount`, `timeGetTime`, `Sleep` | |
 | `KGL2.klib`, a library for light and shadow that VX Ace games bring | mkxp-z's `kgl2_wrap.rb`. It goes into the app when a script names the library, or when the scripts are in an encrypted archive and can't be read |
 | Any other | returns 0 and is named once in the log: `[Win32API] [user32:SetWindowPos] ...` |

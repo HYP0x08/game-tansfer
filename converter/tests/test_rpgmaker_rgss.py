@@ -918,6 +918,14 @@ check("asking Windows for its folders") do
     documents.delete("\0") == ENV["USERPROFILE"] + "/Documents" && settings.delete("\0") == ENV["APPDATA"] &&
     [documents, settings, desktop, short].all? { |folder| File.directory?(folder.delete("\0")) }
 end
+check("the same in Unicode") do
+  documents, settings, short = "\0" * 520, "\0" * 520, "\0" * 60
+  read = lambda { |buffer| buffer.dup.force_encoding("UTF-16LE").encode("UTF-8").delete("\0") }
+  WINDOWS["shell32", "SHGetFolderPathW", 0, 5, 0, 0, documents] == 0 &&
+    WINDOWS["shell32", "SHGetSpecialFolderPathW", 0, settings, 0x1A, 1] == 1 &&
+    WINDOWS["shell32", "SHGetFolderPathW", 0, 5, 0, 0, short] == 0 && read[short] == "Windows/Documents" &&
+    [read[documents], read[settings]] == [ENV["USERPROFILE"] + "/Documents", ENV["APPDATA"]]
+end
 check("the user's folders in Windows") do
   ["Documents", "My Documents", "Saved Games", "Desktop"].all? do |name|
     Dir.mkdir(ENV["USERPROFILE"] + "\\#{name}\\My Game")
