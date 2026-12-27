@@ -25,6 +25,9 @@ VERSION = re.compile(rb"\d{1,4}\.\d+\.\d+[abcfpx]\d+")
 OF_UNITY = re.compile(r"UnityCrashHandler(32|64)?\.exe|UnityPlayer\.dll|GameAssembly\.dll", re.I)  # beside every game
 SUPPORT = "~/Library/Application Support"
 IDENTIFIER = "local.gameporting."  # what game-porter's bundle identifiers begin with
+# What game-porter writes although an event says it, too
+ECHO = re.compile(r"\[(shader_check|boot_test)\] state=|(warning|unsupported|built|Cannot convert): |"
+                  r"Downloading Unity \S+'s Mac player")
 STOP_WITHIN = 60  # seconds that game-porter has for removing what it made after a cancel
 NO_PYTHON = ("Unity games need Python 3.10 or newer (3.11 for IL2CPP games). Install it from python.org or with "
              "Homebrew (brew install python@3.11), then try again.")
@@ -226,7 +229,8 @@ def convert(game, output, emit, log, boot_test=True, allow_missing=False):
         for line in proc.stderr:
             last.append(line.rstrip("\n"))
             del last[:-40]
-            log(line.rstrip("\n"))
+            if not ECHO.match(line):
+                log(line.rstrip("\n"))
     readers = [threading.Thread(target=read, daemon=True) for read in (results, messages)]
     proc = subprocess.Popen(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",

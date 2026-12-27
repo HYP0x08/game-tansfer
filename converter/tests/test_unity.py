@@ -2,18 +2,19 @@
 import io
 import json
 import os
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 import fixtures
-from gametransfer import convert, detect, paths, preflight, python, saves
+from gametransfer import cancel, convert, detect, paths, preflight, python, saves
 from gametransfer.engines import unity
 from gametransfer.language import translate
 from gametransfer.model import InputError, Source, ToolError, TransferError
@@ -38,8 +39,16 @@ try:
     if mode in ("slow", "deaf"): time.sleep(60)
     if mode == "steps":
         say(event="stage", stage="code", message="Translating (2 of 3 parts)", progress=0.6)
+        note = "Downloading Unity 2021.3.5f1's Mac player, Mac Build Support (Mono), once for this Unity version"
+        say(event="stage", stage="tools", message=note, progress=0.1); print(note, file=sys.stderr)
+        for text in " (about a minute)", " (1 of 3 parts)", ": less than a minute so far", ": 1 min so far":
+            say(event="stage", stage="video", message="Preparing" + text, progress=0.5)
         say(event="stage", stage="boot_test", message="Starting it (a window opens)", progress=0.9)
         say(event="stage", stage="boot_test", message="It has started", progress=0.95)
+        for name, step, text in ("shaders", "shader_check", "All work."), ("boot", "boot_test", "It ran."):
+            say(event="check", name=name, state="passed", message=text)
+            print(f"[{step}] state=passed, message={text}", file=sys.stderr)
+        print("warning: Careful.\\nbuilt: MyGame.app", file=sys.stderr)
 except KeyboardInterrupt:
     work.rmdir()
     say(event="done", result="failed", headline="Stopped.", message="", app=None, report_md=None,
@@ -210,16 +219,33 @@ class UnityTests(unittest.TestCase):
         self.assertEqual(done["summary"], {"what_we_did": [], "whats_missing": [], "next_steps": ["Play it."]})
 
     def test_every_step_is_said_on_the_command_line(self):
-        """As for the other engines: above all, that a window is going to open. Once, not for each part."""
-        with redirect_stderr(io.StringIO()) as screen, mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en"}):
+        """As for the other engines: above all, that a window is going to open. Once, not for each part, and not again
+        as game-porter writes it, in English."""
+        with redirect_stderr(io.StringIO()) as screen:
             emit, log = convert.on_screen()
             self.convert("steps", log=log)
+            self.assertCountEqual(screen.getvalue().splitlines()[1:], ["a note", "Unpacking 3 files", "[1]"])
             for event in self.events:
                 emit(event)
-        self.assertEqual([event["message"] for event in self.events[1:5]], [
-            "Translating", "Translating (2 of 3 parts)", "Starting it (a window opens)", "It has started"])
-        self.assertEqual([line for line in screen.getvalue().splitlines() if line.startswith(("[code]", "[boot_test]"))],
-                         ["[code] Translating", "[boot_test] Starting it (a window opens)", "[boot_test] It has started"])
+        self.assertEqual(screen.getvalue().splitlines()[4:], [
+            "[inspect] Looking at the game", "[code] Translating",
+            "[tools] Downloading Unity 2021.3.5f1's Mac player, Mac Build Support (Mono), once for this Unity version",
+            "[video] Preparing (about a minute)", "[boot_test] Starting it (a window opens)",
+            "[boot_test] It has started", "[boot_test] Graphics effects (passed): All work.", "[boot_test] Test start (passed): It ran."])
+
+    def test_what_happened_to_the_saves_is_said_on_the_command_line(self):
+        for number, there in enumerate((False, True)):
+            shutil.rmtree(self.out, ignore_errors=True)
+            shutil.rmtree(self.tmp / "home/Library", ignore_errors=True)
+            disk = self.tmp / f"disk {number}"
+            for place in (self.tmp / "home/Library/Application Support/ACME/My Game", disk / "MyGame") if there else ():
+                place.mkdir(parents=True)
+                (place / f"in {place.name}").write_text("x")
+            with redirect_stdout(io.StringIO()) as screen, redirect_stderr(screen), \
+                    mock.patch.object(cancel, "on_signals"):
+                convert.main([str(self.data.parent), str(self.out), "--saves", str(disk)])
+            said = [line for line in screen.getvalue().splitlines() if "The game now" in line]
+            self.assertEqual((len(said), said[0].startswith("- ")), (1, there), screen.getvalue())
 
     def test_saves_elsewhere(self):
         disk = self.tmp / "disk"

@@ -29,7 +29,8 @@ from .paths import alive, expand, inside, load_config, shown
 from .pipeline import Context
 
 WORK = ".game-transfer-work-"
-COUNTED = re.compile(r" \([\d,]+ of .*\)|\d")  # what changes in a message while a step goes on: "(2 of 3 parts)"
+# What changes in a message while a step goes on: "(about a minute)", then "(2 of 3 parts)"; ": 5 min so far"
+COUNTED = re.compile(r" \((about a minute|[\d,]+ of .*)\)|: [^:]* so far$|\d")
 # The test start: without a window where the engine can do that, and with one only if that found a problem; never with
 # a window; with a window, for a look at the first screen; not at all
 TESTS = ("auto", "quiet", "window", "off")
@@ -227,18 +228,22 @@ def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
     if more and (done.get("message") or "").startswith(more.rstrip(".\u2026")):
         done["headline"] = start + "."  # "Conversion failed: <what the message says>"
     report = backend.report_of(done)
-    done["saves"], done["summary"] = None, _lists(report.get("summary") or {})
+    about = report["summary"] = dict(report.get("summary") or {})
+    done["saves"], done["summary"] = None, _lists(about)
     if done["result"] == "built":
         folder, moved = backend.used_save_folder(done), {}
 
         def warn(text):
             emit({"event": "warning", "message": text})
+            about["whats_missing"] = done["summary"]["whats_missing"] = [*done["summary"]["whats_missing"], text]
         try:
             if saves_to is not None:
                 emit({"event": "stage", "stage": "report", "message": "Setting up the save folder", "progress": 1.0})
                 if folder is None:
                     raise InputError(saves.UNKNOWN)
                 moved = _moved(folder, saves_to, game, Path(done["app"]).stem, warn)
+                if not moved["other_saves"]:  # else it was a warning
+                    log(translate(moved["message"]))
         except (TransferError, OSError) as exc:
             warn(f"The save folder couldn't be set up: {reason(exc)}")
         done["saves"] = dict(moved, **saves.look(folder)) if folder else None

@@ -8,7 +8,7 @@ from .language import translate
 from .paths import shown
 from .saves import amount, described
 
-NAMES = {"boot": "Test start", "picture": "First screen"}
+NAMES = {"boot": "Test start", "picture": "First screen", "shaders": "Graphics effects"}  # the last one is Unity's
 NOT_TESTED = "Not tested: gameplay, controls, saving and loading, later scenes, sound and videos. Play it to find out."
 
 
