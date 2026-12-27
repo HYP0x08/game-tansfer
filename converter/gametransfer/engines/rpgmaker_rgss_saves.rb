@@ -201,7 +201,8 @@ module GameTransfer
       found.each { |name| seen[name.downcase] = true }
       original = own(inner)
       more = original ? GLOB.call(loose, flags, :base => original, **options) : []
-      more = more.reject { |name| seen[name.downcase] || gone?(inner == "." ? name : File.join(inner, name)) }
+      # A game's pattern may begin with "./": inner() gives such names the form that gone? knows. nil: with "../"
+      more = more.reject { |name| seen[name.downcase] || gone?(inner(File.join(mine(inner), name)).to_s) }
       sort ? (found + more).sort : found + more
     end
 

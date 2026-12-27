@@ -778,6 +778,10 @@ check("deleting the game's file") do
   !File.exist?("Texts/hello.txt") && !Dir.entries("Texts").include?("hello.txt") && Dir.glob("Texts/h*").empty? &&
     OURS["Texts/hello.txt"] == "hello\r\n"
 end
+check("listing what is gone, in other ways") do
+  %w[./Texts/h* Texts/./h* Graphics/../Texts/h* ./Save09*].all? { |names| (Dir.glob(names) | Dir[names]).empty? } &&
+    Dir.glob("./h*", :base => "Texts").empty? && Dir.glob("./Texts/l*") == ["./Texts/log.txt"] && Dir.glob("../*").any?
+end
 check("writing it again") { File.write("Texts/hello.txt", "new"); File.read("Texts/hello.txt") == "new" }
 check("renaming") { File.rename("w2.txt", "w3.txt"); !File.exist?("w2.txt") && File.read("w3.txt") == "w2" }
 check("renaming the game's file") do
