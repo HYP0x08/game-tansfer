@@ -13,7 +13,7 @@ import traceback
 from . import detect, saves
 from .language import any_terminal, print_json, translate
 from .model import InputError, Need, TransferError
-from .paths import load_config, shown
+from .paths import load_config
 
 
 def check_mac():
@@ -118,8 +118,7 @@ def readable(out):
         name = "" if need["summary"].startswith(need["name"]) else f"{translate(need['name'])}: "
         lines.append(f"  [{translate(marks[need['status']])}] {name}{translate(need['summary'])}")
     if game["saves"]:
-        text = f"Saves: {shown(game['saves']['location'])} ({saves.amount(game['saves']['files'])})"
-        lines.append("  " + translate(text))
+        lines.append("  " + translate(saves.described(game["saves"])))
     lines.append(translate("Ready to convert." if out["ok"] else "Can be converted without the parts above "
                            "(--allow-missing-packages)." if out["can_override"] else "Can't be converted."))
     return "\n".join(lines)

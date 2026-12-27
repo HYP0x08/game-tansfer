@@ -16,11 +16,19 @@ from pathlib import Path
 
 FOLDER = Path(__file__).with_name("languages")
 # the fields of events and JSON answers that people read
-FIELDS = {"message", "headline", "summary", "detail", "error", "label", "instructions", "blockers", "missing_packages",
+FIELDS = {"message", "headline", "summary", "detail", "error", "label", "instructions", "problem", "blockers", "missing_packages",
           "unsupported_packages", "warnings", "what_we_did", "whats_missing", "next_steps"}
 
 
 LONGEST = 3000  # characters. Such a text is no message of ours, but what a game wrote before it broke
+_names = set()  # what remember() was given
+
+
+def remember(*values):
+    """Names and paths that messages can have in them. With "Dr. X" or "~/3. Saves" it can't be seen in a text where a
+    sentence ends, so translate() has to know such names."""
+    for value in values:
+        _names.update(part for part in str(value or "").split("/") if re.search(r"\w.*[.!?](\s|$)", part))  # not "."
 
 
 def current():
@@ -82,14 +90,26 @@ def _filled_in(value, language):
     phrases = value.split(", ")
     if len(phrases) > 1 and all(phrase in plain for phrase in phrases):
         return "、".join(plain[phrase] for phrase in phrases)
-    return translate(value, language) if " " in value else value
+    return _translated(value, language) if " " in value else value
 
 
 def translate(text, language=None):
-    """The text in the user's language: as a whole, else sentence by sentence, else what is known of it."""
+    """The text in the user's language."""
     language = language or current()
     if language == "en" or not text or len(text) > LONGEST:
         return text
+    marks = {}  # each name with something like the end of a sentence in it becomes one letter that no text has
+    for name in sorted((name for name in _names if name in text), key=len, reverse=True):
+        mark = chr(0xE000 + len(marks))
+        marks[mark], text = name, text.replace(name, mark)
+    text = _translated(text, language)
+    for mark, name in marks.items():
+        text = text.replace(mark, name)
+    return text
+
+
+def _translated(text, language):
+    """As a whole, else sentence by sentence, else what is known of it."""
     found = _whole(text, language)
     if found is not None:
         return found

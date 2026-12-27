@@ -28,22 +28,47 @@ The engine's folder becomes a **symbolic link** to the folder the user chose. Wh
 - It can be changed at any time without building or signing the app again. A signed app must not change.
 - The files stay ordinary files in the user's folder: easy to back up, sync, or carry to another Mac.
 
+`saves.py` decides which folder and whose saves; `folders.py` does the copying and renaming, without knowing about games.
 Rules the code keeps, each with a test in `tests/test_saves.py`:
 
-- Saves are never deleted and never overwritten. Files are copied, compared, and only then is the old folder renamed
-  to `<name> (kept <date>)`. A folder the user chose is never renamed or emptied.
-- **A copy is there completely or not at all.** It is made under a hidden name (`.<name>.new-<pid>`) and renamed when it
-  is complete. Otherwise a full disk or a cancel would leave half of the saves in the new folder, and the next try
-  would take them for the game's saves "from another Mac". When the link can't be made, the finished copy goes again.
-- If the new folder already has saves of this game (from another Mac, say), those are used and the old ones are kept.
-  The user is told, also in a conversion's report: otherwise it would look as if the progress was lost.
+- **Saves are never deleted and never overwritten.** What gives way is renamed to `<name> (kept <date>)`, beside its old
+  place. `saves <game>` lists these, and `--use <folder>` goes on with a copy of one of them.
+- **A copy is there completely or not at all.** It is made under a hidden name (`.<name>.new-<pid>`), compared, and gets
+  its place in one step. Otherwise a full disk or a cancel would leave half of the saves in the new folder, and the next
+  try would take them for saves "from another Mac". Copies that a crash left are removed the next time.
+- **There is no moment without the saves**, whenever a cancel, a crash or a power cut comes: the finished copy and what
+  is there change their names in one step (`renamex_np` with `RENAME_SWAP`). Only APFS can do that. On other disks it
+  takes two renames, and a crash exactly between them leaves the saves under their `(kept ...)` name. The last steps of a
+  move (the names, the list, the link) aren't interrupted by a cancel (`cancel.later`).
+- **Nothing is moved while the game is open**: what it saves meanwhile would end up in the old place. Open is: this app,
+  another app with the same name and save folder, or the Windows game played with `run` (`saves.playing`, a lock that
+  macOS drops by itself when the program ends).
+- Files that change during the copy (the game was opened just then, or a sync is going on) stop it.
+- What Godot writes by itself when a game is only opened (`logs/`, `shader_cache/`, `vulkan/`) is copied, but doesn't
+  count as saves. macOS's own files (`.DS_Store`, `._*`) are neither counted nor copied. Links among the saves stay
+  links; a browser engine leaves one that leads nowhere (`SingletonLock`), which a disk for Windows can't take and
+  doesn't need.
 - The target folder is created together with the link: a program can't `mkdir` through a link that leads nowhere.
-- A linked folder that is gone (a disk that isn't connected) is reported as `reachable: false`. Nothing is moved then.
+- When the present saves can't be used, `look()` says why in `problem`, and nothing is moved: their disk isn't connected,
+  their folder was moved or renamed, macOS doesn't allow access, or a file is still in iCloud.
 - `--saves` is checked before the long work of a conversion, not after it.
 - Only a game's own folder is ever replaced by a link: strictly below `~/Library/Application Support/`, and none that
   others use too (`Godot`, `Godot/app_userdata`, `Game Transfer`, ...).
-- macOS's own files (`.DS_Store`, `._*`) are neither counted nor copied. Links among the saves stay links; a browser
-  engine leaves one that leads nowhere (`SingletonLock`), which a disk for Windows can't take and doesn't need.
+
+### When there are saves in both places
+
+`_which()` decides, by the contents:
+
+| In the chosen folder is | The game goes on with |
+|---|---|
+| the same | either, only the link is made |
+| what this Mac left there itself earlier (its fingerprint is in `Saves/.left-behind.json`) | the present ones, which were played on since |
+| only a part of the present files, by their names (a game that was just opened on another Mac) | the present ones |
+| anything else, such as saves from another Mac | the ones in the chosen folder |
+
+The others are always kept, and the answer names them (`other_saves`), with the time of the last save in both. The app
+then offers **Use the Other Saves Instead**, a report and `run` have a warning: otherwise it would look as if the
+progress was lost.
 
 ### Which folder inside the chosen one
 
@@ -53,12 +78,16 @@ keep a game's Windows version in a folder with just that name. Therefore:
 
 1. A small hidden list in the chosen folder, `.game-transfer.json`, says which game each folder belongs to (name of the
    folder → `SaveSpec.folder`). It moves along with a synced folder or an external disk, so another Mac finds the saves.
-2. A folder that belongs to another game is never used: this game gets `<name> (2)`.
+   The game's folder is found by that list under any name.
+2. A folder that belongs to another game is never used, and nothing is put into it: this game gets `<name> (2)`, or a
+   folder beside it when that one was chosen.
 3. A folder that isn't in the list and isn't empty is only used when it looks like saves that someone copied there by
-   hand: files named like RPG Maker's saves or like the ones this game has now, and no program or game data.
-   (RPG Maker 2000 to VX Ace keep saves in the game's own folder.)
+   hand: files named like RPG Maker's saves or like the ones this game has now, or Godot's logs, and no program or game
+   data. Otherwise the user hears that there may be saves in it. (RPG Maker 2000 to VX Ace keep saves in the game's own
+   folder.)
 4. If the user chose the folder with the game's name itself, that one is used by the same rules, unless it is a disk.
-5. Nothing inside the Windows game's folder is ever used, where that is known.
+5. When the folder with the saves is missing, one with its name or its files counts as the same one, moved or renamed.
+6. Nothing inside a Windows game's folder is ever used (`detect.inside_a_game`), nor inside an app.
 
 Saves that came with the Windows game (`SaveSpec.seed`) are copied in only when the save folder has none.
 
@@ -67,3 +96,7 @@ Saves that came with the Windows game (`SaveSpec.seed`) are copied in only when 
 - Settings in `~/Library/Preferences/*.plist` (Unity's PlayerPrefs) can't be linked.
 - The link is per user and per Mac. On another Mac, choose the folder again there: the saves in it are picked up.
 - Two Macs playing at the same time from one synced folder overwrite each other's saves, as with any synced file.
+- Two different games with the same title have the same save folder, wherever it is. (Godot does the same with a game's
+  Windows version.)
+- When somebody deletes `.game-transfer.json`, two games whose apps have the same name can't be told apart in that folder.
+- A game that is open in another user's account, or on another Mac, isn't noticed.

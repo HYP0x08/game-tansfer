@@ -14,7 +14,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import boot, convert, detect, preflight, saves
+from . import boot, cancel, convert, detect, preflight, saves
 from .language import translate
 from .model import TransferError
 from .paths import expand, load_config
@@ -53,22 +53,27 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
         runtime = backend.prepare(game, ctx)
         spec = backend.saves(game)
         if saves_to is not None:
-            log(translate(saves.move(spec.folder, saves_to, game.app_name, avoid=convert._game_folder(game))["message"]))
+            saves.refuse_when_open(spec.folder, game.app_name)
+            moved = saves.move(spec.folder, saves_to, game.app_name, avoid=convert._game_folder(game))
+            if moved["other_saves"]:  # there were saves already: the user has to know which ones the game uses
+                emit({"event": "warning", "message": moved["message"]})
+            log(translate(moved["message"]))
         folder = _save_folder(spec)
         saves.seed(spec)
         ctx.step("start", 0.95, 1.0, "Starting the game")
         inner = work / "run"
         inner.mkdir()
         how = backend.run(game, runtime, folder, inner)
-        output.start([str(a) for a in how.argv], env={**os.environ, **how.env}, cwd=str(how.cwd or inner))
-        started = time.monotonic()
-        emit({"event": "playing", "pid": output.proc.pid})
-        try:
-            output.proc.wait(timeout=limit)
-        except subprocess.TimeoutExpired:
-            pass
-        code, seconds = output.proc.poll(), time.monotonic() - started
-        output.stop()
+        with saves.playing(spec.folder):
+            output.start([str(a) for a in how.argv], env={**os.environ, **how.env}, cwd=str(how.cwd or inner))
+            started = time.monotonic()
+            emit({"event": "playing", "pid": output.proc.pid})
+            try:
+                output.proc.wait(timeout=limit)
+            except subprocess.TimeoutExpired:
+                pass
+            code, seconds = output.proc.poll(), time.monotonic() - started
+            output.stop()
         lines = boot.COLOURS.sub("", bytes(last).decode("utf-8", "replace")).splitlines()[-40:]
         for line in lines:
             log(line)
@@ -81,9 +86,8 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
 def _save_folder(spec):
     """The save folder as the engine sees it, ready to be written to."""
     now, folder = saves.look(spec.folder), expand(spec.folder)
-    if not now["reachable"]:
-        raise TransferError(f"The folder with the saves, {now['location']}, can't be reached now. Connect that disk, "
-                            "or set the save folder back to the normal place.")
+    if now["problem"]:
+        raise TransferError(now["problem"])
     Path(now["location"]).mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -91,7 +95,7 @@ def _save_folder(spec):
 def main(argv=None):
     ap = convert.options("Play a Windows game on this Mac without converting it.", "gametransfer.run")
     args = ap.parse_args(argv)
-    convert.cancel_on_signals()
+    cancel.on_signals()
     send, playing = convert.json_events() if args.progress_json else lambda event: None, []
 
     def emit(event):
@@ -103,7 +107,7 @@ def main(argv=None):
         print(text, file=sys.stderr, flush=True)
 
     def done(result, headline, message=""):
-        convert.no_more_cancelling()
+        cancel.no_more()
         emit({"event": "done", "result": result, "headline": headline, "message": message})
         if result != "played" or not args.progress_json:
             log(translate(message or headline))

@@ -1,40 +1,43 @@
 """Where a converted game keeps its saves, and keeping them somewhere else.
 
-    python3 -m gametransfer.saves <converted .app or Windows game> [--move-to FOLDER | --default] [--json]
+    python3 -m gametransfer.saves <converted .app or Windows game> [--move-to FOLDER | --default | --use FOLDER] [--json]
 
 An engine looks for its saves in one folder (SaveSpec.folder, in the app's Info.plist). To keep them elsewhere (another
 disk, a synced folder), that folder becomes a link to the new place. That works the same for every engine, needs no
 new conversion and leaves the signed app alone.
 
-Saves are never deleted or overwritten. They move along when the new folder has none; otherwise the new folder's saves
-are used and the old ones are kept aside under another name. In the folder the user chooses, every game gets a folder
-of its own: RPG Maker games all call their saves file1.rpgsave, and two games in one folder would overwrite each other.
+Saves are never deleted or overwritten: what gives way gets another name (folders.py). In the folder the user chooses,
+every game gets a folder of its own: RPG Maker games all call their saves file1.rpgsave, and two games in one folder
+would overwrite each other. The rules, and why they are like that: docs/saves.md.
 """
 import argparse
-import errno
-import filecmp
-import glob
+import ctypes
+import fcntl
+import hashlib
 import json
 import os
 import re
 import shutil
 import sys
-import time
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
-from .language import any_terminal, print_json, translate
-from .model import InputError, TransferError, plain_name
+from . import cancel, folders
+from .folders import IN_ICLOUD, OURS, ignored, saved, saved_at
+from .language import any_terminal, print_json, remember, translate
+from .model import InputError, TransferError, not_allowed, plain_name
 from .paths import expand, inside, plain, same, shown, spot, unlock
 
 UNKNOWN = "This game doesn't say where it keeps its saves, so they can't be kept in another folder."
 SUPPORT = "~/Library/Application Support/"
 BASE = SUPPORT + "Game Transfer/Saves"
 SHARED = {"Godot", "Godot/app_userdata", "Game Transfer", "Game Transfer/Saves"}  # below SUPPORT: not one game's own
-OWNERS = ".game-transfer.json"  # in a folder the user chose: which game each folder in there belongs to
-IGNORED = {".DS_Store", ".localized", "Icon\r", OWNERS}
+OWNERS = OURS + ".json"  # in a folder the user chose: which game each folder in there belongs to
+LEFT = BASE + "/.left-behind.json"  # on this Mac: {game: what its saves were like when it went on elsewhere}
 SAVE_FILE = re.compile(r"\.(rpgsave|rmmzsave|lsd)$|^save.*\.(rxdata|rvdata2?)$", re.I)  # RPG Maker's
-GAME_FILES = (".exe", ".dll", ".pck", ".html", ".app", ".ini", ".ldb", ".lmt", ".rgssad", ".rgss2a", ".rgss3a")
+GAME_FILES = (".exe", ".dll", ".pck", ".html", ".app", ".ldb", ".lmt", ".rgssad", ".rgss2a", ".rgss3a")
+GAME_FOLDERS = {"data", "graphics", "audio", "js", "img"}  # two of them are a game
 # "Ver1.02" at the end of a title. A plain number stays: "Quest 2" is another game than "Quest".
 VERSION = re.compile(r"[\s_(\[（【-]*(?<![A-Za-z])v(er(sion)?)?\.?\s*\d+([._]\d+)*[a-z]?[\s)\]）】]*$", re.I)
 
@@ -48,59 +51,70 @@ def default_folder(game):
     return f"{BASE}/{plain_name(title) if not generic(title) else game.app_name or plain_name(game.title)}"
 
 
-def _ignored(name):
-    return name in IGNORED or name.startswith("._")  # "._*": what macOS notes about a file on a disk for Windows
-
-
-def files(folder, strict=False):
-    """The files and links below a folder, without macOS's own. strict: a folder that can't be read is an error."""
-    found = []
-    for top, folders, names in os.walk(folder, onerror=_stop if strict else None):
-        names += [name for name in folders if os.path.islink(os.path.join(top, name))]
-        found += [Path(top) / name for name in names if not _ignored(name)]
-    return sorted(found)
-
-
-def _stop(error):
-    raise error
-
-
-def marks(folder, home=None):
-    """Sizes and times of the save files, to notice a change (the files are not opened)."""
-    out = {}
-    for file in files(expand(folder, home)):
-        try:
-            stat = file.stat()
-            out[str(file)] = (stat.st_size, stat.st_mtime_ns)
-        except OSError:
-            out[str(file)] = None
-    return out
-
-
 def look(folder, home=None):
-    """What there is now. folder: SaveSpec.folder."""
+    """What there is now. folder: SaveSpec.folder. "problem" says why the saves can't be used, if that is so."""
     place = expand(folder, home)
-    linked = place.is_symlink()
+    linked = os.path.islink(place)
     location = Path(os.path.join(place.parent, os.readlink(place))) if linked else place
-    exists = location.is_dir()
-    return {"folder": str(folder), "location": str(location), "custom": linked, "exists": exists,
-            "reachable": exists or not linked, "files": len(files(location)) if exists else 0}
+    where = shown(location, home)
+    out = {"folder": str(folder), "location": str(location), "custom": linked, "exists": True, "reachable": True,
+           "readable": True, "files": 0, "problem": None}
+    try:
+        os.listdir(location)
+    except PermissionError:  # macOS keeps programs out of some folders until the user allows it
+        return dict(out, readable=False, problem=str(not_allowed(where)))
+    except OSError:
+        if not linked:
+            return dict(out, exists=False)  # the game makes it
+        problem = f"The folder with the saves, {where}, isn't there any more. Move it back or give it its old name " \
+                  "again, choose it where it is now, or go back to the normal place."
+        if not os.path.isdir(location.parent):
+            problem = f"The saves are in {where}, which can't be reached now. Connect that disk, or go back to the " \
+                      "normal place."
+        return dict(out, exists=False, reachable=False, problem=problem)
+    return dict(out, files=len(saved(location)))
+
+
+def _usable(now):
+    """Raise InputError when the present saves can't be used: then nothing is moved."""
+    if now["problem"]:
+        raise InputError(now["problem"])
 
 
 # ---- choosing the folder -------------------------------------------------------------------------------------------
-def own_folder(chosen, name, folder, current=None):
-    """The game's folder inside the one the user chose, or that one itself when it is this game's already. Another
-    game with the same name (folder, SaveSpec.folder, tells them apart) keeps its folder. So does everything that
-    move() didn't put there, which may be the Windows game itself, unless it looks like saves of this game (current:
-    where they are now)."""
-    def free(place, owners):
-        owner = owners.get(_key(place.name))
-        return owner == folder or owner is None and (not _used(place) or _from_another_mac(place, current))
-    if _key(chosen.name) == _key(name) and not os.path.ismount(chosen) and free(chosen, _owners(chosen.parent)):
-        return chosen
-    owners, new, number = _owners(chosen), chosen / name, 2
-    while not free(new, owners):
-        new, number = chosen / f"{name} ({number})", number + 1
+def own_folder(chosen, name, now):
+    """The game's folder inside the one the user chose, or that one itself when it is this game's already. now: what
+    look() found; its "folder" tells games with the same name apart. A folder of another game is never used, and nothing
+    is put into it. Neither is one that isn't known, which may be the Windows game itself, unless it looks like saves of
+    this game."""
+    folder = now["folder"]
+
+    def free(place):
+        owner = _owner(place)
+        return not _holds_others(place, folder) and (_key(owner) == _key(folder) if owner else
+                                                     not _used(place) or _looks_like_saves(place, now))
+    top = chosen
+    for place in (chosen, *chosen.parents):
+        owner = _owner(place)
+        if owner and _key(owner) == _key(folder) and free(place):
+            return place  # this game's, or something in it
+        if owner:
+            top = place.parent
+    owners = _owners(top)
+    listed = [place for place in _folders(top) if _key(place.name) in owners and _key(owners[_key(place.name)]) ==
+              _key(folder) and free(place)] if owners else []  # the folder may have any name
+    if listed:
+        return min(listed, key=lambda place: (not saved(place), _key(place.name) != _key(name)))
+    beside = _owners(top.parent)
+    if not now["reachable"] or any(_key(beside[one]) == _key(folder) and not (top.parent / one).exists() for one in beside):
+        for place in (top, top / Path(now["location"]).name):  # the lost folder: moved here, or under another name
+            if not os.path.ismount(place) and _used(place) and _looks_like_saves(place, now) and free(place):
+                return place
+    if _key(top.name) == _key(name) and not os.path.ismount(top) and free(top):
+        return top
+    new, number = top / name, 2
+    while not free(new):
+        new, number = top / f"{name} ({number})", number + 1
     return new
 
 
@@ -108,45 +122,81 @@ def _key(name):
     return plain(name).casefold()
 
 
+def _folders(top):
+    try:
+        return [top / name for name in sorted(os.listdir(top)) if os.path.isdir(top / name)]
+    except OSError:
+        return []
+
+
 def _used(place):
     """Is there anything? A folder that can't be read counts."""
     try:
-        return os.path.lexists(place) and any(not _ignored(name) for name in os.listdir(place))
+        return os.path.lexists(place) and any(not ignored(name) for name in os.listdir(place))
     except OSError:
         return True
 
 
-def _from_another_mac(place, current):
-    """Someone copied saves there by hand: files called like RPG Maker's, or like the ones this game has now. Older RPG
-    Makers keep them in the game's folder, so there must not be a game."""
+def _looks_like_saves(place, now):
+    """Someone copied or moved saves there by hand: files called like RPG Maker's or like the ones this game has now,
+    Godot's logs or caches, or a folder called like the one that is missing now. RPG Makers older than MV keep the saves
+    in the game's folder, so there must not be a game."""
     def names(folder):
         try:
-            return {name.lower() for name in os.listdir(folder) if not _ignored(name)}
-        except (OSError, TypeError):
+            return {IN_ICLOUD.sub(r"\1", plain(name).lower()) for name in os.listdir(folder) if not ignored(name)}
+        except OSError:
             return set()
-    there = names(place)
-    same_names = {name for name in there & names(current) if os.path.isfile(os.path.join(current, name))}
-    return not any(name.endswith(GAME_FILES) for name in there) and \
-        (bool(same_names) or any(map(SAVE_FILE.search, there)))
+    there, current = names(place), Path(now["location"])
+    known = {name for name in there & names(current) if os.path.isfile(current / name)}
+    lost = not now["reachable"] and _key(current.name) == _key(place.name)
+    return not _has_a_game(there) and (lost or bool(known) or any(map(SAVE_FILE.search, there)) or
+                                       bool(there & {"logs", "shader_cache"}) and folders.has_caches(place))
+
+
+def _has_a_game(names):
+    return any(name.endswith(GAME_FILES) for name in names) or len(GAME_FOLDERS & set(names)) > 1
 
 
 def _owners(chosen):
     """{name of a folder in there: the SaveSpec.folder of its game}, as _remember() wrote it."""
+    return {_key(name): folder for name, folder in _read(chosen / OWNERS).items() if isinstance(folder, str)}
+
+
+def _owner(place):
+    """Whose folder is it, as far as the list beside it says?"""
+    return _owners(place.parent).get(_key(place.name))
+
+
+def _holds_others(place, folder):
+    """Do other games have their folders in this one? Then it must not become one game's own."""
+    owners = _owners(place)
+    return bool(owners) and any(_key(owners.get(_key(inner.name), folder)) != _key(folder) for inner in _folders(place))
+
+
+def _remember(new, folder):
+    """In the chosen folder: whose folder this is. (When that can't be written, only the link that leads there tells.)"""
+    _write(new.parent / OWNERS, dict(_owners(new.parent), **{_key(new.name): folder}))
+
+
+def _read(file):
     try:
-        found = json.loads((chosen / OWNERS).read_text(encoding="utf-8"))
+        found = json.loads(file.read_text(encoding="utf-8"))
         return found if isinstance(found, dict) else {}
     except (OSError, ValueError):
         return {}
 
 
-def _remember(new, folder):
-    owners, listed = dict(_owners(new.parent), **{_key(new.name): folder}), new.parent / OWNERS
-    draft = listed.with_name(f"{OWNERS}-{os.getpid()}")
+def _write(file, content):
+    draft = file.with_name(f"{file.name}-{os.getpid()}")
     try:
-        draft.write_text(json.dumps(owners, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-        os.replace(draft, listed)
-    except OSError:  # then this folder can only be recognised by the link that leads to it
-        draft.unlink(missing_ok=True)
+        file.parent.mkdir(parents=True, exist_ok=True)
+        draft.write_text(json.dumps(content, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        os.replace(draft, file)
+    except OSError:
+        try:
+            draft.unlink()
+        except OSError:
+            pass
 
 
 def _place(folder, home=None):
@@ -157,12 +207,18 @@ def _place(folder, home=None):
     return expand(folder, home)
 
 
+def _absolute(path):
+    """The path as it can stand in a link. (".." can't just be taken out: behind a link it leads somewhere else.)"""
+    path = expand(path).absolute()
+    return Path(os.path.realpath(path)) if ".." in path.parts else path
+
+
 def _writable(folder):
     """Raise InputError when `folder` can't be made or written to. Leaves nothing behind."""
     there = folder
     while not os.path.lexists(there) and there != there.parent:
         there = there.parent
-    probe = there / f".game-transfer-{os.getpid()}"
+    probe = there / f"{OURS}-{os.getpid()}"
     try:
         probe.write_bytes(b"")
         probe.unlink()
@@ -170,209 +226,301 @@ def _writable(folder):
         raise InputError(f"Saves can't be kept in {shown(folder)}: {exc.strerror or exc}.") from None
 
 
+def _is_kept(chosen):
+    """Is this one of the folders that gave way? Whoever chooses it wants the saves in it."""
+    chosen = _absolute(chosen)
+    return bool(folders.KEPT.search(chosen.name)) and os.path.isdir(chosen) and bool(saved(chosen))
+
+
 def check(folder, chosen, name, home=None, avoid=None):
     """Raise InputError when the saves can't be kept in `chosen`. avoid: the folder of the Windows game. Returns (the
     game's own folder in it, what there is now)."""
+    from . import detect
     if not str(chosen).strip():
         raise InputError("Choose a folder for the saves.")
-    chosen, place, now = expand(chosen).absolute(), _place(folder, home), look(folder, home)
+    chosen, place, now = _absolute(chosen), _place(folder, home), look(folder, home)
     old = Path(now["location"])
+    if _is_kept(chosen):  # move() goes on with a copy of them
+        _usable(now)
+        return old, now
     if spot(chosen) in (spot(place), spot(place.parent)):
         return place, now
-    if not now["reachable"]:
-        raise InputError(f"The saves are in {shown(old, home)}, which can't be reached now. Connect that disk first, "
-                         "or go back to the normal place.")
-    if now["custom"] and (same(old, chosen) or same(old.parent, chosen)):
+    if now["custom"] and now["reachable"] and (same(old.parent, chosen) or inside(chosen, old)):
         return old, now
-    if any(part.lower().endswith(".app") for part in chosen.parts):
+    if any(part.lower().endswith(".app") for part in (*chosen.parts, *Path(os.path.realpath(chosen)).parts)):
         raise InputError("Choose a folder outside of apps: an app must not change after it was signed.")
     try:
-        new = own_folder(chosen, name, folder, old)
+        new = own_folder(chosen, name, now)
     except OSError as exc:
         raise InputError(f"Saves can't be kept in {shown(chosen)}: {exc.strerror or exc}.") from None
-    if inside(new, place) or inside(place, new) or inside(new, expand(SUPPORT + "Game Transfer", home)):
-        raise InputError("Choose a folder outside the one where the games normally keep their saves.")
-    if avoid and inside(new, avoid):
+    if avoid and inside(new, avoid) or detect.inside_a_game(chosen):
         raise InputError("Choose a folder for the saves outside the game's folder: that one is only read, never "
                          "changed.")
+    if inside(new, expand(SUPPORT, home)) or inside(expand(SUPPORT, home), new):
+        raise InputError("Choose a folder outside the one where the games normally keep their saves.")
+    if now["reachable"] or not saved(new):  # with saves there: the lost folder was found again
+        _usable(now)
     _writable(new)
+    try:
+        saved(new, strict=os.path.isdir(new))
+    except OSError:
+        raise not_allowed(shown(new, home)) from None
+    folders.all_here(new)
     return new, now
 
 
-# ---- moving --------------------------------------------------------------------------------------------------------
-def _fill(folder, copy):
-    """Make a folder that is missing or empty: copy(a hidden folder next to it) fills that one, which then gets the
-    name. So the folder is there with everything in it or not at all, whatever happens. Returns what copy() does."""
-    draft = folder.with_name(f".{folder.name}.new-")
-    for left in glob.glob(glob.escape(str(draft)) + "*"):  # by a copy that a crash or a power cut ended
-        shutil.rmtree(left, ignore_errors=True)
-    draft = Path(f"{draft}{os.getpid()}")
-    try:
-        folder.parent.mkdir(parents=True, exist_ok=True)
-        draft.mkdir()
-        done = copy(draft)
-        if folder.is_dir():
-            _clear(folder)
-        draft.rename(folder)
-        return done
-    except OSError as exc:
-        if exc.errno == errno.ENOSPC:
-            raise TransferError(f"There isn't enough free space for the saves in {shown(folder.parent)}.") from None
-        raise TransferError(f"The saves couldn't be copied: {exc.strerror or exc}"
-                            + (f" ({shown(exc.filename)})." if exc.filename else ".")) from None
-    finally:
-        shutil.rmtree(draft, ignore_errors=True)
+def _which(folder, old, new, home=None):
+    """What becomes of the saves in `old` when the game uses the folder `new` from now on? "go": they go there. "stay":
+    there are others, which are used instead. "same": the same ones are there. "none": there are no saves at all."""
+    mine, theirs = folders.names(old), folders.names(new)
+    if not mine or not theirs:
+        return "go" if mine else "stay" if theirs else "none"
+    there = folders.state(new)
+    if there == folders.state(old):
+        return "same"
+    # Those that this Mac left there itself have been played on since. And when a game was only opened on one Mac, its
+    # folder has less files than the one with the progress. In all other cases the user has chosen the ones over there
+    return "go" if there in _read(expand(LEFT, home)).get(_key(folder), []) or mine > theirs else "stay"
 
 
-def _clear(folder):
-    """Remove a folder without files, or with only macOS's own. When something else is in it (a synced folder can get
-    files at any time), it stays, and that is an error."""
-    for top, _folders, names in os.walk(folder, topdown=False, onerror=_stop):
-        for name in filter(_ignored, names):
-            try:
-                os.unlink(os.path.join(top, name))
-            except FileNotFoundError:  # on a disk for Windows "._x" goes together with x
-                pass
-        os.rmdir(top)
+def _leave(folder, old, home=None):
+    """Note what the saves in `old` are like now, because the game goes on with a copy of them. When they are found again
+    one day, and still are like that, the later ones count."""
+    left, state = _read(expand(LEFT, home)), folders.state(old)
+    states = left.get(_key(folder), [])
+    left[_key(folder)] = [one for one in states if one != state][-49:] + [state]
+    _write(expand(LEFT, home), left)
 
 
-def _copy(src, dst):
-    """Copy everything in a folder and compare it. Returns how many files."""
-    count = 0
-    for top, folders, names in os.walk(src, onerror=_stop):
-        here = dst / Path(top).relative_to(src)
-        here.mkdir(exist_ok=True)
-        for name in names + [name for name in folders if os.path.islink(os.path.join(top, name))]:
-            file, target = Path(top) / name, here / name
-            if _ignored(name):
-                continue
-            count += 1
-            if file.is_symlink():
-                try:
-                    target.symlink_to(os.readlink(file))
-                except OSError:
-                    if file.exists():
-                        raise
-                    count -= 1  # a disk for Windows has no links. This one leads nowhere: a browser's lock
-                continue
-            shutil.copy2(file, target)
-            unlock(target)
-            if not filecmp.cmp(file, target, shallow=False):
-                raise TransferError(f"{shown(file)} could not be copied correctly.")
-    return count
-
-
-def _aside(folder):
-    """Give a folder another name next to where it is; returns that."""
-    stamp = time.strftime("%Y-%m-%d %H.%M.%S")
-    new = folder.with_name(f"{folder.name} (kept {stamp})")
-    number = 2
-    while os.path.lexists(new):
-        new, number = folder.with_name(f"{folder.name} (kept {stamp}, {number})"), number + 1
-    folder.rename(new)
-    return new
-
-
-def _link(place, target):
-    """Put a link to `target` at `place`. A folder with files there gets another name, which is returned. When something
-    goes wrong, everything is as before."""
-    link, aside = place.with_name(f".{place.name}.link-{os.getpid()}"), None
-    place.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        link.symlink_to(target, target_is_directory=True)
-        if place.is_dir() and not place.is_symlink():
-            if files(place, strict=True):
-                aside = _aside(place)
-            else:
-                _clear(place)
-        os.replace(link, place)
-        return aside
-    except BaseException:
-        if aside and not os.path.lexists(place):
-            aside.rename(place)
-        raise
-    finally:
-        if link.is_symlink():
-            link.unlink()
-
-
-def _answer(folder, home, moved=0, aside=None, message=""):
-    return dict(look(folder, home), moved=moved, kept_aside=str(aside) if aside else None, message=message)
+# ---- changing it ---------------------------------------------------------------------------------------------------
+def _answer(folder, home, moved=0, aside=None, other=None, message=""):
+    """moved: how many saves were copied. aside: where the ones until now are. other: saves that differ from the present
+    ones and could be used instead (use())."""
+    return dict(look(folder, home), moved=moved, kept_aside=str(aside) if aside else None,
+                other_saves=str(other) if other else None, message=message)
 
 
 def move(folder, chosen, name, home=None, avoid=None):
     """Keep the saves in the game's own folder inside `chosen` from now on."""
     new, now = check(folder, chosen, name, home, avoid)
-    place, old = _place(folder, home), Path(now["location"])
+    if _is_kept(chosen):
+        return use(folder, chosen, home)
+    place, old, where = _place(folder, home), Path(now["location"]), shown(new, home)
     if spot(place) == spot(new):
         return reset(folder, home)
     if same(new, old):
-        return _answer(folder, home, message=f"The saves already are in {shown(old, home)}.")
-    there = len(files(new))  # this game's saves from before, e.g. from another Mac: they are used from now on
-    if there:
-        moved = 0
-    elif now["files"]:
-        moved = _fill(new, lambda draft: _copy(old, draft))
-    else:
-        moved = 0
-        new.mkdir(parents=True, exist_ok=True)  # a game can't make a folder through a link that leads nowhere
-    try:
-        aside = _link(place, new)
-    except BaseException:
-        if moved:
-            shutil.rmtree(new, ignore_errors=True)  # the copy made just now, or the next try would take it for older saves
-        raise
-    _remember(new, folder)
+        return _answer(folder, home, message=f"The saves already are in {where}.")
+
+    def connect():
+        _remember(new, folder)
+        return folders.link(place, new)
+    copied, other = 0, None
+    with folders.explained(new):
+        unchanged = folders.watch(old, new)
+        which = _which(folder, old, new, home)
+        if which in ("go", "same"):
+            _leave(folder, old, home)
+        if which == "go":
+            with folders.draft(new) as draft:
+                copied = folders.copy(old, draft)
+                unchanged()
+                with cancel.later():  # from here on it's done completely or not at all
+                    other = folders.replace(draft, new)
+                    try:
+                        aside = connect()
+                    except BaseException:
+                        folders.put_back(new, other)
+                        raise
+        else:
+            new.mkdir(parents=True, exist_ok=True)  # a game can't make a folder through a link that leads nowhere
+            aside = connect()
     aside = aside or (old if now["files"] else None)
-    if there:
-        message = f"The game now uses the {amount(there)} already in {shown(new, home)}."
+    message = f"The game now keeps its saves in {where}."
+    if which == "go":
+        message += f" {amount(copied)} moved there; the old copy is still in {shown(aside, home)}."
+        if other:
+            message += f" The other saves there, last saved {saved_at(other)}, were kept in {shown(other, home)}."
+    elif which == "same":
+        message += f" The same ones were there already; the old copy is still in {shown(aside, home)}."
+    elif which == "stay":
+        message = f"The game now uses the {amount(len(saved(new)))} already in {where}, last saved {saved_at(new)}."
         if aside:
-            message += f" Its saves until now were kept in {shown(aside, home)}."
-    else:
-        message = f"The game now keeps its saves in {shown(new, home)}."
-        if moved:
-            message += f" {amount(moved)} moved there; the old copy is still in {shown(aside, home)}."
-    return _answer(folder, home, moved, aside, message)
+            other = aside
+            message += f" Its saves until now, last saved {saved_at(aside)}, were kept in {shown(aside, home)}."
+    if not other and which in ("go", "none"):
+        other = _others_there(_absolute(chosen), new, name, look(folder, home))
+        if other:
+            message += f" There may be saves of this game in {shown(other, home)}, too. They aren't used."
+    return _answer(folder, home, copied, aside, other, message)
+
+
+def _others_there(chosen, new, name, now):
+    """A folder that isn't used because it's not clear whose it is: the chosen one itself, or one with the game's name."""
+    for place in (chosen, new.parent / name):
+        if not same(place, new) and not _owner(place) and saved(place) and not _has_a_game(
+                {one.lower() for one in os.listdir(place)}) and (place != chosen or _looks_like_saves(place, now)):
+            return place
+    return None
 
 
 def reset(folder, home=None):
     """Bring the saves back to the normal place."""
     place, now = _place(folder, home), look(folder, home)
+    old, where, copied, other = Path(now["location"]), shown(place, home), 0, None
     if not now["custom"]:
-        return _answer(folder, home, message=f"The saves already are in the normal place, {shown(place, home)}.")
-    old, link, moved = Path(now["location"]), place.with_name(f".{place.name}.link-{os.getpid()}"), 0
-    place.rename(link)
-    try:
-        moved = _fill(place, lambda draft: _copy(old, draft) if now["reachable"] else 0)
-    except BaseException:
-        link.rename(place)
-        raise
-    link.unlink()
-    message = f"The game keeps its saves in the normal place again, {shown(place, home)}."
-    if moved:
-        message += f" {amount(moved)} copied back; the folder {shown(old, home)} is still there."
+        return _answer(folder, home, message=f"The saves already are in the normal place, {where}.")
+    message = f"The game keeps its saves in the normal place again, {where}."
+    with folders.explained(place):
+        if now["reachable"]:
+            _usable(now)
+            unchanged = folders.watch(old)
+            _leave(folder, old, home)
+            copied, _nothing = folders.fill(place, lambda draft: folders.copy(old, draft), unchanged)
+        else:
+            folders.fill(place, lambda draft: 0)
+            other = next(iter(folders.kept(place)), None)
+    if copied:
+        message += f" {amount(copied)} copied back; the folder {shown(old, home)} is still there."
     elif not now["reachable"]:
         message += f" The folder {shown(old, home)} can't be reached now, so no saves were copied back."
-    return _answer(folder, home, moved, old if moved or not now["reachable"] else None, message)
+        if other:
+            message += f" The latest copy on this Mac, last saved {saved_at(other)}, is in {shown(other, home)}."
+    return _answer(folder, home, copied, old if copied or not now["reachable"] else None, other, message)
+
+
+def use(folder, source, home=None):
+    """Go on with other saves: ones that were kept, those of the Windows game, a backup. A copy of them takes the place of
+    the present ones, which are kept as well."""
+    if not str(source).strip():
+        raise InputError("Choose the folder with the saves.")
+    source, now = _absolute(source), look(folder, home)
+    _place(folder, home)
+    _usable(now)
+    old, where = Path(now["location"]), shown(source, home)
+    sources = _saves_in(source, where)
+    if inside(source, old) or inside(old, source):
+        raise InputError(f"The present saves are in {shown(old, home)}. Choose the folder with the other ones itself.")
+
+    def copy(draft):
+        return folders.copy(source, draft) if sources is None else _copy_files(sources, draft)
+    with folders.explained(old):
+        if sources is None and now["files"] and folders.state(source) == folders.state(old):
+            return _answer(folder, home, message=f"The saves in {where} are the same as the present ones.")
+        unchanged, when = folders.watch(source, old), saved_at(source) if sources is None else None
+        copied, aside = folders.fill(old, copy, unchanged)
+        if sources is None:
+            _leave(folder, source, home)
+    message = f"The game now uses the {amount(copied)} from {where}."
+    if when:
+        message = f"The game now uses the {amount(copied)} from {where}, last saved {when}."
+    if aside and saved(aside):
+        message += f" Its saves until now, last saved {saved_at(aside)}, were kept in {shown(aside, home)}."
+    return _answer(folder, home, copied, aside, aside, message)
+
+
+def _saves_in(source, where):
+    """The files to take from there. None: all of them."""
+    from . import detect
+    try:
+        names = os.listdir(source)
+    except PermissionError:
+        raise not_allowed(where) from None
+    except OSError:
+        raise InputError(f"{where} isn't a folder that can be read.") from None
+    found = detect.game_at(source)
+    if found:  # the older RPG Makers keep the saves among the game's own files
+        spec = found[1].saves(found[0])
+        sources = spec.seed if spec else []
+    elif _has_a_game({name.lower() for name in names}) or folders.too_big(source):
+        raise InputError(f"{where} has more than saves in it. Choose the folder that only has the saves.")
+    else:
+        sources = None if saved(source) else []
+    if sources == []:
+        raise InputError(f"There are no saves in {where}.")
+    return sources
+
+
+def _copy_files(sources, draft):
+    for source in sources:
+        shutil.copy2(source, draft / source.name)
+        unlock(draft / source.name)
+    return len(sources)
 
 
 def seed(spec, home=None):
     """Copy saves that came with the Windows game into the save folder, if that has none yet. Returns how many."""
     now = look(spec.folder, home)
     sources = [Path(p) for p in spec.seed if Path(p).is_file()]
-    if not sources or now["files"] or not now["reachable"]:
+    if not sources or now["files"] or not now["reachable"] or not now["readable"]:
         return 0
-
-    def copy(draft):
-        for source in sources:
-            shutil.copy2(source, draft / source.name)
-            unlock(draft / source.name)
-        return len(sources)
-    return _fill(Path(now["location"]), copy)
+    return folders.fill(Path(now["location"]), lambda draft: _copy_files(sources, draft))[0]
 
 
 def amount(count):
     return "no save files" if not count else "1 save file" if count == 1 else f"{count:,} save files"
+
+
+def described(now):
+    """What look() found, in words."""
+    where, count = shown(now["location"]), amount(now["files"])
+    if now["problem"] or not now["files"]:
+        return now["problem"] or f"The game's save folder is {where} ({count})."
+    return f"The game's save folder is {where} ({count}, last saved {saved_at(now['location'])})."
+
+
+# ---- is the game open? ---------------------------------------------------------------------------------------------
+def refuse_when_open(folder, name, app=None):
+    """Raise InputError when the game is open: what it saves while its saves move would end up in the old place. That is
+    this app, another one with the game's name and save folder, or the Windows game itself (playing())."""
+    try:
+        with open(_flag(folder)) as flag:
+            fcntl.flock(flag, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise InputError("The game is open. Close it first, so that nothing it saves gets lost.") from None
+    except OSError:  # it was never played like that
+        pass
+    for bundle in sorted({path.split(".app/Contents/")[0] + ".app" for path in _programs() if ".app/Contents/" in path}):
+        if app and same(bundle, app) or _key(Path(bundle).stem) == _key(name) and _uses(bundle, folder):
+            raise InputError(f"{Path(bundle).name} is open. Close the game first, so that nothing it saves gets lost.")
+
+
+@contextmanager
+def playing(folder):
+    """While a game is played without an app of its own. macOS forgets the mark by itself when the program ends."""
+    flag = None
+    try:
+        _flag(folder).parent.mkdir(parents=True, exist_ok=True)
+        flag = open(_flag(folder), "w")
+        fcntl.flock(flag, fcntl.LOCK_SH)
+    except OSError:
+        pass
+    try:
+        yield
+    finally:
+        if flag:
+            flag.close()
+
+
+def _flag(folder):
+    return expand(f"{BASE}/.open-{hashlib.sha256(_key(folder).encode()).hexdigest()[:16]}")
+
+
+def _programs():
+    """The paths of all programs that run now."""
+    system, out = ctypes.CDLL(None), []
+    pids = (ctypes.c_int * (system.proc_listallpids(None, 0) + 100))()
+    count, path = system.proc_listallpids(pids, ctypes.sizeof(pids)), ctypes.create_string_buffer(4096)
+    for pid in pids[:count]:
+        if system.proc_pidpath(pid, path, len(path)) > 0:
+            out.append(os.fsdecode(path.value))
+    return out
+
+
+def _uses(app, folder):
+    try:
+        return _key(of_app(app)[2]) == _key(folder)
+    except (TransferError, OSError):
+        return False
 
 
 # ---- finding out which folder it is --------------------------------------------------------------------------------
@@ -387,7 +535,9 @@ def of_app(app):
         folder = app_save_folder(app, info)
     if not folder:
         raise InputError(f"{app.name} wasn't made by Game Transfer, so its save folder isn't known.")
-    return info.get("CFBundleDisplayName") or info.get("CFBundleName") or app.stem, app.stem, folder
+    title = info.get("CFBundleDisplayName") or info.get("CFBundleName") or app.stem
+    remember(title, app.stem)
+    return title, app.stem, folder
 
 
 def of_target(path):
@@ -412,30 +562,58 @@ def main(argv=None):
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--move-to", metavar="FOLDER", help="keep the saves in this folder from now on")
     where.add_argument("--default", action="store_true", help="bring the saves back to the normal place")
+    where.add_argument("--use", metavar="FOLDER", help="go on with a copy of the saves in this folder: some that were "
+                       "kept, the Windows game's, a backup. The present ones are kept")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     any_terminal()
+    cancel.on_signals()
+    folder = None
     try:
         title, name, folder, windows = of_target(args.target)
+        if args.move_to is not None or args.default or args.use is not None:
+            refuse_when_open(folder, name, expand(args.target).absolute())
         if args.move_to is not None:
             out = move(folder, args.move_to, name, avoid=windows)
         elif args.default:
             out = reset(folder)
+        elif args.use is not None:
+            out = use(folder, args.use)
         else:
             out = _answer(folder, None)
-            out["message"] = ("" if out["reachable"] else "The folder with the saves can't be reached now. ") + \
-                f"The game's save folder is {shown(out['location'])} ({amount(out['files'])})."
+            out["message"] = described(out)
         out = dict(ok=True, game=title, **out)
     except TransferError as exc:
         out = {"ok": False, "error": str(exc)}
+    except KeyboardInterrupt:  # it was done completely or not at all
+        out = {"ok": False, "error": "Stopped." + (f" {described(look(folder))}" if folder else "")}
     except Exception as exc:  # whatever it is, the app has to get an answer
         traceback.print_exc()
         out = {"ok": False, "error": f"Something unexpected went wrong: {type(exc).__name__}: {exc}"}
+    cancel.no_more()
     if args.json:
         print_json(out)
     else:
         print(translate(out.get("message") or out.get("error")), file=sys.stdout if out["ok"] else sys.stderr)
+        for line in _advice(out, args) if out["ok"] else ():
+            print(line)
     return 0 if out["ok"] else 2
+
+
+def _advice(out, args):
+    """For the command line: how to go on with other saves."""
+    others = [out["other_saves"]] if out["other_saves"] else []
+    if args.move_to is None and not args.default and args.use is None:
+        others = [path for place in {expand(out["folder"]), Path(out["location"])} for path in folders.kept(place)]
+        for path in others:
+            yield translate(f"Kept: {shown(path)} ({amount(len(saved(path)))}, last saved {saved_at(path) or '-'}).")
+    if others:
+        yield translate("To go on with other saves:") + f" game-transfer saves {_quoted(args.target)} --use " + \
+            _quoted(others[0])
+
+
+def _quoted(path):
+    return "'" + str(path).replace("'", "'\\''") + "'"
 
 
 if __name__ == "__main__":

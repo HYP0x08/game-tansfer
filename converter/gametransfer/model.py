@@ -29,6 +29,12 @@ class ToolError(TransferError):
     kind = "tool"
 
 
+def not_allowed(where):
+    return InputError(f"macOS doesn't allow access to {where}. Allow it in System Settings > Privacy & Security > Files & "
+                      "Folders, or, if the files belong to another user, in Finder under File > Get Info > Sharing & "
+                      "Permissions.")
+
+
 class Source:
     """What the user chose: a file (an .exe, a .pck, ...) or the game's folder. Backends only read it. Names are
     compared as macOS does it, and a file that can't be looked at doesn't hide the others."""
@@ -56,9 +62,7 @@ class Source:
     def _refused(self, exc):
         where = exc.filename or self.path
         if isinstance(exc, PermissionError):
-            return InputError(f"macOS doesn't allow access to {where}. Allow it in System Settings > Privacy & "
-                              "Security > Files & Folders, or, if the files belong to another user, in Finder under "
-                              "File > Get Info > Sharing & Permissions.")
+            return not_allowed(where)
         return InputError(f"{where} can't be read: {exc.strerror or exc}.")
 
     @staticmethod

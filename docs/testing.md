@@ -34,6 +34,7 @@ Tests that need a real runtime or a real game are skipped unless the environment
 |---|---|
 | `GAMETRANSFER_TEST_RUNTIMES` | a runtimes cache (normally `tools/runtimes`): tests that start the real engines |
 | `GAMETRANSFER_TEST_GODOT_GAME` | a Windows Godot game, e.g. `Natsumajo.exe` |
+| `GAMETRANSFER_TEST_DISK` | a folder on a disk with another format: `test_saves` keeps the chosen saves there. Make small disk images (`hdiutil create -size 64m -fs ExFAT -volname x x.dmg`, `hdiutil attach -nobrowse -mountpoint ...`): exFAT, FAT32, HFS+ and APFS differ in how they list names and in what they can do in one step |
 
 The Unity backend has its own suite: `cd engines/unity && PYTHONPATH=converter python3.11 -m unittest discover -s
 converter/tests` (several minutes; run modules side by side). `test_preflight` has one assertion that is out of date

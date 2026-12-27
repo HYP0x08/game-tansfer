@@ -15,6 +15,8 @@ import subprocess
 import unicodedata
 from pathlib import Path
 
+from .language import remember
+
 CONVERTER = Path(__file__).resolve().parents[1]
 ROOT = CONVERTER.parent  # the checkout, or the standalone app's Contents/Resources
 O_SYMLINK, F_GETPATH = 0x200000, 50  # from macOS's fcntl.h: open a link itself; the path of an open file
@@ -28,6 +30,7 @@ def real_home():
 def expand(folder, home=None):
     """"~/..." as a path below `home` (default: $HOME, as every Mac program sees it)."""
     text = str(folder)
+    remember(text)
     if text == "~" or text.startswith("~/"):
         return Path(home or os.environ.get("HOME") or real_home()) / text[2:]
     return Path(text)
@@ -36,6 +39,7 @@ def expand(folder, home=None):
 def shown(path, home=None):
     """A path as messages show it: with ~ for the home folder."""
     path, home = Path(path), Path(home or os.environ.get("HOME") or real_home())
+    remember(path)
     try:
         return "~/" + path.relative_to(home).as_posix()
     except ValueError:
@@ -85,6 +89,17 @@ def unlock(copy):
     if stat.S_ISDIR(state.st_mode) or state.st_flags & stat.UF_IMMUTABLE or not state.st_mode & stat.S_IWUSR:
         subprocess.run(["/usr/bin/chflags", "-R", "nouchg", str(copy)], capture_output=True)
         subprocess.run(["/bin/chmod", "-R", "u+rwX", str(copy)], capture_output=True)
+
+
+def alive(pid):
+    """Is there a process with this number?"""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
 
 
 def data_dir():

@@ -20,10 +20,9 @@ import sys
 import termios
 import threading
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
-from . import macapp, saves
+from . import cancel, folders, macapp
 from .model import ToolError
 from .paths import expand, real_home
 from .pictures import count_colours
@@ -31,7 +30,6 @@ from .pictures import count_colours
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 PROFILE = "protect-saves.sb"
 STOP_GRACE = 5
-CANCELS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)  # Ctrl-C, the app's Cancel button, a closed Terminal window
 NOT_TESTED = ["gameplay", "controls", "saving and loading", "later scenes", "sound", "videos"]
 COLOURS = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # what programs send to a terminal for coloured text
 OUR_MARK = re.compile(r"^\[game-transfer\] ((script )?error|message:) *")  # what our own scripts put before a message
@@ -256,24 +254,6 @@ class Watcher:
         return [text for key, _regex, text in self.markers if key not in self.seen]
 
 
-@contextmanager
-def uncancelled():
-    """A cancel (Ctrl-C and the like) that arrives in here waits until the end of it."""
-    came, old = [], {}
-    if threading.current_thread() is threading.main_thread():
-        old = {number: signal.getsignal(number) for number in CANCELS}
-        for number in [number for number in CANCELS if callable(old[number])]:
-            signal.signal(number, lambda *args: came.append(args))
-    try:
-        yield
-    finally:
-        for number, handler in old.items():
-            if callable(handler):
-                signal.signal(number, handler)
-        if came:
-            old[came[0][0]](*came[0])
-
-
 class Output:
     """Starts a program and passes on what it writes, as it comes: write(bytes) is called from a thread. The program gets
     a (pseudo) terminal to write to. Into a file or a pipe most programs write only when 4 KB have come together, and
@@ -288,7 +268,7 @@ class Output:
             mode = termios.tcgetattr(self._theirs)
             mode[1] &= ~termios.OPOST  # no carriage returns
             termios.tcsetattr(self._theirs, termios.TCSANOW, mode)
-            with uncancelled():  # or the program could go on without anyone knowing of it
+            with cancel.later():  # or the program could go on without anyone knowing of it
                 self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=self._theirs,
                                              stderr=subprocess.STDOUT, start_new_session=True, **options)
                 self._thread = threading.Thread(target=self._read, args=(ours,), daemon=True)
@@ -315,7 +295,7 @@ class Output:
         """Stop the program (if it was started) and everything it started, and wait until all it wrote has arrived."""
         if self.proc is None or self._theirs is None:
             return
-        with uncancelled():
+        with cancel.later():
             stop(self.proc)
             # When the last one closes the program's side, macOS throws away what wasn't read yet. So it was kept open here
             end = time.monotonic() + 2
@@ -368,7 +348,7 @@ def boot_test(place, progress=None):
     if refused:
         return dict(record("unavailable", "macOS didn't allow a protected test start here, and the game is never "
                            "test-started without that protection."), detail=refused)
-    console, before = place.folder / "console.txt", saves.marks(place.saves_folder)
+    console, before = place.folder / "console.txt", folders.marks(expand(place.saves_folder))
     watcher, outcome, ready_at, started = Watcher(spec), None, None, time.monotonic()
     with open(console, "wb", buffering=0) as file:
         out = Output(file.write)
@@ -397,13 +377,13 @@ def boot_test(place, progress=None):
     seconds = time.monotonic() - started
     watcher.read(_logs(console, home, spec), final=True)
     watcher.close()
-    written = [p.relative_to(home).as_posix() for p in saves.files(home)]
+    written = [p.relative_to(home).as_posix() for p in folders.files(home)]
     own = place.saves_folder[2:] + "/"
     done = dict(record(), seconds=round(seconds, 1), seen=watcher.seen, not_seen=watcher.missing(),
                 errors=watcher.failed, blocked_hints=watcher.blocked, last_lines=watcher.last,
                 exit_code=out.proc.returncode if outcome == "exited" else None, console=str(console),
                 wrote=written[:40], wrote_total=len(written), saved=[p for p in written if p.startswith(own)][:20],
-                real_saves_changed=before != saves.marks(place.saves_folder))
+                real_saves_changed=before != folders.marks(expand(place.saves_folder)))
     done["state"], done["message"] = verdict(outcome, done, seconds, spec)
     return done
 

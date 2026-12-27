@@ -6,7 +6,7 @@ from pathlib import Path
 from . import __version__
 from .language import translate
 from .paths import shown
-from .saves import amount
+from .saves import amount, described
 
 NAMES = {"boot": "Test start", "picture": "First screen"}
 NOT_TESTED = "Not tested: gameplay, controls, saving and loading, later scenes, sound and videos. Play it to find out."
@@ -38,7 +38,8 @@ def summary(report):
     save = report.get("saves") or {}
     if save.get("location"):
         place = shown(save["location"])
-        out["next_steps"].append(f"The app uses the {amount(save['files'])} already in {place}. That place can be changed "
+        out["next_steps"].append(described(save) if not (save.get("reachable", True) and save.get("readable", True)) else
+                                 f"The app uses the {amount(save['files'])} already in {place}. That place can be changed "
                                  "at any time." if save.get("files") else
                                  f"Saves are kept in {place}. That can be changed at any time.")
     out["next_steps"].append("Open the app and see whether it plays: a check can be wrong. The details are in the report."

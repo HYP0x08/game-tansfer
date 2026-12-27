@@ -90,6 +90,8 @@ Every backend names exactly one folder (`SaveSpec.folder`). Runtimes that can ke
 The user can keep the saves anywhere (another disk, a synced folder): `saves.py` then moves them there and leaves a
 **link** at `SaveSpec.folder`. So this works the same for every engine, can be changed at any time without converting
 again, and doesn't touch the signed app. Backends must therefore follow a link there and must not replace the folder.
+The rules are in [saves.md](saves.md). Whatever copies or replaces files that belong to the user goes through
+`folders.py`: complete or not at all, and nothing that was there is lost.
 
 ## Languages
 
@@ -103,7 +105,7 @@ English, for bug reports.
 `convert --progress-json` and `preflight --json` speak the protocol of game-porter (docs/unity.md), so one app window
 serves all engines. Exit codes: 0 built, 1 not supported, 2 failed or cancelled.
 
-A cancel (Ctrl-C, SIGTERM, a closed Terminal window) raises `KeyboardInterrupt` once. From the moment everything is in
-place, or while things are being tidied up, no cancel is accepted any more (`convert.no_more_cancelling`): the result
-that is reported is the one that is on the disk. Code that starts a program uses `boot.Output`, which can't lose it when
-a cancel comes at the wrong moment.
+A cancel (Ctrl-C, SIGTERM, a closed Terminal window) raises `KeyboardInterrupt` once (`cancel.py`). From the moment
+everything is in place, or while things are being tidied up, no cancel is accepted any more (`cancel.no_more`): the result
+that is reported is the one that is on the disk. `cancel.later` lets one wait until some steps that belong together are
+done. Code that starts a program uses `boot.Output`, which can't lose it when a cancel comes at the wrong moment.

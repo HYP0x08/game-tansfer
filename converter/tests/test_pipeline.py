@@ -453,6 +453,8 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         (folder / "a").write_text("from another Mac")
         run.play(self.game, disk)
         saves.reset("~/Library/Application Support/Game Transfer/Saves/Fake Game")
+        for place, text in ((folder, "played on here"), (disk / "Fake Game", "played on there")):
+            (place / "a").write_text(text)
         self.convert(saves_to=disk, test="off")
         self.assertTrue(any("The game now uses the 2 save files already in" in w for w in self.done()["summary"]["whats_missing"]))
 

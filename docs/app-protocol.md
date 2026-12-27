@@ -61,13 +61,24 @@ game (`played`); before `playing` it is a cancel (`failed`). The saves are the s
 
 ## saves `<converted .app or game> --json`
 
-Without options it only looks. `--move-to <folder>` keeps the saves in that folder from now on; `--default` brings them
-back to the normal place. Existing saves are never deleted: they move along when the new folder has none, otherwise the
-new folder's are used and the old ones are kept aside. Which folder inside the chosen one it is: [saves.md](saves.md).
+Without options it only looks. Changes, each done completely or not at all:
+
+- `--move-to <folder>` keeps the saves in that folder from now on,
+- `--default` brings them back to the normal place,
+- `--use <folder>` goes on with a copy of other saves: some that were kept, the Windows game's, a backup.
+
+Existing saves are never deleted. Which folder inside the chosen one it is, and which saves count when both places have
+some: [saves.md](saves.md).
 
 ```
 {"ok": true, "game": "<title>", "folder": "<where the engine looks>", "location": "<where the files really are>",
- "custom": bool, "exists": bool, "reachable": bool (false: a linked folder that is gone, e.g. a disk not connected),
- "files": N, "moved": N, "kept_aside": "<path>"|null, "message": "<plain text>"}
+ "custom": bool (the user chose the place), "exists": bool, "files": N,
+ "reachable": bool (false: the chosen folder is gone, e.g. a disk not connected), "readable": bool,
+ "problem": "<plain text>"|null (why the saves can't be used now),
+ "moved": N (copied by this change), "kept_aside": "<path>"|null (where the saves until now are),
+ "other_saves": "<path>"|null (saves that differ from the present ones: --use takes them), "message": "<plain text>"}
 {"ok": false, "error": "<plain text>"}                                                    exit code 2
 ```
+
+`check` and `convert` have the same object without the last four fields, unless `--saves` changed something. SIGINT,
+SIGTERM or SIGHUP stops a change; the `error` then says where the saves are.

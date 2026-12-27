@@ -123,6 +123,15 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   of a game into a temporary folder: the user had played it in the meantime. Such checks get a home folder of their own.
 - **On a disk for Windows (exFAT) macOS deletes `._x` together with `x`.** `shutil.rmtree` lists both first and then fails
   with "No such file": moving saves to a folder that Finder had looked at didn't work.
+- **On exFAT and FAT disks macOS 26 doesn't know its own names.** It lists `ガ`, `é` and `한` as split letters, but deletes
+  (exFAT) or renames (FAT) a file only by the name as it was written: "No such file or directory". `shutil.rmtree` left
+  whole folders behind, which filled the disk. Opening works with both. `folders._either` tries both; use `folders.remove`.
+- **The later date doesn't show the better saves.** A game that was only opened on another Mac has the newest files, and a
+  copy can have today's date. `saves._which` compares the contents with what this Mac left there itself.
+- **Moving saves while the game is open loses progress**: it goes on writing into the old folder. Ask first whether it is
+  open (`saves.refuse_when_open`), also when it is played without an app.
+- **There must be no moment without the saves**, not even between two renames: a power cut can come there. On APFS
+  `renamex_np` lets two folders change their names in one step.
 - **Compare folders by what the disk calls them** (`paths.spot`): upper and lower case, `が` as one or two characters,
   and links all give several spellings for one place.
 
@@ -160,7 +169,7 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   protection. The profile denies `lsopen`.
 - **A cancel can come between any two lines.** Between starting a program and noting its number it left a game running
   for good; during the clean-up it left folders behind; after the last step it reported "cancelled" for a finished app.
-  See `boot.Output`, `boot.uncancelled` and `convert.no_more_cancelling`.
+  See `boot.Output` and `cancel.py`.
 
 ## The Mac app (Swift)
 
@@ -178,6 +187,9 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 - **A placeholder must not swallow the next sentence.** "{} moved there; the old copy is still in {}." also matched the
   sentence before it. `language.py` first tries every sentence by itself and allows more in a placeholder only when that
   gives nothing ("Dr. X is now a Mac app.").
+- **Names look like the end of a sentence**: "~/3. Saves", "Dr. X". Where a name gets into a message, tell
+  `language.remember`. (The first version also remembered the "." of a relative path. After that nothing was translated any
+  more: every sentence has one.)
 
 ## Python
 

@@ -6,6 +6,7 @@
     game-transfer saves <app or game>                     where are the saves?
     game-transfer saves <app or game> --move-to FOLDER    keep them somewhere else, e.g. on another disk
     game-transfer saves <app or game> --default           bring them back to the normal place
+    game-transfer saves <app or game> --use FOLDER        go on with others: the Windows game's, a backup, kept ones
 
 <game> is the game's .exe or its folder. "game-transfer <command> --help" shows all options.
 """

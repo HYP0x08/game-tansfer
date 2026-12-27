@@ -93,6 +93,21 @@ class LanguageTests(unittest.TestCase):
         self.assertRegex(zh("Turning it off didn't work: https://x.y/z can't be reached: timed out"),
                          r"^Turning it off失败了：无法访问 https://x\.y/z")
 
+    def test_names_with_the_end_of_a_sentence_in_them(self):
+        def zh(text):
+            return language.translate(text, "zh-Hans")
+        text = "The game now keeps its saves in {}. 2 save files moved there; the old copy is still in {}."
+        names = "/3. Saves/Dr. X", "/Help! The game started/x"
+        whole = "游戏以后把存档放在 {}。已移过去 2 个存档文件；原来的副本还在 {}。"
+        with mock.patch.object(language, "_names", set()):
+            self.assertNotEqual(zh(text.format(*names)), whole.format(*names))
+            language.remember(*names)
+            self.assertEqual(zh(text.format(*names)), whole.format(*names))
+            language.remember("X. Y", "X. Y. Z")
+            self.assertEqual(zh(text.format("/X. Y. Z", "/X. Y")), whole.format("/X. Y. Z", "/X. Y"))
+            language.remember(".", "../x", "a/./b", None, "?")  # these are no names: every text has them
+            self.assertEqual(zh(text.format("/a", "/b")), whole.format("/a", "/b"))
+
     def test_what_a_game_wrote_is_no_message(self):
         """Many lines take long to compare with every text."""
         started = time.monotonic()

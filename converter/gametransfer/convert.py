@@ -14,16 +14,14 @@ import json
 import os
 import re
 import shutil
-import signal
 import sys
-import threading
 import time
 import traceback
 from pathlib import Path
 
-from . import boot, detect, language, macapp, preflight, report as reports, saves
+from . import boot, cancel, detect, language, macapp, preflight, report as reports, saves
 from .model import InputError, TransferError
-from .paths import expand, inside, load_config
+from .paths import alive, expand, inside, load_config
 from .pipeline import Context
 
 WORK = ".game-transfer-work-"
@@ -56,6 +54,7 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
             spec = backend.saves(game)
             if spec is None:
                 raise InputError(saves.UNKNOWN)
+            saves.refuse_when_open(spec.folder, game.app_name)
             saves.check(spec.folder, saves_to, game.app_name, avoid=_game_folder(game))
         if backend is not None and hasattr(backend, "convert"):
             return _delegated(game, backend, output, emit, log, test, allow_missing, saves_to)
@@ -103,11 +102,11 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         report["warnings"] += [w for w in ctx.warnings if w not in report["warnings"]]
         report.update(result="built", app=str(app), seconds=round(time.time() - started, 1))
         shutil.rmtree(work, ignore_errors=True)
-        no_more_cancelling()
+        cancel.no_more()
         made = []
         return _finish(report, files, emit)
     except (Exception, KeyboardInterrupt) as exc:
-        no_more_cancelling()
+        cancel.no_more()
         for folder in reversed(made):
             shutil.rmtree(folder, ignore_errors=True)
         if not isinstance(exc, _Reported):
@@ -186,8 +185,9 @@ def _saves(spec, saves_to, game, ctx):
 
 
 def _moved(folder, saves_to, game, name, warn):
+    saves.refuse_when_open(folder, name)
     out = saves.move(folder, saves_to, name, avoid=_game_folder(game))
-    if out["kept_aside"] and not out["moved"]:  # the new place had saves of this game already
+    if out["other_saves"]:  # the new place had saves already: the user has to know which ones the game uses
         warn(out["message"])
     return out
 
@@ -196,7 +196,7 @@ def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
     """A backend that does the whole conversion itself (Unity): pass its events on and add the save folder. Its test
     start always shows a window."""
     done = dict(backend.convert(game, output, emit, log, test in ("auto", "window"), allow_missing))
-    no_more_cancelling()
+    cancel.no_more()
     report = backend.report_of(done)
     done["saves"], done["summary"] = None, _lists(report.get("summary") or {})
     if done["result"] == "built":
@@ -264,7 +264,7 @@ def _work_folder(output):
     for old in output.glob(WORK + "*"):
         pid = old.name[len(WORK):]
         try:
-            if pid.isdigit() and not old.is_symlink() and not _alive(int(pid)) and \
+            if pid.isdigit() and not old.is_symlink() and not alive(int(pid)) and \
                     time.time() - old.stat().st_mtime > 3600:
                 shutil.rmtree(old, ignore_errors=True)
         except OSError:
@@ -281,16 +281,6 @@ def _work_folder(output):
     return work
 
 
-def _alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
-
-
 # ---- the end -------------------------------------------------------------------------------------------------------
 def _done(result, headline, message, **more):
     return dict({"event": "done", "result": result, "headline": headline, "message": message, "app": None,
@@ -299,7 +289,7 @@ def _done(result, headline, message, **more):
 
 
 def _finish(report, files, emit):
-    no_more_cancelling()
+    cancel.no_more()
     emit({"event": "stage", "stage": "report", "message": "Writing the report", "progress": 1.0})
     built = report["result"] == "built"
     try:
@@ -366,27 +356,6 @@ def _failed(exc, report, files, emit):
 
 
 # ---- command -------------------------------------------------------------------------------------------------------
-def _cancel(_signum, _frame):
-    no_more_cancelling()  # a second one must not interrupt the clean-up
-    raise KeyboardInterrupt
-
-
-def cancel_on_signals():
-    """For the programs: the app's Cancel button (SIGTERM) and a closed Terminal window work like Ctrl-C."""
-    for number in boot.CANCELS:
-        if number != signal.SIGHUP or signal.getsignal(number) != signal.SIG_IGN:  # ignored: started with nohup
-            signal.signal(number, _cancel)
-
-
-def no_more_cancelling():
-    """Everything is in place, or being cleaned up: a cancel that comes now would leave half of it, or be reported after
-    the result was. (Nothing happens when convert() is used as a function.)"""
-    if threading.current_thread() is threading.main_thread():
-        for number in boot.CANCELS:
-            if signal.getsignal(number) is _cancel:
-                signal.signal(number, signal.SIG_IGN)
-
-
 def json_events():
     """Keep the real stdout for events; whatever else is printed, by child processes too, goes to stderr."""
     sys.stdout.flush()
@@ -418,7 +387,7 @@ def main(argv=None):
                     help="convert even when a part of the game has no Mac version, without that part")
     args = ap.parse_args(argv)
     language.any_terminal()
-    cancel_on_signals()
+    cancel.on_signals()
     emit = json_events() if args.progress_json else None
     try:
         report = convert(args.game, args.output, args.test, args.allow_missing_packages, args.saves,

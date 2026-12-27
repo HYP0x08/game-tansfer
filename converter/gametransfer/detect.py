@@ -13,6 +13,7 @@ from itertools import islice
 from pathlib import Path
 
 from . import engines
+from .language import remember
 from .model import Game, InputError, Source, plain_name, plain_text
 from .pe import opened
 
@@ -72,7 +73,23 @@ def identify(path):
     game, backend = found
     game.title = plain_text(game.title) or game.folder.name
     game.app_name = plain_name(game.app_name) if game.app_name else app_name(game)
+    remember(game.title, game.app_name, game.folder, game.exe)
     return game, backend
+
+
+def game_at(folder):
+    """(game, backend) of the game whose files are directly in this folder, or None."""
+    return _ask(Source(folder)) if os.path.isdir(folder) else None
+
+
+def inside_a_game(folder):
+    """Is this folder a Windows game's, or in one (www/save)? One that only has a single .exe, like the folder for
+    downloads, isn't."""
+    for place in (folder, *list(folder.parents)[:2]):
+        hit = game_at(place)
+        if hit and (hit[0].whole_folder or any(name.lower().endswith(".pck") for name in Source.names(place))):
+            return True
+    return False
 
 
 def _ask(source):
