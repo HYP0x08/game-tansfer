@@ -1,6 +1,7 @@
 """The common pipeline from the game to the app, with a made-up engine whose "runtime" is a shell script. It really
 signs the app and starts it under the protection. Nothing here shows a window or plays a sound."""
 import errno
+import io
 import itertools
 import json
 import os
@@ -16,11 +17,12 @@ import tempfile
 import time
 import types
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
 from gametransfer import boot, cancel, convert, detect, macapp, preflight, report as reports, run, saves
-from gametransfer.model import (BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, ToolError,
+from gametransfer.model import (Action, BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, ToolError,
                                 TransferError, plain_name, plain_text, reason)
 
 import fixtures
@@ -758,6 +760,59 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         out = preflight.preflight(self.game)
         self.assertEqual((out["ok"], out["can_override"], out["blockers"]), (False, False, ["It is encrypted."]))
         self.assertFalse(out["game"]["can_run"])
+
+    def typed(self, module, *args):
+        """One of the commands as in Terminal: (exit code, the lines on the screen)."""
+        screen = io.StringIO()
+        with redirect_stdout(screen), redirect_stderr(screen), mock.patch.object(cancel, "on_signals"), \
+                mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en", "GAMETRANSFER_COMMAND": "~/gt"}):
+            code = module.main([str(arg) for arg in args])
+        return code, screen.getvalue().splitlines()
+
+    def test_the_steps_for_what_is_missing(self):
+        """What to do is said wherever something is missing: in the list, by both commands, and in the report."""
+        steps = ["Copy the folder X to ~/rtp.", "More about this: https://x.invalid/rtp"]
+        self.engine.needs_ = [Need("rtp", "Pictures", "package", "missing", "The package X isn't here.", action=Action(
+            "fake-rtp", "Add It…", steps[0], url="https://x.invalid/rtp", accept_extensions=["zip"]))]
+        without = "Can be converted without the parts above (--allow-missing-packages)."
+        code, said = self.typed(preflight, self.game)
+        self.assertEqual((code, said[1:5], said[-1]), (1, [
+            "  [missing] Pictures: The package X isn't here.", *["      " + step for step in steps],
+            "      To add the file: '~/gt' check --install-package fake-rtp FILE"], without))
+        code, said = self.typed(convert, self.game, self.out)
+        self.assertEqual((code, said[-4:]), (2, ["Not converted: The package X isn't here.",
+                                                 *["- " + step for step in steps], without]))
+        self.assertIn(f"- {steps[0]}\n- {steps[1]}\n", (self.out / "Fake Game-report.md").read_text())
+        with self.assertRaises(TransferError):
+            self.convert()
+        self.assertEqual((self.done()["message"], self.done()["summary"]["next_steps"]),
+                         ("The package X isn't here.", steps))
+        code, said = self.typed(run, self.game)  # it may do without
+        self.assertEqual((code, said[:3]), (0, ["The package X isn't here.", *steps]))
+        report = self.convert(allow_missing=True, test="off")
+        self.assertEqual(report["summary"]["next_steps"][1:3], steps)
+
+    def test_the_steps_for_what_it_cant_do_without(self):
+        """Then all that is missing is said at once. For playing, only what stops it."""
+        def need(id_, kind, status, text, step=None):
+            return Need(id_, id_.title(), kind, status, text, action=step and Action("tool", "Do It", step))
+        self.engine.needs_ = [need("engine", "engine", "missing", "It has to be built.", "Run x.sh."),
+                              need("sound", "plugin", "unsupported", "There is no sound."),
+                              need("pictures", "package", "missing", "The package isn't here.", "Copy it."),
+                              need("rosetta", "tool", "ready", "It is here.", "Install it.")]
+        code, said = self.typed(preflight, self.game)
+        self.assertEqual((code, said[1:7], said[-1]), (1, [
+            "  [missing] Engine: It has to be built.", "      Run x.sh.", "  [not possible] Sound: There is no sound.",
+            "  [missing] Pictures: The package isn't here.", "      Copy it.", "  [ok] Rosetta: It is here."],
+            "Can't be converted."))
+        texts = ["It has to be built.", "The package isn't here.", "There is no sound."]
+        code, said = self.typed(convert, self.game, self.out)
+        self.assertEqual((code, said[-6:]), (1, ["Fake Game can't be converted.",
+                                                 *["- " + text for text in (*texts, "Run x.sh.", "Copy it.")]]))
+        self.convert()
+        self.assertEqual((self.done()["message"], self.done()["summary"]["next_steps"]),
+                         (" ".join(texts), ["Run x.sh.", "Copy it."]))
+        self.assertEqual(self.typed(run, self.game), (1, ["It has to be built.", "- Run x.sh."]))
 
     def test_which_engine_a_package_is_for(self):
         self.engine.PACKAGES = ("fake-sounds",)

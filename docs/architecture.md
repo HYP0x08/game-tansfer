@@ -51,6 +51,8 @@ Things that are easy to miss:
 - `Game.whole_folder` says whether the game is everything in its folder (RPG Maker) or only some files of it (a single
   Godot .exe in Downloads). The output folder may not be inside a game's own folder.
 - `Game.app_name` may stay None: `detect.py` fills it in before the other functions are called.
+- `Need.action` says what to do about something that is missing. `check`, `convert`, `run` and the report show it
+  (`preflight.steps`), so its text has to help without the app's buttons, too: what to get, and where to put it.
 - `BootSpec.picture` lets an engine write a picture of its first screen, which is then checked for being empty.
 - `BootSpec.quiet` is a second `BootSpec`: the same start without a window. It is tried first, and a normal one is only
   made when it finds a problem (`sure`: not even then). `mute_args` and `mute_env` make every check silent; they must
@@ -106,9 +108,12 @@ English, for bug reports.
 ## The command line
 
 `game-transfer` (zsh) finds a Python that works and starts `cli.py`, which hands over to the same modules that the app
-calls. What only makes sense in a terminal is printed by their `main()`, never sent in an event:
+calls. What only makes sense in a terminal is printed by their `main()` or `readable()`, not sent in an event:
 
-- Commands to be pasted (`saves.command`). The launcher says in `$GAMETRANSFER_COMMAND` how it was called.
+- The option for converting without a missing part, and how to add a package. The app has buttons for both.
+- Commands to be pasted (`cli.command`). The launcher says in `$GAMETRANSFER_COMMAND` how it was called. One of them is
+  in the report as well, and so in `next_steps`: how to use the saves of the Windows game after all. The app leaves out
+  each step that names the save folder, because it has a row for the saves.
 
 ## Events and exit codes
 

@@ -48,7 +48,9 @@ is ignored. One that comes before the first event ends the program without a `do
  "saves": (object below)|null, "summary": {"what_we_did": [], "whats_missing": [], "next_steps": []}|null}
 ```
 
-`summary` has the lists of the report in the user's language; `report.json` itself is always English. It has `result`,
+`summary` has the lists of the report in the user's language. For a `failed` conversion it is only there when it is
+known what helps; `next_steps` has that, as for `unsupported`: the steps of the requirements that aren't met (`action`),
+with their links. `report.json` itself is always English. It has `result`,
 `profile` (`product`, ...), `summary` (`status`, `headline`, `what_we_did[]`, `whats_missing[]`, `next_steps[]`),
 `warnings[]`, `steps[]`.
 

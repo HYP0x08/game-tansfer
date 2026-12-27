@@ -56,6 +56,8 @@ open app/build/GameTransfer.app
 
 只有 RPG Maker XP、VX、VX Ace 的运行时（mkxp-z）没有能用的官方成品，要先在自己的 Mac 上编译一次：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，约 6 分钟，结果放进 `tools/`）。
 
+不少 XP、VX、VX Ace 游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）。游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
+
 ## 原理
 
 大多数小游戏由两部分组成：游戏自己的数据，和游戏引擎的 Windows 程序。数据本身不分平台，所以我们保留数据，把引擎换成同一版本的官方 Mac 版，再打包、签名成 Mac App。没有模拟，所以速度和原生游戏一样。

@@ -13,12 +13,13 @@ DISKS = Path("/Volumes")  # where each disk that is connected has a folder
 
 
 class TransferError(Exception):
-    """Something that stops the work. The message is meant for the user; `detail` is for the report."""
+    """Something that stops the work. The message is meant for the user, and so is `advice`: a list of what helps.
+    `detail` is for the report."""
     kind = "conversion"
 
-    def __init__(self, message, detail=""):
+    def __init__(self, message, detail="", advice=()):
         super().__init__(message)
-        self.detail = detail
+        self.detail, self.advice = detail, list(advice)
 
 
 class InputError(TransferError):

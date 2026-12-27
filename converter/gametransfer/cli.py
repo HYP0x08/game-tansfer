@@ -10,10 +10,19 @@
 
 <game> is the game's .exe or its folder. "game-transfer <command> --help" shows all options.
 """
+import os
+import shlex
 import sys
 from pathlib import Path
 
 from . import __version__
+
+
+def command(*words):
+    """One of these commands as it can be pasted, for somebody in the folder where this program was started. The
+    launcher says how that was done."""
+    program = os.environ.get("GAMETRANSFER_COMMAND") or "./game-transfer"
+    return " ".join(shlex.quote(str(word)) for word in (program, *words))
 
 
 def main(argv=None):

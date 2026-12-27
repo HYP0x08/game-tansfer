@@ -38,9 +38,12 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
     if not hasattr(backend, "run"):
         raise NotPossible(f"{game.engine_name} games can only be played after they were converted into an app.")
     config = config if config is not None else load_config()
-    blockers = [n.summary for n in preflight.checklist(game, backend, config) if n.blocking and not n.overridable]
+    missing = [need.as_json() for need in preflight.checklist(game, backend, config) if need.blocking]
+    blockers = [need for need in missing if not need["overridable"]]
     if blockers:
-        raise NotPossible(" ".join(blockers))
+        raise NotPossible(" ".join(need["summary"] for need in blockers), advice=preflight.steps(blockers))
+    for text in [need["summary"] for need in missing] + preflight.steps(missing):  # it goes without
+        log(translate(text))
     last = bytearray()  # a game may write for hours: only the end is kept
 
     def keep(data):
@@ -115,11 +118,13 @@ def main(argv=None):
     def log(text):
         print(text, file=sys.stderr, flush=True)
 
-    def done(result, headline, message=""):
+    def done(result, headline, message="", advice=()):
         cancel.no_more()
         emit({"event": "done", "result": result, "headline": headline, "message": message})
         if result != "played" or not args.progress_json:
             log(translate(message or headline))
+        for text in advice:
+            log("- " + translate(text))
         return {"played": 0, "unsupported": 1}.get(result, 2)
     try:
         code, lines, seconds = play(args.game, args.saves, emit=emit, log=log)
@@ -127,7 +132,7 @@ def main(argv=None):
         return done("played", "The game was closed.") if playing else \
             done("failed", "Cancelled before the game was started.")
     except NotPossible as exc:
-        return done("unsupported", "This game can't be played this way.", str(exc))
+        return done("unsupported", "This game can't be played this way.", str(exc), exc.advice)
     except (TransferError, OSError) as exc:
         return done("failed", "The game couldn't be started.", convert.explain(exc)[2])
     except Exception as exc:

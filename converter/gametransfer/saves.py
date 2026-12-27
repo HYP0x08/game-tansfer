@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import shutil
 import sys
 import traceback
@@ -25,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import cancel, folders
+from .cli import command
 from .folders import IN_ICLOUD, OURS, ignored, saved, saved_at
 from .language import any_terminal, print_json, remember, translate
 from .model import InputError, TransferError, disk_gone, not_allowed, plain_name, reason
@@ -554,7 +554,7 @@ def left_out(spec, game, home=None):
 
 def instead(left, now):
     """What to do about left_out(), as a text. now: what look() found."""
-    way = command(left["other_saves"], left["other_saves"])
+    way = command("saves", left["other_saves"], "--use", left["other_saves"])
     return f"To go on with the saves of the Windows game instead of those in {shown(now['location'])}: {way}"
 
 
@@ -710,14 +710,7 @@ def _advice(out, args):
         for path in others:
             yield translate(f"Kept: {shown(path)} ({amount(len(saved(path)))}, last saved {saved_at(path) or '-'}).")
     if others:
-        yield translate("To go on with other saves:") + f" {command(args.target, others[0])}"
-
-
-def command(target, source):
-    """What to type to go on with other saves, for somebody in the folder where this program was started. The launcher
-    says how that was done."""
-    words = os.environ.get("GAMETRANSFER_COMMAND") or "./game-transfer", "saves", str(target), "--use", str(source)
-    return " ".join(map(shlex.quote, words))
+        yield translate("To go on with other saves:") + f" {command('saves', args.target, '--use', others[0])}"
 
 
 if __name__ == "__main__":

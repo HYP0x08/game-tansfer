@@ -16,8 +16,8 @@ def summary(report):
     """{"status", "headline", "what_we_did", "whats_missing", "next_steps", "evidence", "attention"}"""
     game, checks = report.get("profile") or {}, report.get("checks") or {}
     title, engine = game.get("product") or "The game", game.get("engine_name") or "unknown"
-    out = {"status": report["result"], "what_we_did": [], "whats_missing": [], "next_steps": [], "evidence": None,
-           "attention": False}
+    out = {"status": report["result"], "what_we_did": [], "whats_missing": [], "evidence": None, "attention": False,
+           "next_steps": list(report.get("advice") or [])}
     if report["result"] == "failed":
         error = report.get("error") or {}
         out.update(headline=error.get("headline", "Conversion failed."), whats_missing=[error.get("message", "")])
@@ -38,11 +38,10 @@ def summary(report):
     save = report.get("saves") or {}
     if save.get("location"):
         place = shown(save["location"])
-        out["next_steps"].append(described(save) if save.get("problem") else
+        out["next_steps"].insert(0, described(save) if save.get("problem") else
                                  f"The app uses the {amount(save['files'])} already in {place}. That place can be "
                                  "changed at any time." if save.get("files") else
                                  f"Saves are kept in {place}. That can be changed at any time.")
-    out["next_steps"] += report.get("advice") or []
     out["next_steps"].append("Open the app and see whether it plays: a check can be wrong. The details are in the report."
                              if failed else "Open the app and play."
                              + ("" if passed else " It has only been built so far, not started."))

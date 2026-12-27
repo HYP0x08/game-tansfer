@@ -11,6 +11,7 @@ import sys
 import traceback
 
 from . import detect, saves
+from .cli import command
 from .language import any_terminal, print_json, translate
 from .model import InputError, Need, TransferError
 from .paths import load_config
@@ -58,6 +59,16 @@ def result(game, needs):
             "missing_packages": texts(lambda n: n.status == "missing" and n.overridable),
             "unsupported_packages": texts(lambda n: n.status == "unsupported" and n.overridable),
             "warnings": texts(lambda n: n.status == "warning")}
+
+
+def steps(needs):
+    """What the user can do about the lines of the checklist that aren't ready, as texts. needs: as in the JSON."""
+    out = []
+    for action in [need["action"] for need in needs if need["status"] != "ready" and need["action"]]:
+        out.append(action["instructions"])
+        if action["url"]:
+            out.append(f"More about this: {action['url']}")
+    return out
 
 
 def preflight(path, config=None):
@@ -117,6 +128,10 @@ def readable(out):
     for need in out["requirements"]:
         name = "" if need["summary"].startswith(need["name"]) else f"{translate(need['name'])}: "
         lines.append(f"  [{translate(marks[need['status']])}] {name}{translate(need['summary'])}")
+        todo, action = steps([need]), need["action"]
+        if todo and action["accept_extensions"]:  # in the app that is a button
+            todo.append(f"To add the file: {command('check', '--install-package', action['kind'], 'FILE')}")
+        lines += ["      " + translate(text) for text in todo]
     now = game["saves"]
     if now:
         lines.append("  " + translate(saves.described(now)))

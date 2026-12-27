@@ -67,10 +67,12 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         needs = preflight.checklist(game, backend, config)
         checked = report["preflight"] = preflight.result(game, needs)
         report["warnings"] += checked["warnings"]
+        report["advice"] += preflight.steps(need for need in checked["requirements"] if need["blocking"])
         if checked["blockers"] or not checked["ok"] and not allow_missing:
             if checked["missing_packages"] and not checked["blockers"]:
-                raise MissingError(" ".join(checked["missing_packages"]))
-            report["result"], report["blockers"] = "unsupported", checked["blockers"] + checked["unsupported_packages"]
+                raise MissingError(" ".join(checked["missing_packages"]), advice=report["advice"])
+            report["result"] = "unsupported"
+            report["blockers"] = checked["blockers"] + checked["missing_packages"] + checked["unsupported_packages"]
             return _finish(report, files, emit)
         report["warnings"] += checked["missing_packages"] + checked["unsupported_packages"]
 
@@ -381,7 +383,8 @@ def _failed(exc, report, files, emit):
             written = {"report_json": str(files[0]), "report_md": str(files[1])}
         except OSError:
             pass
-    emit(_done("failed", headline, message, **written))
+    emit(_done("failed", headline, message, summary=_lists(reports.summary(report)) if report["advice"] else None,
+               **written))
 
 
 # ---- command -------------------------------------------------------------------------------------------------------
@@ -418,12 +421,17 @@ def main(argv=None):
     language.any_terminal()
     cancel.on_signals()
     emit = json_events() if args.progress_json else None
+    without = "Can be converted without the parts above (--allow-missing-packages)."
     try:
         report = convert(args.game, args.output, args.test, args.allow_missing_packages, args.saves,
                          emit=emit, log=lambda text: print(text, file=sys.stderr, flush=True))
     except (Exception, KeyboardInterrupt) as exc:
         kind, _headline, message = explain(exc)
         print(language.translate(f"Not converted: {message}"), file=sys.stderr)
+        for text in getattr(exc, "advice", ()):
+            print("- " + language.translate(text), file=sys.stderr)
+        if isinstance(exc, MissingError):
+            print(language.translate(without), file=sys.stderr)
         if kind == "unexpected":
             traceback.print_exc()
         return 2
@@ -434,6 +442,8 @@ def main(argv=None):
             print("- " + language.translate(text))
         if report.get("app"):
             print(report["app"])
+        elif (report.get("preflight") or {}).get("can_override"):
+            print(language.translate(without))
     return 0 if report["result"] == "built" else 1
 
 
