@@ -6,6 +6,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -992,6 +993,72 @@ class SavesTests(SavesCase):
         saves.seed(SaveSpec(FOLDER, seed=[self.tmp / "game/file1"]), self.home)
         self.assertEqual((self.other / "Game/file1").read_text(), "windows")
 
+    def windows_game(self, *names):
+        """(the folder of a game with these saves, the SaveSpec that belongs to it)"""
+        game = self.tmp / "PC/Tom's Game"
+        test_rpgmaker_mv.mv_game(game)
+        shutil.rmtree(game / "www/save")
+        self.put(game / "www/save", **dict.fromkeys(names, "windows"))
+        return game, SaveSpec(FOLDER, seed=[game / "www/save" / name for name in names])
+
+    def test_seeds_beside_settings(self):
+        """The game was only tried before. What it wrote then stays, and it goes on from the saves from Windows."""
+        game, spec = self.windows_game("file1.rpgsave", "global.rpgsave")
+        settings = {"volume.cfg": "3", "keybindings.mkxp3": "x", "config.rpgsave": "y", "Windows/AppData/a.INI": "z"}
+        self.play(**settings)
+        self.note("1 Saves/Save01\n")
+        self.assertEqual((saves.left_out(spec, game, self.home), saves.seed(spec, self.home)), ({}, 2))
+        self.assertEqual(self.loaded(), dict(settings, **{"file1.rpgsave": "windows", "global.rpgsave": "windows"}))
+        self.assertEqual((self.noted(), folders.kept(self.place)), ("1 Saves/Save01\n", []))
+        # nothing to say later, when the game has gone on from them
+        self.play(**{"file1.rpgsave": "played on", "file2.rpgsave": "new"})
+        self.assertEqual((saves.seed(spec, self.home), saves.left_out(spec, game, self.home)), (0, {}))
+
+    def test_seeds_that_arent_used(self):
+        """There are saves, or files that may be some, or one of the names is taken. Nothing changes, but the user hears
+        of it and gets the command for using them."""
+        game, spec = self.windows_game("file1.rpgsave", "config.rpgsave")
+        for name in "file2.rpgsave", "slot.dat", "config.rpgsave":
+            shutil.rmtree(self.place, ignore_errors=True)
+            self.play(**{name: "mine"})
+            self.assertEqual((saves.seed(spec, self.home), self.loaded()), (0, {name: "mine"}))
+            left = saves.left_out(spec, game, self.home)
+            self.assertEqual(left["other_saves"], str(game))
+            self.assertEqual(left["message"], "The saves of the Windows game (2 save files) aren't used, because the "
+                                              "save folder has files already.")
+            self.assertChinese(left["message"])
+            way = saves.instead(left, saves.look(FOLDER, self.home))
+            command = way.split(f"instead of those in {self.place}: ")[1]
+            self.assertEqual(shlex.split(command)[1:], ["saves", str(game), "--use", str(game)])
+            self.assertEqual(language.translate(way, "zh-Hans"),
+                             f"如果想改用 Windows 版游戏里的存档，而不是 {self.place} 里的：{command}")
+        saves.use(FOLDER, left["other_saves"], self.home)
+        self.assertEqual(self.loaded(), {"file1.rpgsave": "windows", "config.rpgsave": "windows"})
+        self.play(**{"file1.rpgsave": "played on"})
+        self.assertEqual(saves.left_out(spec, game, self.home), {})
+        # somebody played on in Windows, too, and copied that here
+        self.put(game / "www/save", **{"file1.rpgsave": "later"})
+        self.assertEqual((saves.seed(spec, self.home), saves.left_out(spec, game, self.home)), (0, left))
+
+    def test_seeds_that_are_there_already(self):
+        """Somebody copied them there by hand, or an older version of this program did."""
+        game, spec = self.windows_game("file1.rpgsave")
+        self.play(**{"file1.rpgsave": "windows", "file2.rpgsave": "new"})
+        self.assertEqual((saves.left_out(spec, game, self.home), saves.seed(spec, self.home)), ({}, 0))
+        self.play(**{"file1.rpgsave": "played on"})
+        self.assertEqual(saves.left_out(spec, game, self.home), {})
+
+    def test_seeds_that_cant_be_read(self):
+        game, spec = self.windows_game("file1.rpgsave")
+        self.play(**{"file1.rpgsave": "mine"})
+        spec.seed[0].chmod(0)
+        self.addCleanup(spec.seed[0].chmod, 0o644)
+        self.assertEqual((saves.seed(spec, self.home), self.loaded()), (0, {"file1.rpgsave": "mine"}))
+        self.assertEqual(saves.left_out(spec, game, self.home)["other_saves"], str(game))
+        with self.assertRaisesRegex(TransferError, "couldn't be copied: Permission denied"):
+            saves.use(FOLDER, game, self.home)
+        self.assertEqual(self.loaded(), {"file1.rpgsave": "mine"})
+
     def test_two_ways_to_write_the_same_name(self):
         """macOS doesn't tell が (one character) from が (two), nor "Saves" from "saves"."""
         one, two = "ガイア", unicodedata.normalize("NFD", "ガイア")
@@ -1010,7 +1077,7 @@ class SavesTests(SavesCase):
     def assertChinese(self, text):
         chinese = language.translate(text, "zh-Hans")
         left = re.sub(r"(~|/)[\w ./~(),-]*", "", chinese.replace(str(self.tmp), ""), flags=re.ASCII)
-        self.assertNotRegex(re.sub("Mac|iCloud", "", left), r"[A-Za-z]{2,}", text + " -> " + chinese)
+        self.assertNotRegex(re.sub("Mac|iCloud|Windows", "", left), r"[A-Za-z]{2,}", text + " -> " + chinese)
 
     def test_every_message_in_chinese(self):
         """Messages made of several sentences, as they really come: nothing English may be left but paths."""

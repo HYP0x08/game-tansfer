@@ -106,7 +106,16 @@ folder too deep, and the game would find none. So `saves._saves_in` looks what t
   like RPG Maker's saves or like Godot's logs. When only folders in it have such files, it is refused, and the message
   names them. When no file says anything, the folder is taken as it is: other engines call their saves as they like.
 
-Saves that came with the Windows game (`SaveSpec.seed`) are copied in only when the save folder has none.
+### Those of the Windows game
+
+Saves that came with the Windows game (`SaveSpec.seed`) are copied into the save folder by `convert` and `run`, as long
+as that has none yet. Settings are no saves (`saves.SETTINGS`: the volume, the window, the keys): whoever only tried the
+game before has some. They stay, and because no file is ever replaced, nothing is copied when one of the names is taken.
+
+When there are others already, the saves from Windows are left out, and the game hides them from itself. That would look
+as if they were lost, so `check`, `convert` and `run` say it, with the command that uses them (`saves.left_out`). They
+don't when the game went on from the same saves before (their fingerprint is in `Saves/.left-behind.json` as well), or
+when they are there.
 
 ## Limits
 

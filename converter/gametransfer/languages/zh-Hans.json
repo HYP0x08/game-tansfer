@@ -158,6 +158,8 @@
 "The latest copy on this Mac, last saved {}, is in {}.": "这台 Mac 上最近的一份副本（最后一次存档是 {}）在 {}。",
 "Choose the folder with the saves.": "请选择存档所在的文件夹。",
 "The present saves are in {}. Choose the folder with the other ones itself.": "现在用的存档在 {}。请直接选择另一份存档所在的文件夹。",
+"The saves of the Windows game ({}) aren't used, because the save folder has files already.": "没有使用 Windows 版游戏里的存档（{}），因为存档文件夹里已经有文件了。",
+"To go on with the saves of the Windows game instead of those in {}: {}": "如果想改用 Windows 版游戏里的存档，而不是 {} 里的：{}",
 "The saves in {} are the same as the present ones.": "{} 里的存档和现在用的一样。",
 "The game now uses the {} from {}, last saved {}.": "游戏现在使用 {2} 里的 {1}，最后一次存档是 {3}。",
 "The game now uses the {} from {}.": "游戏现在使用 {2} 里的 {1}。",

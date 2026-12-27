@@ -104,10 +104,16 @@ def watch(*folders):
 def state(folder):
     """A text that is the same for two folders with the same saves, whatever a disk does to their names and times. Where
     another file was deleted, it is another one."""
-    total, files_here = hashlib.sha256(), saved(folder, strict=True)
+    here = saved(folder, strict=True)
     if os.path.lexists(Path(folder) / DELETED):
-        files_here.append(Path(folder) / DELETED)
-    for name, path in sorted((plain(path.relative_to(folder)), path) for path in files_here):
+        here.append(Path(folder) / DELETED)
+    return fingerprint((path.relative_to(folder), path) for path in here)
+
+
+def fingerprint(named):
+    """The same for single files: [(name, path)]."""
+    total = hashlib.sha256()
+    for name, path in sorted((plain(name), path) for name, path in named):
         content = hashlib.sha256()
         with open(path, "rb") if path.is_file() else open(os.devnull, "rb") as file:  # a link may lead to a folder
             for block in iter(lambda: file.read(1 << 20), b""):
@@ -230,6 +236,20 @@ def fill(folder, make, unchanged=lambda: None):
         done = make(new)
         unchanged()
         return done, replace(new, folder)
+
+
+def add(folder, make):
+    """Put files into a folder, beside what is there: make(a hidden one beside it) fills that. Their names must be free.
+    Returns what make() does."""
+    with draft(folder) as new:
+        done = make(new)
+        with cancel.later():
+            if not os.path.isdir(folder) or not os.listdir(folder):
+                replace(new, folder)
+            else:
+                for name in os.listdir(new):
+                    _either(os.rename, new / name, folder / plain(name))
+        return done
 
 
 # ---- changing places -----------------------------------------------------------------------------------------------

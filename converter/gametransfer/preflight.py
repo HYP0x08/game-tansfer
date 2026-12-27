@@ -36,7 +36,7 @@ def describe(game, backend):
            "video_clips": None}
     spec = backend.saves(game) if backend and not game.problems else None
     if spec:
-        out["saves"] = saves.look(spec.folder)
+        out["saves"] = dict(saves.look(spec.folder), **saves.left_out(spec, game.folder))
     return out
 
 
@@ -117,8 +117,11 @@ def readable(out):
     for need in out["requirements"]:
         name = "" if need["summary"].startswith(need["name"]) else f"{translate(need['name'])}: "
         lines.append(f"  [{translate(marks[need['status']])}] {name}{translate(need['summary'])}")
-    if game["saves"]:
-        lines.append("  " + translate(saves.described(game["saves"])))
+    now = game["saves"]
+    if now:
+        lines.append("  " + translate(saves.described(now)))
+        if now.get("other_saves"):
+            lines += ["  " + translate(now["message"]), "  " + translate(saves.instead(now, now))]
     lines.append(translate("Ready to convert." if out["ok"] else "Can be converted without the parts above "
                            "(--allow-missing-packages)." if out["can_override"] else "Can't be converted."))
     return "\n".join(lines)

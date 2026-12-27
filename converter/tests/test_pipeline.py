@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 import plistlib
+import re
 import shutil
 import signal
 import stat
@@ -446,6 +447,36 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual(saves.of_target(self.out / "Fake Game.app")[1:], ("Fake Game", now["folder"], None))
         self.assertEqual(saves.of_target(self.game)[2:], (now["folder"], self.game))
         self.assertIn(f"The app uses the 1 save file already in {disk}/Fake Game.", self.done()["summary"]["next_steps"][0])
+
+    def test_saves_of_the_windows_game_that_arent_used(self):
+        """There are others already. Every command says so, and how to use them."""
+        (self.game / "save9").write_text("from Windows")
+        self.before = self.contents(self.game)
+        self.engine.seed = [self.game / "save9"]
+        folder = saves.expand("~/Library/Application Support/Game Transfer/Saves/Fake Game")
+        folder.mkdir(parents=True)
+        (folder / "save1").write_text("mine")
+        text = "The saves of the Windows game (1 save file) aren't used"
+        way = f" saves '{self.game}' --use '{self.game}'"
+        checked = preflight.preflight(self.game)
+        now = checked["game"]["saves"]
+        self.assertEqual((now["files"], now["other_saves"]), (1, str(self.game)))
+        self.assertEqual(now["message"].partition(",")[0], text)
+        with mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en"}):
+            self.assertRegex(preflight.readable(checked), f"(?s){re.escape(text)}.*{re.escape(way)}\n")
+        self.convert(test="off")
+        done = self.done()
+        self.assertEqual((done["saves"]["files"], done["saves"]["other_saves"]), (1, str(self.game)))
+        self.assertEqual([said.partition(",")[0] for said in done["summary"]["whats_missing"]], [text])
+        self.assertTrue(done["summary"]["next_steps"][1].endswith(way), done["summary"])
+        self.assertIn(way, Path(done["report_md"]).read_text())
+        self.assertEqual([e["message"].partition(",")[0] for e in self.events if e["event"] == "warning"], [text])
+        said = []
+        self.events.clear()
+        run.play(self.game, emit=self.events.append, log=said.append)
+        self.assertEqual([e["message"].partition(",")[0] for e in self.events if e["event"] == "warning"], [text])
+        self.assertTrue(any(line.endswith(way) for line in said), said)
+        self.assertEqual(sorted(os.listdir(folder)), ["played", "save1"])
 
     def test_saves_that_are_there_already(self):
         """The user is told when the app will use other saves than those it had until now."""

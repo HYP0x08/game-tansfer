@@ -37,6 +37,8 @@ SHARED = {"Godot", "Godot/app_userdata", "Game Transfer", "Game Transfer/Saves"}
 OWNERS = OURS + ".json"  # in a folder the user chose: which game each folder in there belongs to
 LEFT = BASE + "/.left-behind.json"  # on this Mac: {game: what its saves were like when it went on elsewhere}
 SAVE_FILE = re.compile(r"\.(rpgsave|rmmzsave|lsd)$|^save.*\.(rxdata|rvdata2?)$", re.I)  # RPG Maker's
+# What games write when somebody only tried them: the volume, the window, the keys. That's no progress
+SETTINGS = re.compile(r"(config|setting|option|volume|keybind).*|.*\.(ini|cfg|conf)|mkxp\.json", re.I)
 GAME_FILES = (".exe", ".dll", ".pck", ".html", ".app", ".ldb", ".lmt", ".rgssad", ".rgss2a", ".rgss3a")
 GAME_FOLDERS = {"data", "graphics", "audio", "js", "img"}  # two of them are a game
 # "Ver1.02" at the end of a title. A plain number stays: "Quest 2" is another game than "Quest".
@@ -283,14 +285,17 @@ def _which(folder, old, new, home=None):
         return "same"
     # Those that this Mac left there itself have been played on since. And when a game was only opened on one Mac, its
     # folder has less files than the one with the progress. In all other cases the user has chosen the ones over there
-    return "go" if there in _read(expand(LEFT, home)).get(_key(folder), []) or mine > theirs else "stay"
+    return "go" if there in _left(folder, home) or mine > theirs else "stay"
 
 
-def _leave(folder, old, home=None):
-    """Note what the saves in `old` are like now, because the game goes on with a copy of them. When they are found again
-    one day, and still are like that, the later ones count."""
-    left, state = _read(expand(LEFT, home)), folders.state(old)
-    states = left.get(_key(folder), [])
+def _left(folder, home=None):
+    return _read(expand(LEFT, home)).get(_key(folder), [])
+
+
+def _leave(folder, state, home=None):
+    """Note what some saves are like (folders.state), because the game goes on with a copy of them. When they are found
+    again one day, and still are like that, the later ones count."""
+    left, states = _read(expand(LEFT, home)), _left(folder, home)
     left[_key(folder)] = [one for one in states if one != state][-49:] + [state]
     _write(expand(LEFT, home), left)
 
@@ -323,7 +328,7 @@ def move(folder, chosen, name, home=None, avoid=None, last=False):
         unchanged = folders.watch(old, new)
         which = _which(folder, old, new, home)
         if which in ("go", "same"):
-            _leave(folder, old, home)
+            _leave(folder, folders.state(old), home)
         if which == "go":
             with folders.draft(new) as draft:
                 copied = folders.copy(old, draft)
@@ -379,7 +384,7 @@ def reset(folder, home=None):
         if now["reachable"]:
             _usable(now)
             unchanged = folders.watch(old)
-            _leave(folder, old, home)
+            _leave(folder, folders.state(old), home)
             copied, _nothing = folders.fill(place, lambda draft: folders.copy(old, draft), unchanged)
         else:
             folders.fill(place, lambda draft: 0)
@@ -414,8 +419,7 @@ def use(folder, source, home=None):
             return _answer(folder, home, message=f"The saves in {where} are the same as the present ones.")
         unchanged, when = folders.watch(source, old), saved_at(source) if sources is None else None
         copied, aside = folders.fill(old, copy, unchanged)
-        if sources is None:
-            _leave(folder, source, home)
+        _leave(folder, folders.state(source) if sources is None else _fingerprint(sources), home)
     message = f"The game now uses the {amount(copied)} from {where}."
     if when:
         message = f"The game now uses the {amount(copied)} from {where}, last saved {when}."
@@ -497,13 +501,61 @@ def _copy_files(sources, draft):
     return len(sources)
 
 
+def _fingerprint(files):
+    """Like folders.state(), for single files. None when they can't be read."""
+    try:
+        return folders.fingerprint((path.name, path) for path in files)
+    except OSError:
+        return None
+
+
+# ---- those that came with the Windows game -------------------------------------------------------------------------
 def seed(spec, home=None):
     """Copy saves that came with the Windows game into the save folder, if that has none yet. Returns how many."""
-    now = look(spec.folder, home)
-    sources = [Path(p) for p in spec.seed if Path(p).is_file()]
-    if not sources or now["files"] or not now["reachable"] or not now["readable"]:
+    sources, now = _seeds(spec), look(spec.folder, home)
+    place, room = Path(now["location"]), _has_room(sources, now)
+    if not sources or not room and not _are_there(sources, place):
         return 0
-    return folders.fill(Path(now["location"]), lambda draft: _copy_files(sources, draft))[0]
+    with cancel.later():
+        if room:
+            folders.add(place, lambda draft: _copy_files(sources, draft))
+        _leave(spec.folder, _fingerprint(sources), home)
+    return len(sources) if room else 0
+
+
+def _seeds(spec):
+    return [Path(path) for path in spec.seed if Path(path).is_file()]
+
+
+def _has_room(sources, now):
+    """Settings are no saves. But no file is ever replaced, not even one of these."""
+    place = Path(now["location"])
+    return now["reachable"] and now["readable"] and all(SETTINGS.fullmatch(path.name) for path in saved(place)) and \
+        not any(os.path.lexists(place / source.name) for source in sources)
+
+
+def _are_there(sources, place):
+    copies = [place / source.name for source in sources]
+    there = _fingerprint(copies) if all(map(os.path.isfile, copies)) else None
+    return there is not None and there == _fingerprint(sources)
+
+
+def left_out(spec, game, home=None):
+    """The saves of the Windows game when they weren't copied, because there were others, and the Mac game never went on
+    from them: without a word they would seem to be lost. {} or, as in _answer(), "message" and "other_saves".
+    game: its folder."""
+    sources, now = _seeds(spec), look(spec.folder, home)
+    if not sources or now["problem"] or _has_room(sources, now) or _are_there(sources, Path(now["location"])) or \
+            _fingerprint(sources) in _left(spec.folder, home):
+        return {}
+    return {"other_saves": str(game), "message": f"The saves of the Windows game ({amount(len(sources))}) aren't used, "
+                                                 "because the save folder has files already."}
+
+
+def instead(left, now):
+    """What to do about left_out(), as a text. now: what look() found."""
+    way = command(left["other_saves"], left["other_saves"])
+    return f"To go on with the saves of the Windows game instead of those in {shown(now['location'])}: {way}"
 
 
 def amount(count):

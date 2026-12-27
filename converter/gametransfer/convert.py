@@ -38,7 +38,7 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
     """Convert one game. Returns the report. Errors are reported (report, "done" event) and then raised.
     test: one of TESTS; None: what $GAMETRANSFER_TEST says, else "auto"."""
     emit, log, started = emit or (lambda event: None), log or (lambda text: None), time.time()
-    report = {"result": "failed", "warnings": [], "did": [], "checks": {}}
+    report = {"result": "failed", "warnings": [], "did": [], "checks": {}, "advice": []}
     made, files, ctx = [], None, None  # what this run created; removed again when it fails or is cancelled
     atexit.register(_remove, made)  # if a cancel comes just when that begins
     try:
@@ -102,7 +102,7 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         plan = backend.boot(game)
         report["test_mode"] = str(boot.write_test_mode(test_dir, app, game.title, plan, spec.folder))
         _checks(report, app, test_dir, plan, spec, ctx, emit, test)
-        report["saves"] = _saves(spec, saves_to, game, ctx)
+        report["saves"] = _saves(report, spec, saves_to, game, ctx)
         report["warnings"] += [w for w in ctx.warnings if w not in report["warnings"]]
         report.update(result="built", app=str(app), seconds=round(time.time() - started, 1))
         shutil.rmtree(work, ignore_errors=True)
@@ -176,7 +176,7 @@ def _test_start(app, test_dir, start, spec, ctx):
     return done if isinstance(done, tuple) else (done, None)
 
 
-def _saves(spec, saves_to, game, ctx):
+def _saves(report, spec, saves_to, game, ctx):
     """Put the saves where the user wants them and bring those that came with the game. Problems here are warnings.
     Returns what saves.look() does, and what saves.move() did when it was asked to. Once something has changed there, it's
     too late for a cancel: the app is ready."""
@@ -192,7 +192,12 @@ def _saves(spec, saves_to, game, ctx):
         ctx.warn(f"The save folder couldn't be set up: {reason(exc)}")
     if spec.note:
         ctx.warn(spec.note)
-    return dict(moved, **saves.look(spec.folder))
+    now, left = dict(moved, **saves.look(spec.folder)), saves.left_out(spec, game.folder)
+    if left:
+        ctx.warn(left["message"])
+        report["advice"].append(saves.instead(left, now))
+        now["other_saves"] = now.get("other_saves") or left["other_saves"]
+    return now
 
 
 def _moved(folder, saves_to, game, name, warn, last=False):
@@ -425,7 +430,7 @@ def main(argv=None):
     if not emit:
         about = report.get("summary") or {}
         print(language.translate(about.get("headline", "")))
-        for text in about.get("whats_missing") or []:
+        for text in (about.get("whats_missing") or []) + (report.get("advice") or []):
             print("- " + language.translate(text))
         if report.get("app"):
             print(report["app"])

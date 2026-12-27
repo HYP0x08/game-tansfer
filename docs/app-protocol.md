@@ -54,8 +54,8 @@ is ignored. One that comes before the first event ends the program without a `do
 
 ## run `<game> --progress-json`
 
-Plays the Windows game with the Mac runtime, without making an app. Option `--saves <folder>`. Same `stage` events
-while the runtime is prepared, then `{"event": "playing", "pid": N}`, and when the game has ended
+Plays the Windows game with the Mac runtime, without making an app. Option `--saves <folder>`. Same `stage` and
+`warning` events while the runtime is prepared, then `{"event": "playing", "pid": N}`, and when the game has ended
 `{"event": "done", "result": "played|unsupported|failed", "headline", "message"}`. SIGINT, SIGTERM or SIGHUP closes the
 game (`played`); before `playing` it is a cancel (`failed`). The saves are the same ones the converted app uses.
 
@@ -81,5 +81,7 @@ some: [saves.md](saves.md).
 {"ok": false, "error": "<plain text>"}                                                    exit code 2
 ```
 
-`check` and `convert` have the same object without the last four fields, unless `--saves` changed something. SIGINT,
-SIGTERM or SIGHUP stops a change; the `error` then says where the saves are.
+`check` and `convert` have the same object without the last four fields, unless `--saves` changed something. When saves
+came with the Windows game but aren't used, because there are others, both have `other_saves` (then the game's folder);
+the text about it is the `message` in `check`, and a `warning` in `convert` and `run`. SIGINT, SIGTERM or SIGHUP stops a
+change; the `error` then says where the saves are.

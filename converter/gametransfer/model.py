@@ -169,7 +169,7 @@ class SaveSpec:
     """Where the Mac app keeps its saves. The app must read and write them in `folder` and nowhere else, create the
     folder when it is missing, and work when it is a link to another folder: that is how the user moves the saves."""
     folder: str                     # starts with "~/"
-    seed: List[Path] = field(default_factory=list)  # saves that came with the Windows game: copied into an empty folder
+    seed: List[Path] = field(default_factory=list)  # saves that came with the Windows game: copied when there are none
     windows: Optional[str] = None   # where the Windows version keeps them, for people
     note: Optional[str] = None      # something the user should know
 
