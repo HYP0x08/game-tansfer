@@ -52,7 +52,8 @@ It shows what the converter answers, so a new backend needs no change here.
 - **Playing** ends on the setup screen with a line of text. Only a problem gets the result screen.
 - **Cancel**: the app knows that it asked for it, so a game that was cancelled before it started is no error, although
   the converter answers `failed`. A cancel that comes too late changes nothing: the answer is `built`, and the result is
-  shown (`ResultCollector`).
+  shown (`ResultCollector`). Unfinished files are only mentioned when there was no answer although the converter had
+  reported something. A line on stderr alone isn't that: Python writes some when it is stopped while it still loads.
 - **The result screen** takes everything from the `done` event; `report.json` isn't read. A sentence that comes as a
   warning, a check and in the summary is shown once. Next steps that only name the save folder are left out: the row
   "Game saves" shows it, and stays right when the saves are moved from there.

@@ -130,13 +130,15 @@ enum UISnapshots {
         render(SetupView(model: model), "3-setup-after-cancel", height: 660)
 
         let job = ConverterJob(game: URL(fileURLWithPath: "/x"), output: URL(fileURLWithPath: "/y"))
-        let said = [[], [ConverterEvent.stage(name: "tools", message: "", progress: 0)]].map { events -> String in
+        let events: [[ConverterEvent]] = [[], [.stderr("KeyboardInterrupt")], [.stage(name: "tools", message: "", progress: 0)]]
+        let said = events.map { events -> String in
             var collector = ResultCollector(job)
             for event in events + [.exited(code: 143, cancelled: true)] { collector.add(event) }
             return collector.result?.headline ?? ""
         }
-        check("ui-cancel-without-an-answer", said[0] == "The conversion was cancelled." && said[1].contains("unfinished files"),
-              "before it had begun, and when it had to be forced")
+        check("ui-cancel-without-an-answer", said[0] == "The conversion was cancelled." && said[1] == said[0]
+                  && said[2].contains("unfinished files"),
+              "before it had begun, also when Python complains about that, and when it had to be forced: \(said)")
 
         mode(convert: "late")
         model.setOutputFolder(URL(fileURLWithPath: "\(work)/out-late"))

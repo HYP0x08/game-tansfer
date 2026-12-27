@@ -78,7 +78,7 @@ struct ResultCollector {
     private var done: ConverterDone?
     private var warnings: [String] = []
     private var checks: [ConverterCheck] = []
-    private var begun = false  // it has said something
+    private var begun = false  // the converter itself has said something
     private(set) var result: ConversionResult?
 
     init(_ job: ConverterJob) { isPlay = job.isPlay }
@@ -89,7 +89,8 @@ struct ResultCollector {
         case .check(let check): checks.append(check)
         case .done(let event): done = event
         case .exited(let code, let cancelled): result = make(code, cancelled)
-        default: begun = true
+        case .stderr: break  // Python complains there when it is stopped while it still loads the converter
+        case .stage, .playing, .log: begun = true
         }
     }
 
