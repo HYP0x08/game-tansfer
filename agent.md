@@ -148,6 +148,11 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   about two seconds. In one day of tests that happened dozens of times, mostly for a few milliseconds, but it can take
   the keyboard. Many starts at once and large apps make it likely. The log tells: `/usr/bin/log show --last 1h
   --predicate 'process == "CoreServicesUIAgent"'`, lines with `startProgressForInfo`.
+- **Asking macOS which app is in front can make the asking program an app itself**, with an icon in the Dock. The old
+  functions of the Process Manager do that (`GetFrontProcess`, `GetProcessForPID`). The script that watched over our
+  quiet test starts had a Python icon there because of them, eleven times. `lsappinfo` is harmless. The log names
+  every program that became an app: `/usr/bin/log show --last 1h --predicate 'process == "launchservicesd" AND
+  eventMessage CONTAINS "CHECKIN"'`.
 - **A stand-in for an engine agrees with you.** Tests with ordinary Ruby had passed, but in the real engine every game
   with a Japanese title that uses `%APPDATA%` stopped: texts from `ENV` have no encoding there. Ask the real engine once,
   too, whatever a stand-in answers.

@@ -108,6 +108,22 @@ class RecognisingTests(Case):
             self.assertEqual((game.folder, game.exe.name, game.facts["runtime_here"], game.facts["page"]),
                              (folder, "Game.exe", True, "www/index.html"), chosen)
 
+    def test_other_programs_beside_the_game(self):
+        """A launcher, one for the settings: the app gets its name and icon from the game's own program."""
+        other, new, old = fixtures.exe(), fixtures.exe(imports=["nw_elf.dll"]), fixtures.exe(imports=["ffmpegsumo.dll"])
+        for number, (programs, chosen, own, app) in enumerate((
+                ({"Config.exe": other, "Sakura.exe": new}, "", "Sakura.exe", "Sakura"),
+                ({"Config.exe": other, "Sakura.exe": old}, "Config.exe", "Sakura.exe", "Sakura"),
+                ({"Config.exe": other, "Game.exe": new}, "Config.exe", "Game.exe", "さくらの冒険"),
+                ({"nw.exe": new, "Sakura.exe": new}, "nw.exe", "nw.exe", "さくらの冒険"),
+                ({"Config.exe": other, "Game.exe": other}, "", "Game.exe", "さくらの冒険"),  # it can't be told here
+                ({"Config.exe": other, "Sakura.exe": other}, "Sakura.exe", "Sakura.exe", "Sakura"))):
+            folder = mv_game(self.tmp / str(number))
+            (folder / "Game.exe").unlink()
+            game, backend = detect.identify(put(folder, programs) / chosen)
+            self.assertEqual((backend, game.exe.name, game.app_name, game.title), (mv, own, app, "さくらの冒険"),
+                             f"{', '.join(programs)}; chosen: {chosen or 'the folder'}")
+
     def test_only_the_web_files(self):
         folder = put(self.tmp / "Moon Tale", {"index.html": "", "js/rpg_core.js": "", "data/System.json": "{broken"})
         game = mv.inspect(Source(folder))
@@ -217,11 +233,9 @@ class RuntimeTests(RuntimeCase):
     def check_the_cache(self):
         """Nothing is left there but the two apps. The second one, for test starts, has no icon in the Dock and nothing
         that macOS would check anew: it only has a link to the program of the first."""
-        self.assertEqual(sorted(p.relative_to(self.ctx.runtimes / "nwjs").as_posix() for p in
-                                (self.ctx.runtimes / "nwjs").rglob("*") if p.is_symlink() or p.is_file()),
-                         [f"{mv.VERSION}/{name}" for name in ("nwjs.app/Contents/Info.plist", "nwjs.app/Contents/MacOS/nwjs",
-                                                              "quiet.app/Contents/Info.plist", "quiet.app/Contents/MacOS/nwjs")])
         app, quiet = self.ctx.runtimes / mv.APP / "Contents", self.ctx.runtimes / mv.QUIET_APP / "Contents"
+        self.assertEqual({p for p in (self.ctx.runtimes / "nwjs").rglob("*") if p.is_symlink() or p.is_file()},
+                         {contents / name for contents in (app, quiet) for name in ("Info.plist", "MacOS/nwjs")})
         self.assertEqual(plistlib.loads((quiet / "Info.plist").read_bytes()),
                          dict(plistlib.loads((app / "Info.plist").read_bytes()), LSBackgroundOnly=True))
         self.assertFalse(os.readlink(quiet / "MacOS/nwjs").startswith("/"))  # it stays right when the cache is moved
@@ -394,13 +408,13 @@ exec sleep 30
         with mock.patch.object(mv, "boot", boot), test_pipeline.scripts_through_sh():
             report = convert.convert(folder, self.tmp / "out", test="quiet")
         check = report["checks"]["boot"]
-        self.assertEqual((check["state"], check["window"], report["checks"]["picture"]["state"]), ("passed", False, "passed"),
-                         report["checks"])
+        self.assertEqual((check["state"], check["window"], report["checks"]["picture"]["state"]),
+                         ("passed", False, "passed"), report["checks"])
         started = next(line for line in Path(check["console"]).read_text().splitlines() if line.startswith("started: "))
         self.assertEqual(started.split(" --"), [
-            f"started: {runtime.parent}/quiet.app/Contents/MacOS/nwjs {report['app']}/Contents/Resources/app.nw", "no-sandbox",
-            "disable-raf-throttling", "disable-backgrounding-occluded-windows", "disable-renderer-backgrounding", "headless",
-            "screen-info={1920x1080}",
+            f"started: {runtime.parent}/quiet.app/Contents/MacOS/nwjs {report['app']}/Contents/Resources/app.nw",
+            "no-sandbox", "disable-raf-throttling", "disable-backgrounding-occluded-windows",
+            "disable-renderer-backgrounding", "headless", "screen-info={1920x1080}",
             # the folder that NW.js would take by itself. In the headless mode it crashes without this switch
             "user-data-dir=Library/Application Support/Game Transfer/Profiles/さくらの冒険", "mute-audio",
             "disable-audio-output"])
@@ -533,7 +547,8 @@ PAGE_TEST = r"""
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const [script, app, scenario] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
-const listeners = {}, timers = [], frames = [], r = {alerts: []}, seen = [];  // seen: what the person at the Mac would notice
+const listeners = {}, timers = [], frames = [], r = {alerts: []};
+const seen = [];  // what the person at the Mac would notice
 let now = 0;
 const listen = (name, f) => (listeners[name] = listeners[name] || []).push(f);
 const fire = (name, event) => (listeners[name] || []).forEach(f => f(event || {}));
@@ -630,6 +645,7 @@ const scenarios = {
         global.box = {ErrorPrinter: {innerText: 'Loading Error\n\nFailed to load: img/x.png'}}; tick(100); tick(100);
         fire('error', {message: 'Uncaught x', filename: 'a.js', lineno: 3});
     },
+    window() { fire('load'); tick(100); tick(1000); },  // one without the engine
     noisy() {  // a game that tries everything
         const win = nw.Window.get(), tray = new nw.Tray({title: 'My Game'});
         win.setShowInTaskbar(true); win.enterKioskMode(); win.toggleKioskMode(); win.isKioskMode = true;
@@ -653,11 +669,11 @@ console.log(JSON.stringify(r));
 class PageScriptTests(Case):
     """rpgmaker_mv_page.js, in a page made of stand-ins."""
 
-    def page(self, scenario, testing="", saves=None):
+    def page(self, scenario, testing="", saves=None, engine="rpgmaker-mv"):
         saves = saves or self.tmp / "saves"
         app = put(self.tmp / "app", {"www/index.html": "", "package.json": {
             "window": {"title": "My Game"}, "game-transfer": {"saves": str(saves), "main": "www/index.html",
-                                                              "engine": "rpgmaker-mv", "lost": "Lost saves."}},
+                                                              "engine": engine, "lost": "Lost saves."}},
             **{f"game-transfer/{name}": text for name, text in mv._scripts()}})
         (self.tmp / "test.js").write_text(PAGE_TEST, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in ("APPDATA", "LOCALAPPDATA", "USERNAME")}
@@ -696,6 +712,16 @@ class PageScriptTests(Case):
             "page /www/index.html", "scene Scene_Boot", "scene Scene_Title", "picture of 7 bytes",
             "error Loading Error Failed to load: img/x.png", "script error Uncaught x (a.js:3)")])
         self.assertEqual((self.tmp / "home/game-transfer-picture.png").read_bytes(), b"picture")
+
+    def test_whose_picture_it_is(self):
+        """Our script runs in every window. A second one of an RPG Maker game must not take the place of what the engine
+        draws; other games have no scenes, there the picture with the most in it is kept."""
+        page, picture = "[game-transfer] page /www/index.html", "[game-transfer] picture of 7 bytes"
+        self.assertEqual(self.page("window", testing="1")[1], [page])
+        self.assertEqual(self.page("window", testing="1", engine="nwjs")[1], [page, picture])
+        put(self.tmp / "home", {"game-transfer-picture.png": b"more in it"})
+        self.assertEqual(self.page("window", testing="1", engine="nwjs")[1], [page])
+        self.assertEqual((self.tmp / "home/game-transfer-picture.png").read_bytes(), b"more in it")
 
     def test_a_start_without_a_window(self):
         r, messages = self.page("noisy", testing="quiet")
@@ -751,6 +777,7 @@ class RealEngineTests(Case):
                          report["checks"])
         self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in report["checks"]["boot"]["saved"]),
                          ["file1.rmmzsave", "note.txt"])
+        self.assertNotIn("not replaced: ", Path(report["checks"]["boot"]["console"]).read_text())  # by keepQuiet()
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]], check=True)
 
 

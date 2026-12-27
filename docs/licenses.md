@@ -6,7 +6,7 @@ An engineering inventory, not legal advice.
 |---|---|---|---|
 | Our code (`app/`, `converter/`, `scripts/`, `docs/`) | GPL 3.0, `LICENSE` | yes | the small scripts next to the game's own |
 | game-porter (`engines/unity/`) | MIT, notices in `engines/unity/LICENSE` and `THIRD_PARTY_NOTICES.txt` | yes, unchanged | see `engines/unity/docs/LICENSES.md` |
-| NW.js (Chromium, Node.js) | MIT, BSD and others; `credits.html` in it lists them | no, downloaded from nwjs.io | RPG Maker MV/MZ: yes |
+| NW.js (Chromium, Node.js) | MIT (NW.js, Node.js), BSD (Chromium), and those of the many parts they use. The download has no list of them: its `credits.html` is an empty sample page | no, downloaded from nwjs.io | RPG Maker MV/MZ: yes |
 | mkxp-z | GPL 2.0 or later; our build GPL 3.0 or later, because it contains OpenSSL | no, built from its source | RPG Maker XP/VX/VX Ace: yes |
 | EasyRPG Player | GPL 3.0 or later | no, downloaded from easyrpg.org | RPG Maker 2000/2003: yes |
 | EasyRPG's free RTP | CC BY 4.0, some files CC0 or OGA-BY (`AUTHORS.md` in it) | no, downloaded from its GitHub | RPG Maker 2000/2003 that rely on the RTP: yes |

@@ -157,8 +157,8 @@
     }
 
     // Without a window: the browser runs in a mode in which none gets on the screen. This is for what that mode leaves
-    // open: things that bring the program into the Dock, the menu bar or to the front, take keys away from other programs
-    // or wait for an answer that nobody can give.
+    // open: things that bring the program into the Dock, the menu bar or to the front, take keys away from other
+    // programs or wait for an answer that nobody can give.
     function keepQuiet() {
         var win = nw.Window.get(), open = nw.Window.open;
 
@@ -197,17 +197,17 @@
     if (process.env.GAME_TRANSFER_TEST === 'quiet') {
         keepQuiet();
     }
-    var scene = '', failed = '', timer = null, best = 0;
+    var scene = '', failed = '', timer = null, picture = path.join(os.homedir(), 'game-transfer-picture');
 
-    // The first second may be black (fading in, still loading): the picture with the most in it is kept.
+    // The first second may be black (fading in, still loading): the picture with the most in it is kept, also when a
+    // game has several windows, in which this script runs as well.
     function takePictures() {
         timer = timer || setInterval(function () {
             nw.Window.get().capturePage(function (data) {
-                var file = path.join(os.homedir(), 'game-transfer-picture');
-                if (data.length > best) {
-                    best = data.length;
-                    fs.writeFileSync(file + '.part', data);  // the test may end while this is written
-                    fs.renameSync(file + '.part', file + '.png');
+                var kept = fs.statSync(picture + '.png', {throwIfNoEntry: false});
+                if (!kept || data.length > kept.size) {
+                    fs.writeFileSync(picture + '.part', data);  // the test may end while this is written
+                    fs.renameSync(picture + '.part', picture + '.png');
                     report('picture of ' + data.length + ' bytes');
                 }
             }, {format: 'png', datatype: 'buffer'});
@@ -240,7 +240,8 @@
     window.addEventListener('load', function () {
         report('page ' + location.pathname);
         setInterval(look, 100);
-        if (!window.SceneManager) {  // not RPG Maker: there are no scenes to wait for
+        // Other games have no scenes to wait for. In one of RPG Maker a window without them is a second one.
+        if (settings.engine === 'nwjs') {
             takePictures();
         }
     });

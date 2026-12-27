@@ -20,6 +20,7 @@ from .. import saves as save_folders
 from ..language import translate
 from ..model import BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError
 from ..paths import runtimes_dir
+from ..pe import opened
 
 ID, NAME, ALSO = "rpgmaker-mv", "RPG Maker MV/MZ", ("rpgmaker-mz", "nwjs")
 
@@ -59,6 +60,7 @@ RUNTIME_FILES = {"credits.html", "debug.log", "icudtl.dat", "locales", "nacl_irt
                  "swiftshader", "v8_context_snapshot.bin", "vk_swiftshader_icd.json"}
 RUNTIME_TYPES = {".exe", ".dll"}
 RUNTIME_SIGNS = ("nw.dll", "nw.exe", "nw.pak", "nw_100_percent.pak")
+PROGRAM_SIGNS = ("nw_elf.dll", "ffmpegsumo.dll")  # DLLs of its program, whatever that is called: from 0.13 on, before
 HELPERS = {"nwjc", "notification_helper", "chromedriver", "payload", "crashpad_handler"}
 JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx", ".git", ".svn", ".vscode", ".idea"}
 
@@ -141,10 +143,7 @@ def _game(source, root, manifest, page, core, system):
     window = manifest.get("window") if isinstance(manifest.get("window"), dict) else {}
     texts = [system.get("gameTitle"), window.get("title"), manifest.get("product_string")]
     title = next((t.strip() for t in texts if isinstance(t, str) and t.strip()), None)
-    programs = (source if source.is_file or root != source.folder.parent else Source(root)).programs()
-    programs = [p for p in programs if p.stem.lower() not in HELPERS]
-    exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else \
-        next((p for p in programs if p.name.lower() == "game.exe"), programs[0] if programs else None)
+    exe = _program(source, root)
     file, engine, name = core or (None, "nwjs", "NW.js")
     version = None
     if file:
@@ -162,6 +161,23 @@ def _game(source, root, manifest, page, core, system):
         game.problems.append("The game's program code was compiled for one exact Windows version of NW.js. No Mac version "
                              "can run it.")
     return game
+
+
+def _program(source, root):
+    """The game's own program, from which the app may get its name and icon. A launcher or a program for the settings
+    may lie beside it, and may be the chosen one."""
+    def order(exe):
+        return not _is_nwjs(exe), not os.path.samefile(exe, source.path), exe.name.lower() != "game.exe"
+    programs = Source(root if root == source.folder.parent else source.folder).programs()
+    return min((p for p in programs if p.stem.lower() not in HELPERS), key=order, default=None)
+
+
+def _is_nwjs(exe):
+    program = opened(exe)
+    if not program:
+        return False
+    with program:
+        return not program.imports().isdisjoint(PROGRAM_SIGNS)
 
 
 def _text(path, limit):

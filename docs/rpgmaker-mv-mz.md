@@ -38,6 +38,9 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 - A `package.json` that people edited may have a byte order mark or a comma too many. `_json` accepts both.
 - The start page may have options (`index.html?test`). They are kept.
 - The user may choose `Game.exe`, the game's folder, or `www`. All lead to the same game (`_roots`).
+- **Other programs in the folder** (a launcher, one for the settings): the app gets its name and icon from NW.js's own
+  program (`_program`). That one uses `nw_elf.dll` (NW.js 0.13 on) or `ffmpegsumo.dll` (before), whatever it is called.
+  When another one was chosen, the game is still the one whose files lie around it.
 - **Not ours**: Electron (`resources/app.asar`), plain web pages, a page that lies outside the game's folder.
 - **Impossible**: `evalNWBin`. That is program code compiled for one exact NW.js on one processor.
 
@@ -55,8 +58,15 @@ NW.js **0.123.0**, `osx-arm64`: Chromium 160.0.8195.45, Node.js 26.12.1, needs m
 - It is the "normal" build, without developer tools ("SDK").
 - An app has 440 MB, of which the engine is nearly all. As APFS clones, several apps share that space.
 
-`prepare()` takes the browser's duties out of Info.plist (`BROWSER_KEYS`). With them every converted game would offer to
-open web pages, PDFs and pictures. `AppBuilder.info` can only add entries, so it happens once, in the cache.
+`prepare()` puts it into the cache and changes it there, once:
+
+- The browser's duties go out of Info.plist (`BROWSER_KEYS`). With them every converted game would offer to open web
+  pages, PDFs and pictures. `AppBuilder.info` can only add entries.
+- macOS's mark for downloads is removed, because this copy is started itself (`play`, the quiet test start).
+- `quiet.app` is made beside it, for test starts [without a window](#without-a-window). An older cache gets it, too.
+
+Everything is made in a folder with a name of its own and renamed at the end. So two conversions at the same time never
+see half a program, and don't delete each other's download.
 
 **To change the version**: `VERSION`, `SHA256`, `SIZE`, `MACOS`; compare the file list of the Windows zip with
 `RUNTIME_FILES`; then run the tests with the real engine (they are skipped otherwise):
@@ -64,6 +74,9 @@ open web pages, PDFs and pictures. `AppBuilder.info` can only add entries, so it
 ```sh
 GAMETRANSFER_TEST_RUNTIMES=$PWD/tools/runtimes /usr/bin/python3 converter/tests/run.py rpgmaker_mv
 ```
+
+That test shows no window. But read again how the new version's headless mode hides its windows
+([below](#without-a-window)), and expect macOS's window "Verifying…" once, for the new program.
 
 ### package.json
 
@@ -126,19 +139,83 @@ limited and not the steps, so a plugin that fast-forwards isn't slowed down more
 
 ## The test start
 
-With `GAME_TRANSFER_TEST=1` (only `boot.py` sets it) `page.js` writes to stdout:
+With `GAME_TRANSFER_TEST` (only `boot.py` sets it: `1`, or `quiet` for a start without a window) `page.js` writes to
+stdout:
 
 ```
 [game-transfer] page /www/index.html
 [game-transfer] scene Scene_Title                     any scene after Scene_Boot: passed (other NW.js games: the page)
 [game-transfer] error Loading Error Failed to load: ...    the engine's own error box: failed
 [game-transfer] script error ...                      only a note, games live with some of these
+[game-transfer] message: ...                          without a window: the text of an alert(), confirm() or prompt()
 [game-transfer] picture of 132682 bytes               the largest of one picture per second
 ```
 
-In a normal start it writes nothing and takes no picture. These messages of Chromium are harmless:
-`dock_plist is not an NSDictionary`, `SetApplicationIsDaemon`, `Cannot open '.../app.nw'` (only in `run`),
-`Buffer() is deprecated`.
+In a normal start it writes nothing and takes no picture. The script runs in every window: in RPG Maker's games only the
+one with the engine is pictured, in others the picture with the most in it is kept. These messages of Chromium are
+harmless: `dock_plist is not an NSDictionary`, `SetApplicationIsDaemon`, `Cannot open '.../app.nw'` (in `run` and
+without a window), `Buffer() is deprecated`.
+
+### Without a window
+
+The start that is tried first (`_quiet`) uses **Chromium's headless mode**: the same engine and the same files of the
+converted app. The game notices next to nothing: its page is visible and has the focus (MZ stands still without it), the
+clock makes 60 steps a second, videos play to their end. Only `navigator.userAgent` says "HeadlessChrome" (read in the
+source). Pictures of the page come out, so the check of the first screen works as well.
+
+| What | Why |
+|---|---|
+| `--headless` | NW.js makes its windows, but they never get on the screen: Chromium replaces the functions of `NSWindow` that would bring them there, and only pretends that they are visible, in front or full screen (`native_widget_mac_nswindow_headless.mm`). They are windows for macOS all the same, so NW.js needs the window server, and `screen` stays True: the profile doesn't protect against a window here, Chromium does. |
+| `quiet.app` in the cache is started, with the converted app's `app.nw` as argument | no icon in the Dock, and nothing new for macOS to check: see below |
+| `--user-data-dir=...` | the folder that NW.js takes by itself. Without the switch the headless mode asks for the game's name before `package.json` was read, and crashes. |
+| `--screen-info={1920x1080}` | the game would see a screen of 800×600 |
+| `--mute-audio`, `--disable-audio-output` | no sound device is opened. The clock of an `AudioContext` runs all the same. |
+| `keepQuiet()` in `page.js` | what the headless mode leaves open does nothing: Dock entry, kiosk mode, icons in the menu bar (`nw.Tray`), global keys, notifications. `alert`, `confirm` and `prompt` answer at once: nobody could click them away. |
+
+**Games without a quiet start**: `kiosk` or `show_in_taskbar: false` in `package.json`, or a script as `main`. NW.js
+does what they ask for before `page.js` runs. The `package.json` that RPG Maker writes has none of these.
+
+**What it doesn't prove.** The app's own copy of NW.js isn't started, only its signature is checked
+(`codesign --verify --deep --strict`). Its files come from the same cache, but the app has another Info.plist, another
+name and a new signature, and macOS checks it when the user opens it for the first time. Nor does it show the window
+itself: its size and place, full screen, the menu. For all that the app has to be opened, which shows a window. A
+failure isn't final either: `--test auto` then starts the app itself, with a window.
+
+**No icon in the Dock.** macOS decides that by the Info.plist of the .app whose path is started, before the program
+runs. The headless mode makes NW.js a program in the background, but only 28 ms after its start, and `nwjs.app` had its
+icon in the Dock for half a second. `quiet.app` has the same Info.plist plus `LSBackgroundOnly`, and in place of the
+program **a link** to that of `nwjs.app`. NW.js follows the link to its other files; therefore a test start may read the
+whole folder of the two (`boot.ENGINE`).
+
+**A link and not a copy, and not the converted app**, because macOS checks every new program at its first start: it asks
+Apple about it and looks through its files. When that takes more than two seconds, it opens a window at the end
+("Verifying…") and closes it 10 to 50 ms later. In that time the window has the keyboard. Counted in macOS's log over
+four hours of our tests, with 76 of these windows (47 of them could be matched to a check):
+
+| The check took | Checks | With a window |
+|---|---|---|
+| less than 1.95 s | 2926 | 0 |
+| 1.95 to 2.05 s | 5 | 3 |
+| 2.05 to 2.5 s | 19 | 15 |
+| 2.5 to 3 s | 11 | 8 |
+| more than 3 s | 44 | 21 |
+
+A program with NW.js has 400 MB; its check takes 1.8 to 4.8 s, and 23 of 32 showed the window. A valid signature doesn't
+help. But macOS remembers what it has checked: `nwjs.app` in the cache was checked at its first start and never again in
+more than ten later ones, neither through the link. Every copy, also an APFS clone, is a new program. So on a Mac this
+happens once for the cache, and once for each converted app when its user opens it.
+
+**To see whether something was shown**, without a look at the screen (then others would have seen it, too):
+
+```sh
+/usr/bin/log show --last 10m --style compact --predicate '(process == "Dock" AND eventMessage CONTAINS "Inserting tile")
+  OR (process == "launchservicesd" AND (eventMessage CONTAINS "CHECKIN" OR eventMessage CONTAINS "SETFRONT"))
+  OR (process == "syspolicyd" AND eventMessage CONTAINS "GK performScan")
+  OR (process == "CoreServicesUIAgent" AND eventMessage CONTAINS "ProgressForInfo")'
+```
+
+An icon in the Dock; a program that became an app; one that came to the front; a check of a new program; the window
+"Verifying…". `CGWindowListCopyWindowInfo` (on-screen windows only) tells the same for windows while a program runs.
 
 ## Media and add-ons
 
@@ -168,6 +245,9 @@ put in their place: what a plugin does without its file is up to the plugin.
 - **MV calls the Mac's menu "Game"** unless there is a menu already; other games would say "nwjs". `page.js` makes one
   with the title.
 - **`dl.nwjs.io` answers with a redirect** to another host. Follow it, the checksum decides.
+- **`LSUIElement` in Info.plist breaks NW.js**: it takes itself for one of its helper programs then (read in the source,
+  not tried). `LSBackgroundOnly` keeps it out of the Dock and works.
+- **The profile can't keep NW.js out of the Dock.** Without `com.apple.coreservices.launchservicesd` it ends at once.
 - **`が` is one character or two** in a file's name, depending on the disk or archive it came from. APFS finds the file
   either way, but texts differ: `files.js` compares paths in one form (NFC).
 
@@ -205,12 +285,25 @@ prove that MZ's engine runs.
 **Other NW.js games**: a sample of our own: `localStorage`, IndexedDB and files survive a restart and a move of the
 saves.
 
+**Test starts without a window** (`convert --test quiet`), of samples of our own. A second program asked macOS about
+every 6 ms (0.13 s at the longest) for windows on the screen, the app in front, icons in the Dock and sound, and macOS's
+log was read afterwards. Nothing was shown, nothing was played, and macOS checked no program anew:
+
+- the MV sample: passed; the picture is its complete title screen;
+- the MV sample without its title picture: failed, with the engine's message ("Loading Error Failed to load: ...");
+- a page that goes on only while it has the focus, as MZ does: passed, 60 steps a second, a video plays to its end. It
+  then called everything that could be noticed: show, focus, attention, full screen, maximize, kiosk mode, Dock entry,
+  menu bar icon, notification, global key, message boxes, second windows;
+- the other NW.js game: passed; its data is written, a video plays to its end;
+- the test with the real engine (`RealEngineTests`).
+
 **Only recognised, not started**: `ShrLeeKNsword/strange_sea_before` (MZ 1.0.0, encrypted) and `unacro/rpgmaker-mz-demo`
 (MZ 1.8.0), both from GitHub. Of all three projects only `package.json` and the saves would be left out. Their licenses
 may not cover RPG Maker's own files.
 
-**Not tested**: a real game played by a person; MZ's engine; MV before 1.6.1 (its save path and speed were only
-imitated); full screen; gamepads; a real keyboard; Steam games; an app sent to another Mac; macOS versions before 26.
+**Not tested**: a real game played by a person; a test start without a window of a real game; MZ's engine; MV before
+1.6.1 (its save path and speed were only imitated); full screen; gamepads; a real keyboard; Steam games; an app sent to
+another Mac; macOS versions before 26.
 
 ### The MV sample, to make it again
 
@@ -225,7 +318,8 @@ It isn't in the repository, and its scripts were throwaway tools.
   (`SceneManager._scene`), walks with `Input._currentState.right = true`, sends `KeyboardEvent`s, writes what it sees to
   `process.stdout`, and ends with `SceneManager.exit()`.
 - **Windows side**: `package.json` and small files with the names of NW.js's own beside `www/`.
-- **A start like in Finder, but with an own home and with the output in a file**:
+- **A start like in Finder, but with an own home and with the output in a file.** It shows a window and plays sound:
+  only when the user has said yes to it.
 
 ```sh
 : > /tmp/log; open -n -g --env HOME=$H --env CFFIXED_USER_HOME=$H --env MY_STEPS=... --stdout /tmp/log --stderr /tmp/log "<app>"
@@ -233,7 +327,8 @@ It isn't in the repository, and its scripts were throwaway tools.
 
 ## To call it supported
 
-1. `./game-transfer convert <game> output`: the test start and the picture have to pass.
-2. Open the app in Finder. Title music, a map, a battle, a video; save, quit, load. Full screen (F4) and a gamepad.
-3. `./game-transfer play <game>` finds the same saves.
+1. `./game-transfer convert --test quiet <game> output`: the test start and the picture have to pass.
+2. The user, or with the user's yes (it shows a window and plays sound): open the app in Finder. Title music, a map, a
+   battle, a video; save, quit, load. Full screen (F4) and a gamepad.
+3. The same for `./game-transfer play <game>`: it finds the same saves.
 4. Add the engine to `PLAYED` in `rpgmaker_mv.py` and to the table in README.md. MV and MZ separately.
