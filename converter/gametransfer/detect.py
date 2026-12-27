@@ -107,7 +107,7 @@ def _check_folders(folder, facts):
     """Some programs for Windows write "www\\data\\Map001.json" into an archive. Finder makes one file of that, right in
     the game's folder. (A game that was played on this Mac before may have left one or two such files.) In a garbled
     name it can be the half of a character: 表 is ï\\ there."""
-    wrong = [name for name in Source.names(folder) if "\\" in ESCAPED.sub("", filenames.right_name(name, facts))]
+    wrong = [name for name in Source.names(folder) if "\\" in ESCAPED.sub("", filenames.place(name, facts))]
     wrong = [name for name in wrong if not os.path.isdir(folder / name.split("\\")[0])]
     if len(wrong) > 2:
         raise InputError(f"The files of this game aren't in their folders: one is called {wrong[0]}. The program that "

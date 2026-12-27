@@ -212,9 +212,9 @@ def _files(folder):
 
 
 def _has(have, folder, name):
-    """Is the file there? A few games name files of another folder: "../Picture/Night" in Battle."""
-    place, _, name = posixpath.normpath(f"{folder}/{name}").rpartition("/")
-    return plain(name) in have.get(place.lower(), ())
+    """Is the file there? A few games name files of another folder: "../Picture/Night" in Battle. For the player a
+    backslash ends a folder's name, too."""
+    return plain(posixpath.normpath(f"{folder}/{name}".replace("\\", "/"))) in have
 
 
 # ---- which code page -------------------------------------------------------------------------------------------------
@@ -363,13 +363,14 @@ def _look_into(game, db, places, first, setup, maps):
     facts["settled"] = filenames.settle(said, odd, facts) if codec else {}
     own = game.exe.stem if game.exe and game.exe.stem.lower() != "rpg_rt" else game.folder.name
     game.title = filenames.title(title, codec or likely_code_page([title])) or right_name(own, facts)
-    names_right = {place: {name: right_name(name, facts) for name in stems} for place, stems in files.items()}
-    facts["names_garbled"] = any(old != new for stems in names_right.values() for old, new in stems.items())
+    facts["halves"] = packed not in (None, *EAST_ASIA)
+    placed = [(folder, name, filenames.place(name, facts)) for folder, stems in files.items() for name in stems]
+    facts["names_garbled"] = any(old != new for _folder, old, new in placed)
     facts["names_left"] = filenames.left(odd, facts)
     # A game from Japan with English texts, and files whose names are still right: it would look for Šî–{.png now
     facts["translated"] = facts["names_garbled"] and packed != read_as and filenames.language(odd) == read_as
     facts.update(_missing(db, system, heads, names, codec or "cp1252", setup.get("fullpackageflag") == b"1",
-                          {place: set(map(plain, stems.values())) for place, stems in names_right.items()}))
+                          {plain(f"{folder}/{name}") for folder, _old, name in placed}))
     if first in gone:
         game.problems.append(f"The map that the game begins on (Map{first:04}.lmu) is missing or damaged, so this copy "
                              "of the game isn't complete. Unpack or download the game again.")

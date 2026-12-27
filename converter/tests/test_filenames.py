@@ -276,6 +276,20 @@ class NameTests(Files):
         self.assertEqual((folder / "カモメ.png").read_text(encoding="utf-8"), "カモメ.png")  # not overwritten
         filenames.put_right(folder, {})  # a game of an engine that doesn't look at names
 
+    def test_halves_that_are_folders(self):
+        """In a translated game a backslash can be the half of a Japanese character. What it makes stays in the copy."""
+        facts = {"code_page": "cp1252", "names_read_as": "cp1252", "names_garbled": True, "halves": True}
+        for name, right in (("”\\—Í•\\.png", "”/—Í•.png"), ("•\\.png", "•.png"), ("Picture\\a.png", "Picture\\a.png"),
+                            ("•\\..\\..\\a", "•/..\\..\\a"), ("•\\..•\\a", "•/..•/a"), ("•\\..", "•\\.."), ("2.•\\", "2.•")):
+            self.assertEqual(filenames.place(name, facts), right)
+            self.assertEqual(filenames.place(name, {**facts, "halves": False}), name)
+        folder = self.put("game", ["Title/”\\a.png", "Title/•\\b.png", "Title/ƒ\\c.png", "Title/•"])
+        (self.tmp / "elsewhere").mkdir()
+        (folder / "Title/ƒ").symlink_to(self.tmp / "elsewhere")
+        filenames.put_right(folder, facts)
+        self.assertEqual(self.names(folder), {"Title/”/a.png", "Title/•\\b.png", "Title/ƒ\\c.png", "Title/•"})
+        self.assertEqual(list((self.tmp / "elsewhere").iterdir()), [])
+
     def test_names_for_people(self):
         facts = self.look([garbled(name) for name in self.NAMES])
         self.assertEqual(filenames.readable(garbled("灯台守"), facts), "灯台守")

@@ -12,6 +12,7 @@ What a backend puts into a game's facts:
     names_unclear   the names that change, when they are too few to be sure: in the copy these files have both names
     names_left      the garbled names that can't be put right
     translated      whether the names are right, but not the ones that a translated game looks for
+    halves          whether a name can have half a character that is a backslash, and the engine takes it for a folder
 """
 import os
 import re
@@ -320,6 +321,18 @@ def right_name(name, facts):
     return name if plain(better, "NFC") == plain(form, "NFC") else better
 
 
+def place(name, facts):
+    """The right name, with the folders that it needs. A translated game asks for 能力表 as an English PC reads it, which
+    is ”\\—Í•\\: the second half of 能 and 表 is a backslash there. The engine looks for —Í• in the folder ”."""
+    better = right_name(name, facts)
+    if not facts.get("halves") or "\\" not in better:
+        return better
+    stem, kind = re.fullmatch(r"(.*?)(\.[^.\\]*)?", better, re.S).groups("")  # the end isn't one if a folder is in it
+    parts = re.split(r"(?<=[^\0-\x7f])\\", stem)
+    parts = parts[:-1] if not parts[-1] else parts
+    return better if {"", ".", ".."} & set(parts) else "/".join(parts) + kind
+
+
 def readable(name, facts):
     """The name of a program or a folder as a person can read it; "" when it is garbled and can't be put right."""
     if not name or not _is_garbled(name):
@@ -338,10 +351,22 @@ def put_right(folder, facts):
     space, and a wrong name that nobody asks for does no harm."""
     for top, folders, names in os.walk(folder, topdown=False) if wrong(facts) else ():
         for name in folders + names:
-            better = right_name(name, facts)
-            if better != name and not os.path.lexists(os.path.join(top, better)):
-                _either(os.rename if facts["names_garbled"] else clone,
-                        os.path.join(top, name), os.path.join(top, better))
+            better = place(name, facts)
+            target = os.path.join(top, better)
+            if better != name and not os.path.lexists(target) and _made(top, better.split("/")[:-1]):
+                _either(os.rename if facts["names_garbled"] else clone, os.path.join(top, name), target)
+
+
+def _made(top, folders):
+    """Make folders in one another, unless a file or a link has such a name: that could lead out of the copy."""
+    for folder in folders:
+        top = os.path.join(top, folder)
+        if os.path.islink(top) or not os.path.isdir(top):
+            try:
+                os.mkdir(top)
+            except FileExistsError:
+                return False
+    return True
 
 
 def odd(folder):

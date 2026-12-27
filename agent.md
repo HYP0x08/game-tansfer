@@ -146,6 +146,8 @@ More in `docs/file-names.md`.
 - **Signs say nothing about a language**: ① Ⅱ ♥ ² and emoji are in names everywhere. Counted as "no word", they made
   intact Japanese music (`ボス①.ogg`) Chinese.
 - **Windows packs names in MS-DOS's code page in Europe** (850, 852, 866), while the game's data is in the one of Windows.
+- **A backslash can be the half of a character, and a folder at the same time**: a Japanese game with English texts asks
+  for 能力表 as `”\—Í•\`, and EasyRPG Player looks for `—Í•` in the folder `”`. Test names with 表, ソ, 能 and 十.
 - **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
 - **The same bytes are a title in several languages.** The letter in the library's name (`RGSS104J.dll`) is no proof:
   most Chinese games for RPG Maker XP were made with the Japanese one. Everyday characters tell the languages apart,

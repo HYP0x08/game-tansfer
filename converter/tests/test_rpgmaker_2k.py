@@ -37,6 +37,9 @@ TALK = {"cp932": ("ここはどこ……？", "「誰もいないようだ」", 
         "cp950": ("這裡是哪裡……？", "「好像沒有人。」", "門上了鎖，打不開。", "天亮了，得快點走。"),
         "cp949": ("여기는 어디지……?", "「아무도 없는 것 같다…」", "문이 잠겨 있다…", "벌써 아침인가? 서두르자~")}
 
+# What people say in a game that was translated into English, as make() takes it together with Japanese names
+TRANSLATED = [line.encode("cp1252").decode("latin-1") for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
+
 
 # ---- making games ---------------------------------------------------------------------------------------------------
 def number(n):
@@ -498,8 +501,7 @@ class FileNameTests(Base):
         """With English texts the player looks for what they are on an English PC, control characters and all."""
         first = ("森の塔", "主人公～1", "基本", "タイトル")
         names = [name.encode("cp932").decode("latin-1") for name in first]
-        said = [line.encode("cp1252").decode("latin-1") for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
-        folder = self.make(names=names, have="all", code_page="latin-1", said=said)
+        folder = self.make(names=names, have="all", code_page="latin-1", said=TRANSLATED)
         for wrong, right in zip(names, first):
             path = next(folder.rglob(f"{wrong}.png"))
             path.rename(path.parent / f"{right}.png")
@@ -510,6 +512,25 @@ class FileNameTests(Base):
         rm._copy(game, self.tmp / "copy")
         self.assertEqual({Path(name).stem for name in self.files(self.tmp / "copy") if name.endswith(".png")},
                          {"\x90X‚Ì“ƒ", "Žå\x90lŒö\x81`1", "Šî–{", "ƒ^ƒCƒgƒ‹"})
+
+    def test_a_translated_game_with_the_half_of_a_character_that_is_a_backslash(self):
+        """能, 表, ソ and 十 have one. The player looks for what is after it in a folder with the name before it."""
+        first = ("能力表", "表ソフト", "十字架", "ソフト")
+        names = [name.encode("cp932").decode("latin-1") for name in first]
+        for read_as, message in (("cp932", "The game was translated"), ("mac_roman", "has garbled some")):
+            folder = self.make(read_as, names=names, have="all", code_page="latin-1", said=TRANSLATED)
+            for path in list(folder.rglob("*.png")):
+                path.rename(path.parent / (path.stem.encode("latin-1").decode(read_as) + ".png"))
+            for name in ("操作表.txt", "ソフト.txt", "能力.txt", "予告.txt"):  # they don't look like lost folders
+                (folder / name.encode("cp932").decode(read_as)).write_text("")
+            game, _backend = detect.identify(folder)
+            self.assertEqual((game.facts["encoding"], game.facts["missing"]), (rm.CODE_PAGES["cp1252"], []))
+            self.assertIn(message, self.needs(game)["names"].summary)
+            rm._copy(game, self.tmp / f"copy {read_as}")
+            self.assertEqual({name for name in self.files(self.tmp / f"copy {read_as}") if name.endswith(".png")},
+                             {"Title/”/—Í•.png", "System/•/ƒ/ƒtƒg.png", "ChipSet/\x8f/Žš‰Ë.png", "ChipSet/ƒ/ƒtƒg.png"})
+            (folder / "Title" / f"{first[0].encode('cp932').decode(read_as)}.png").unlink()
+            self.assertEqual(len(self.look(folder).facts["missing"]), 1)
 
     def test_the_code_page_that_the_game_names_itself(self):
         folder = self.make(names=NAMES, have="all", code_page="cp932")
@@ -919,13 +940,13 @@ class RealPlayerTests(Base):
         self.assertNotIn("Image not found", log)
 
     def test_names_in_a_translated_game(self):
-        """It finds pictures whose names have control characters: those that a Western PC makes of Japanese ones."""
-        said = [line.encode("cp1252").decode("latin-1") for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
-        first = ("森の塔", "主人公～1", "基本", "タイトル")
+        """It finds the pictures under the names that a Western PC makes of Japanese ones: in a folder where the half of a
+        character is a backslash."""
+        first = ("能力表", "表ソフト", "基本", "タイトル")  # 能, 表 and ソ have the byte of a backslash
         folder = self.make(names=[name.encode("cp932").decode("latin-1") for name in first], have="all",
-                           code_page="latin-1", said=said, exe=None)
+                           code_page="latin-1", said=TRANSLATED, exe=None)
         for path in list(folder.rglob("*.png")):
-            path.rename(path.parent / path.name.encode("latin-1").decode("cp932"))
+            path.rename(path.parent / f"{path.stem.encode('latin-1').decode('cp932')}.png")
         (self.tmp / "data").mkdir()
         (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
         events = []
