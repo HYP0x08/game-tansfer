@@ -98,7 +98,7 @@ struct ResultCollector {
         if cancelled && isPlay {  // the converter says whether the game had started already
             let said = done?.headline ?? ""
             return ConversionResult(outcome: .cancelled, headline: said.isEmpty ? String(localized: "The game was closed.") : said,
-                                    message: "", exitCode: code)
+                                    message: "", whatToKnow: warnings, exitCode: code)
         }
         // "built": the cancel came too late, and the app is there. Otherwise a done event means that the converter stopped
         // cleanly; without one it had to be forced, or it hadn't begun yet.

@@ -430,7 +430,9 @@ final class AppModel: ObservableObject {
 
     private func finish(_ result: ConversionResult, _ job: ConverterJob) {
         flushLog()
-        let closed = String(localized: "“\(title)” was closed.")
+        // With what the converter has said meanwhile, but the row of the saves says its part itself.
+        let closed = ([String(localized: "“\(title)” was closed.")] + result.whatToKnow.filter { $0 != saves?.message })
+            .joined(separator: "\n")
         switch result.outcome {
         case .cancelled where job.isPlay:
             notice = gameIsRunning ? closed : String(localized: "Stopped before the game started.")

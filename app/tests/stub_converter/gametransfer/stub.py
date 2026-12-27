@@ -9,6 +9,7 @@ from pathlib import Path
 
 APP_NAME = "Stub Game"
 NORMAL = "~/Library/Application Support/Game Transfer/Saves/" + APP_NAME
+LEFT_OUT = "The saves of the Windows game (1 save file) aren't used, because the save folder has files already."
 ENVIRONMENT = ("PATH", "PYTHONUNBUFFERED", "PYTHONIOENCODING", "PYTHONDONTWRITEBYTECODE", "PYTHONNOUSERSITE", "PYTHONPATH",
                "PYTHONHOME", "GAMETRANSFER_DATA_DIR", "GAMEPORT_DATA_DIR", "GAMETRANSFER_LANG", "GAMETRANSFER_TEST")
 
@@ -59,14 +60,16 @@ def _state():
 
 
 def look():
-    """The `saves` object, as gametransfer.saves.look() makes it."""
+    """The `saves` object, as gametransfer.saves.look() makes it. While there is a file $GAMETRANSFER_STUB_DIR/left-out, the
+    Windows game has saves that aren't used."""
     state = _state()
     where = state["custom"] or os.path.expanduser(NORMAL)
     gone = "Not Connected" in where or (bool(state["custom"]) and (folder() / "disk-gone").exists())
+    others = {"other_saves": "/Games/Stub Game", "message": LEFT_OUT} if folder() and (folder() / "left-out").exists() else {}
     return {"folder": NORMAL, "location": where, "custom": bool(state["custom"]), "exists": not gone, "reachable": not gone,
             "readable": True, "files": 0 if gone else state["files"],
             "problem": f"The saves are in {where}, which can't be reached now. Connect that disk, or go back to the normal "
-                       "place." if gone else None}
+                       "place." if gone else None, **others}
 
 
 def answer(message, moved=0, kept_aside=None, other_saves=None):

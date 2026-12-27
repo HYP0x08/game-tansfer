@@ -2,6 +2,7 @@
 
   played       (default) the game ends by itself after a second
   long         the game runs until it is stopped
+  told         the same, and there is something to say before the game and after it
   slow         getting ready takes long, for cancelling before the game starts
   unsupported  the game can't be played this way
   failed       the game closes right after it was started
@@ -42,8 +43,11 @@ def play(args, playing):
         raise RuntimeError("stub crash before any done event")
     if stub.option(args, "--saves"):
         print(stub.move(stub.option(args, "--saves"))["message"], file=sys.stderr)
+    if MODE == "told":
+        emit(event="warning", message=stub.LEFT_OUT)
+        emit(event="warning", message="Those in www/save weren't taken.")
     emit(event="stage", stage="start", message="Starting the game", progress=0.95)
-    game = subprocess.Popen(["/bin/sleep", "60" if MODE == "long" else "0.1" if MODE == "failed" else "1"],
+    game = subprocess.Popen(["/bin/sleep", "60" if MODE in ("long", "told") else "0.1" if MODE == "failed" else "1"],
                             start_new_session=True)
     try:
         if stub.folder():
@@ -55,6 +59,8 @@ def play(args, playing):
         if game.poll() is None:
             game.terminate()
             game.wait()
+        if MODE == "told":
+            emit(event="warning", message="The game has written files beside its program.")
     if MODE == "failed":
         return done("failed", "The game closed right after it was started.", "ERROR: Couldn't open the game's data.")
     return done("played", "The game has ended.")

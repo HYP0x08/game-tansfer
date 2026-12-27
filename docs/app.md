@@ -59,7 +59,9 @@ It shows what the converter answers, so a new backend needs no change here.
   and the tests need `quiet` in there to count. Settings key: `testStart`; where that is missing, an older `bootTest`
   that was switched off still means off. Only `window` announces a window for sure. When one opens after all, the
   converter's stage message says so.
-- **Playing** ends on the setup screen with a line of text. Only a problem gets the result screen.
+- **Playing** ends on the setup screen with a line of text. Below it stands what the converter has said meanwhile
+  (`warning`), for example which files the game has written beside its program; but not what the row of the saves says as
+  well. Only a problem gets the result screen.
 - **Cancel**: the app knows that it asked for it, so a game that was cancelled before it started is no error, although
   the converter answers `failed`. A cancel that comes too late changes nothing: the answer is `built`, and the result is
   shown (`ResultCollector`). Unfinished files are only mentioned when there was no answer although the converter had

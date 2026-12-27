@@ -324,6 +324,23 @@ enum UISnapshots {
         check("ui-game-ended", model.notice == "“Stub Game” was closed." && model.result == nil, model.notice ?? "no notice")
         settle(model)
 
+        // What the converter says around the game is shown, but only once: the row of the saves has its own part.
+        let leftOut = "\(stub)/left-out"
+        FileManager.default.createFile(atPath: leftOut, contents: nil)
+        choose(model, game, "ready")
+        mode(play: "told")
+        model.play()
+        wait { model.gameIsRunning }
+        model.stop()
+        wait(8) { model.screen == .setup }
+        settle(model)
+        let row = model.saves?.message ?? ""
+        check("ui-game-told", row.contains("aren't used") && model.notice == "“Stub Game” was closed.\nThose in www/save weren't taken.\n"
+                  + "The game has written files beside its program.", "\(model.notice ?? "no notice"); the saves: \(row)")
+        render(SetupView(model: model), "3-setup-after-playing", height: 660)
+        try? FileManager.default.removeItem(atPath: leftOut)
+        choose(model, game, "ready")
+
         mode(play: "slow")
         model.play()
         wait { model.progress > 0 }
