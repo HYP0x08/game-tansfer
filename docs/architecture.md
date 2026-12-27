@@ -56,6 +56,9 @@ Things that are easy to miss:
   made when it finds a problem (`sure`: not even then). `mute_args` and `mute_env` make every check silent; they must
   not be in `args`, or the test mode would be silent, too. With `engine` (a path in the runtimes cache) the engine's own
   `.app` is started with the converted game's files, in place of the app's copy of it. `docs/mac-app.md` has the details.
+- Programs that unpack old archives garble file names. An engine whose games name their files in their data calls
+  `filenames.look()` in `inspect`, `need()` in `needs`, and `put_right()` for the copy in `build` and `run`:
+  [file-names.md](file-names.md).
 - A backend that does everything itself (Unity) has `preflight(game)` and `convert(game, output, emit, log, ...)`
   instead of `prepare`, `build` and `boot`.
 
