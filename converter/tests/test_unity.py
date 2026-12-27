@@ -34,6 +34,10 @@ try:
     print("Unpacking 3 files\\n[1]", flush=True)  # what one of its helper programs says
     say(event="stage", stage="code", message="Translating", progress=0.5)
     if mode in ("slow", "deaf"): time.sleep(60)
+    if mode == "steps":
+        say(event="stage", stage="code", message="Translating (2 of 3 parts)", progress=0.6)
+        say(event="stage", stage="boot_test", message="Starting it (a window opens)", progress=0.9)
+        say(event="stage", stage="boot_test", message="It has started", progress=0.95)
 except KeyboardInterrupt:
     work.rmdir()
     say(event="done", result="failed", headline="Stopped.", message="", app=None, report_md=None,
@@ -198,6 +202,15 @@ class UnityTests(unittest.TestCase):
         self.assertEqual((done["result"], done["saves"]["folder"]),
                          ("built", "~/Library/Application Support/ACME/My Game"))
         self.assertEqual(done["summary"], {"what_we_did": [], "whats_missing": [], "next_steps": ["Play it."]})
+
+    def test_every_step_is_said_on_the_command_line(self):
+        """As for the other engines: above all, that a window is going to open. Once, not for each part."""
+        said = []
+        self.convert("steps", log=said.append)
+        self.assertEqual([line for line in said if line.startswith(("[code]", "[boot_test]"))],
+                         ["[code] Translating", "[boot_test] Starting it (a window opens)"])
+        self.assertEqual([event["message"] for event in self.events[1:5]], [
+            "Translating", "Translating (2 of 3 parts)", "Starting it (a window opens)", "It has started"])
 
     def test_saves_elsewhere(self):
         disk = self.tmp / "disk"

@@ -64,7 +64,9 @@ Things that are easy to miss:
   `filenames.look()` in `inspect`, `need()` in `needs`, and `put_right()` for the copy in `build` and `run`:
   [file-names.md](file-names.md).
 - A backend that does everything itself (Unity) has `preflight(game)` and `convert(game, output, emit, log, ...)`
-  instead of `prepare`, `build` and `boot`. Its `needs()` only has what a conversion must not begin without.
+  instead of `prepare`, `build` and `boot`. Its `needs()` only has what a conversion must not begin without. The first
+  message of each of its stages is said on the command line as well (`convert._delegated`), so a test start with a
+  window has to be announced by the first message of a stage.
 
 `ctx` (a `Context` from `pipeline.py`) has: `config` (dict), `runtimes` (Path of the cache), `work` (temporary folder on
 the output's volume), `stage(message, fraction)` (progress of the current step, 0 to 1), `log(text)`, `warn(text)`

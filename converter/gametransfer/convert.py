@@ -213,7 +213,15 @@ def _moved(folder, saves_to, game, name, warn, last=False):
 def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
     """A backend that does the whole conversion itself (Unity): pass its events on and add the save folder. Its test
     start always shows a window."""
-    done = dict(backend.convert(game, output, emit, log, test in ("auto", "window"), allow_missing))
+    step = None
+
+    def tell(event):  # each new step is said on the command line, too, as pipeline.Context does it for the others
+        nonlocal step
+        if event.get("event") == "stage" and event.get("stage") != step:
+            step = event.get("stage")
+            log(f"[{step}] {event.get('message')}")
+        emit(event)
+    done = dict(backend.convert(game, output, tell, log, test in ("auto", "window"), allow_missing))
     cancel.no_more()
     emit = _whoever_listens(emit)
     start, _, more = (done.get("headline") or "").partition(": ")

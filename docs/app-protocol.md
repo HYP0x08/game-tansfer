@@ -29,7 +29,7 @@ game: { engine "godot|rpgmaker-mv|rpgmaker-mz|nwjs|rpgmaker-xp|rpgmaker-vx|rpgma
 Options: `--allow-missing-packages`, `--saves <folder>` (keep the saves there), and `--test` for the test start:
 
 - `auto` (default): without a window and without sound where the engine can do that; with a window for a few seconds
-  only when that finds a problem or isn't possible.
+  only when that finds a problem or isn't possible. Unity's test start always has a window, and sound.
 - `window`: with a window, for a look at the first screen. `quiet`: never with a window (for developers).
 - `off`: none. `--no-boot-test` is the same.
 
