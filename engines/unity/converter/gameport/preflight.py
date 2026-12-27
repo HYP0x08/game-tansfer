@@ -33,15 +33,16 @@ import tempfile
 import traceback
 from pathlib import Path
 
-from . import fmod, il2cpp, steam, steam_interop, tools, unity_players
+from . import cancel, fmod, il2cpp, steam, steam_interop, tools, unity_players
 from .assemble import Template, TemplateError
 from .inspect_game import InputError, blockers, inspect
-from .report import code_patcher_note, known_plugins, plugin_notes
+from .report import beside_notes, code_patcher_note, known_plugins, plugin_notes
 from .tools import ToolError, find_hlslcc, find_layouts, find_unity, load_config
 
 STEAM_URL = "https://github.com/rlabrecque/Steamworks.NET/releases"
 FMOD_URL = "https://www.fmod.com/download"
 UNITY_URL = "https://unity.com/download"
+CHINESE_URL = "https://unity.cn/releases"
 USAGE = ("Usage: python3 -m gameport.preflight <Windows game folder> [--config FILE] [--json], or "
          "python3 -m gameport.preflight --install-package steam|fmod|unity_player <file or folder> [--json]")
 
@@ -110,8 +111,24 @@ def check_tools(profile, config):
     support = f"Mac Build Support ({'IL2CPP' if is_il2cpp else 'Mono'})"
     unity = template = None
     status, summary, detail, player_action = "missing", None, None, None
-    how = (f"In Unity Hub, go to Installs > Install Editor, choose exactly {version} (older versions are under "
-           f"Archive) and tick '{support}'.")
+    # how to get it, how when it is there without its player, and how when it isn't whole
+    label, url = "Install in Unity Hub", UNITY_URL
+    if unity_players.international(version) != version:
+        label, url = "Get It from Unity's Website", CHINESE_URL
+        how = (f"This game was made with Unity's Chinese edition, which has its own website. Install exactly "
+               f"{version} from there{f', with {support!r}' if is_il2cpp else ''}.")
+        add = again = how  # Unity Hub doesn't have it
+    else:
+        again = f"In Unity Hub, remove Unity {version} and install it again{f' with {support!r}' if is_il2cpp else ''}."
+        if is_il2cpp:
+            how = (f"In Unity Hub, go to Installs > Install Editor, choose exactly {version} (older versions are under "
+                   f"Archive) and tick '{support}'.")
+            add = (f"In Unity Hub, go to Installs, open the menu next to {version}, choose Add modules and tick "
+                   f"'{support}'.")
+        else:  # the Mac Editor has the player for Mono games: Unity Hub lists no module for it that could be ticked
+            how = (f"In Unity Hub, go to Installs > Install Editor and choose exactly {version} (older versions are "
+                   "under Archive). Nothing else has to be ticked.")
+            add = again
     try:  # a Unity install on this Mac (Unity Hub, local.json, or a player downloaded earlier)
         unity = find_unity(version, config, "IL2CPP" if is_il2cpp else "Mono")
         template = Template(unity, backend)
@@ -124,17 +141,23 @@ def check_tools(profile, config):
             summary, detail = f"Unity {version} with {support} is installed.", str(unity)
     except TemplateError as exc:
         summary, detail = f"Unity {version} is installed, but its {support} is missing.", str(exc)
-        how = f"In Unity Hub, go to Installs, open the menu next to {version}, choose Add modules and tick '{support}'."
-        template = None
+        how = add
     except ToolError as exc:
         detail = str(exc)
         if unity is None:
             summary = f"This game needs exactly Unity {version} with {support}, which isn't on this Mac."
+        elif template.player_only and config.get("typetree_dumps_download", True) and \
+                tools.typetree_dump(unity_players.international(version), config) is None:
+            status = "warning"  # the file with the layouts, from TypeTreeDumps
+            summary = (f"Unity {version}'s Mac player ({support}) is here, but a small file about this version can't "
+                       "be downloaded right now. The converter tries again when you convert.")
         else:
             summary = f"The Unity {version} on this Mac is incomplete or can't be read."
-            how = f"In Unity Hub, remove Unity {version} and install it again with '{support}'."
-    if status == "missing" and tools.downloads_allowed(config):  # else: Mac Build Support from Unity, no Editor
-        state, info = tools.plan_unity(version, config, backend)
+            if not template.player_only:  # else `how`: an Editor brings its own layouts
+                how = again
+    # Mac Build Support alone, from Unity. It doesn't help when an Editor with its player lacks something else.
+    if status == "missing" and template is None and tools.downloads_allowed(config):
+        state, info = tools.plan_unity(version, config, backend, changeset=profile.get("unity_changeset"))
         if state in ("download", "installed"):
             size = f"{info['size'] / 1e6:,.0f} MB, " if state == "download" and info.get("size") else ""
             status, detail = "ready", (info["url"] if state == "download" else str(info))
@@ -155,8 +178,8 @@ def check_tools(profile, config):
             player_action = _action("unity_player", "Use Downloaded Package…",
                                     f"Already have {name}? Choose it instead.", accept_extensions=["pkg"])
     needs = [_need("unity", f"Unity {version} ({support.replace(' (', ' - ').rstrip(')')})", "tool", status, summary,
-                   detail, version, action=player_action or (_action("unity", "Install in Unity Hub", how, UNITY_URL)
-                                                             if status == "missing" else None))]
+                   detail, version, action=player_action or (_action("unity", label, how, url) if status == "missing"
+                                                             else None))]
     needs.append(_tool("hlslcc", "Shader translator (HLSLcc)", find_hlslcc, "Build Shader Translator"))
     if is_il2cpp:  # the API list comes with the Unity install, or is downloaded when converting (il2cpp_api.py)
         needs.append(_tool("il2cpp_toolchain", "IL2CPP code translator",
@@ -198,6 +221,9 @@ def check_packages(profile, work_dir, steam_libraries, fmod_libraries, template=
     if patchers:
         needs.append(_need("code_patchers", "Harmony / MonoMod", "plugin", "warning", code_patcher_note(patchers)[0],
                            files=patchers))
+    loaders = profile.get("mod_loaders") or []
+    if loaders:
+        needs.append(_need("mod_loaders", " / ".join(loaders), "plugin", "warning", beside_notes(loaders, [])[0]))
     return needs, steam_result, fmod_result
 
 
@@ -455,12 +481,12 @@ def _copy_in(src, dest, name):
             shutil.copytree(src, new, symlinks=True)
         else:
             shutil.copy2(src, new)
-        if os.path.lexists(dst):
-            dst.rename(old)
         try:
+            if os.path.lexists(dst):
+                dst.rename(old)
             new.rename(dst)
-        except OSError:
-            if os.path.lexists(old):
+        except BaseException:  # also a cancel between the two
+            if os.path.lexists(old) and not os.path.lexists(dst):
                 old.rename(dst)
             raise
     finally:
@@ -530,6 +556,7 @@ class _Parser(argparse.ArgumentParser):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     as_json = "--json" in argv
+    cancel.listen()
     try:
         ap = _Parser(prog="python3 -m gameport.preflight", allow_abbrev=False,
                      description="Check what a Windows Unity game needs before converting it.")

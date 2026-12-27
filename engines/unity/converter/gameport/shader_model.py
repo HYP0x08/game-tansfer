@@ -25,6 +25,33 @@ def gpu_platform(gpu_type):
     return None
 
 
+def program_lists(prog):
+    """The programs of a stage as [(their records, the blob entry with each one's parameters)], a pair for each
+    hardware tier. Unity 2020.2 to 2021.3.9 and 2022.1.0 to 2022.1.12 have one list for all, and no entries with
+    parameters (None): there they follow the code in the program's own entry."""
+    if "m_PlayerSubPrograms" in prog:
+        return list(zip(prog["m_PlayerSubPrograms"], prog["m_ParameterBlobIndices"]))
+    return [(prog["m_SubPrograms"], [None] * len(prog["m_SubPrograms"]))]
+
+
+def keywords(record, pool, names):
+    """The keywords of a program, from the shader's list of them (pool), or until Unity 2021.1 from its pass's names."""
+    if "m_KeywordIndices" in record:
+        return [pool[i] for i in record["m_KeywordIndices"]]
+    return [names[i] for i in record["m_GlobalKeywordIndices"] + record["m_LocalKeywordIndices"]]
+
+
+def kernel_variants(kernel):
+    """[(its keywords in one string, or None for a variant that no keywords choose, the variant)] of a compute shader's
+    kernel. From Unity 2022.1 on, variants that are the same are there only once."""
+    if "variantMap" in kernel:
+        return list(kernel["variantMap"])
+    first = {}
+    for pair in kernel["variantIndices"]:
+        first.setdefault(pair["second"], pair["first"])
+    return [(first.get(i), variant) for i, variant in enumerate(kernel["uniqueVariants"])]
+
+
 class Shader:
     def __init__(self, obj):
         self.obj = obj
@@ -46,7 +73,7 @@ class Shader:
             self.entries[plat] = [segs[s][o:o + n] for o, n, s in ents]
 
     def programs(self):
-        kw = self.pf.get("m_KeywordNames", [])  # 2020.3 keeps keyword names in each pass's m_NameIndices
+        pool = self.pf.get("m_KeywordNames")
         for si, sub in enumerate(self.pf["m_SubShaders"]):
             for pi, ps in enumerate(sub["m_Passes"]):
                 names = {i: n for n, i in ps["m_NameIndices"]}
@@ -54,23 +81,13 @@ class Shader:
                     prog = ps.get(stage)
                     if not prog:
                         continue
-                    if "m_SubPrograms" in prog and "m_PlayerSubPrograms" not in prog:
-                        # Unity 2020.3: one flat list; parameters live in the blob entry after the code
-                        for sp in prog["m_SubPrograms"]:
-                            yield {"subshader": si, "pass": pi, "stage": stage, "group": sp["m_ShaderHardwareTier"],
-                                   "platform": gpu_platform(sp["m_GpuProgramType"]),
-                                   "keywords": [names[i] for i in sp["m_GlobalKeywordIndices"] + sp["m_LocalKeywordIndices"]],
-                                   "gpu_type": sp["m_GpuProgramType"], "blob_index": sp["m_BlobIndex"],
-                                   "param_index": None, "common": prog["m_CommonParameters"], "names": names,
-                                   "record": sp}
-                        continue
-                    for group, (subs, pidx) in enumerate(zip(prog["m_PlayerSubPrograms"], prog["m_ParameterBlobIndices"])):
+                    for group, (subs, pidx) in enumerate(program_lists(prog)):
                         for sp, param_index in zip(subs, pidx):
                             yield {"subshader": si, "pass": pi, "stage": stage, "group": group,
                                    "platform": gpu_platform(sp["m_GpuProgramType"]),
-                                   "keywords": [kw[i] for i in sp["m_KeywordIndices"]],
+                                   "keywords": keywords(sp, pool, names),
                                    "gpu_type": sp["m_GpuProgramType"], "blob_index": sp["m_BlobIndex"],
-                                   "param_index": param_index, "common": prog["m_CommonParameters"],
+                                   "param_index": param_index, "common": prog.get("m_CommonParameters", {}),
                                    "names": names}
 
 

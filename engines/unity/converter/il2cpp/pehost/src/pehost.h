@@ -305,6 +305,8 @@ typedef struct {
     void *tls[PH_TLS_SLOTS];
     void *fls[PH_FLS_SLOTS];
     DWORD last_error;
+    volatile int in_lock;    // the thread has ph_lock's lock, or waits for it
+    volatile int stop_here;  // SuspendThread waits until it is out of it
 } ph_teb;
 
 ph_teb *ph_current_teb(void);
@@ -315,13 +317,24 @@ DWORD ph_get_last_error(void);
 DWORD ph_errno_to_win(int err);
 DWORD ph_current_thread_id(void);
 
+// The lock of the lists of handles and of memory, which the collector needs while it has stopped the other threads:
+// SuspendThread leaves none stopped that has it or waits for it. So nothing between the two may wait for a stopped
+// thread itself: no malloc, no ph_log.
+void ph_lock(void);
+void ph_unlock(void);
+
 // ---- handles -------------------------------------------------------------------------------------------------------
 typedef enum { H_FILE = 1, H_THREAD, H_MAPPING, H_FIND, H_PROCESS, H_EVENT, H_MODULE } ph_handle_kind;
 typedef struct ph_handle {
     ph_handle_kind kind;
-    int refs;
+    int refs;  // its handles, and for a thread the thread itself until it ends; only for ph_ref and ph_unref
     void (*close)(struct ph_handle *);
 } ph_handle;
+// Atomic: a thread gives up its own reference while another one closes its handle, and no lock is held for both.
+static inline void ph_ref(ph_handle *obj) { __atomic_add_fetch(&obj->refs, 1, __ATOMIC_RELAXED); }
+static inline void ph_unref(ph_handle *obj) {  // closes the object with its last reference
+    if (__atomic_sub_fetch(&obj->refs, 1, __ATOMIC_ACQ_REL) == 0 && obj->close) obj->close(obj);
+}
 HANDLE ph_handle_new(ph_handle *obj);
 ph_handle *ph_handle_get(HANDLE h, ph_handle_kind kind);  // NULL (and ERROR_INVALID_HANDLE) if wrong
 bool ph_handle_close(HANDLE h);

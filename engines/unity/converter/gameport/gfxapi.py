@@ -1,6 +1,7 @@
 """Make a Windows globalgamemanagers ask for Metal: BuildSettings.m_GraphicsAPIs first entry -> 16 (Metal).
 
-D3D12 (18) or D3D11 (2) in first place becomes Metal (16); the list keeps its length, so the object keeps its size.
+The first place, usually D3D12 (18) or D3D11 (2), becomes Metal (16); the list keeps its length, so the object keeps its
+size. One of the two must be in the list: only their programs can be translated.
 Read through the type tree and written back with the same tree (round trip checked first); at most a few bytes
 change. Lantern Run: [18, 2] -> [16, 2]; Hollow Knight and Handshakes: [2] -> [16].
 """
@@ -8,7 +9,8 @@ import os
 
 from .typetree import SerializedFile, rewrite_file, write_object
 
-METAL, D3D = 16, (18, 2)
+METAL, D3D = 16, {18, 2}
+OTHERS = {17: "OpenGL", 21: "Vulkan"}  # what else a Windows game may draw with
 
 
 class GraphicsApiError(Exception):
@@ -29,8 +31,10 @@ def patch_graphics_api(src, dst, build_settings_tree):
     if write_object(bs, build_settings_tree, sf.e) != original:
         raise GraphicsApiError("BuildSettings does not round-trip with this layout")
     apis = list(bs["m_GraphicsAPIs"])
-    if not apis or apis[0] not in D3D:
-        raise GraphicsApiError(f"unexpected graphics API list {apis}")
+    if not D3D.intersection(apis):
+        names = " and ".join(OTHERS.get(a, f"graphics system {a}") for a in apis) or "nothing"
+        raise GraphicsApiError(f"This game draws with {names} only. The converter can translate only graphics effects "
+                               "that were made for Direct3D.")
     bs["m_GraphicsAPIs"] = [METAL] + apis[1:]
     patched = write_object(bs, build_settings_tree, sf.e)
     changed = sum(1 for a, b in zip(original, patched) if a != b)

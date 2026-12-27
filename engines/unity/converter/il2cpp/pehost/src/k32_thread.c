@@ -53,6 +53,13 @@ struct ph_thread {
 static ph_thread *threads;
 static pthread_mutex_t thread_lock = PTHREAD_MUTEX_INITIALIZER;
 static DWORD next_tid = 0x100;
+
+// Takes thread_lock, and never waits for it in the kernel: unlocking wakes one of those that wait there. When the
+// collector had stopped just that one, nobody woke the others, the collector among them, and the game stood still for
+// good.
+static void lock_threads(void) {
+    while (pthread_mutex_trylock(&thread_lock)) usleep(50);
+}
 extern void ph_signal_stack(void);
 extern void ph_dll_notify(DWORD reason);  // main.c: TLS callbacks + DllMain for thread attach/detach
 
@@ -87,7 +94,7 @@ DWORD ph_current_thread_id(void) {
 }
 
 void ph_for_each_teb(void (*fn)(ph_teb *, void *), void *arg) {
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     for (ph_thread *t = threads; t; t = t->next)
         if (t->teb) fn(t->teb, arg);
     pthread_mutex_unlock(&thread_lock);
@@ -95,7 +102,7 @@ void ph_for_each_teb(void (*fn)(ph_teb *, void *), void *arg) {
 
 bool ph_stack_of(uint64_t addr, uint64_t *low, uint64_t *high) {
     bool found = false;
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     for (ph_thread *t = threads; t; t = t->next)
         if (addr >= t->stack_lo && addr < t->stack_hi) {
             *low = t->stack_lo, *high = t->stack_hi;
@@ -108,7 +115,7 @@ bool ph_stack_of(uint64_t addr, uint64_t *low, uint64_t *high) {
 
 static void thread_close(ph_handle *h) {
     ph_thread *t = (ph_thread *)h;
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     for (ph_thread **pp = &threads; *pp; pp = &(*pp)->next)
         if (*pp == t) { *pp = t->next; break; }
     pthread_mutex_unlock(&thread_lock);
@@ -123,7 +130,7 @@ static ph_thread *thread_new(void) {
     t->h.kind = H_THREAD;
     t->h.close = thread_close;
     semaphore_create(mach_task_self(), &t->resume, SYNC_POLICY_FIFO, 0);
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     t->tid = next_tid;
     next_tid += 4;
     t->next = threads;
@@ -138,7 +145,7 @@ static void thread_ready(ph_thread *t) {
 #if PH_NATIVE
     t->cpu = ph_cpu_self();
 #endif
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     t->port = mach_thread_self();  // given back in thread_close: until then no other thread gets the name
     t->teb = teb;
     pthread_mutex_unlock(&thread_lock);
@@ -146,7 +153,7 @@ static void thread_ready(ph_thread *t) {
 
 // The calling thread has run its last DLL code: nothing stops it any more, and its TEB and guest registers can go.
 void ph_thread_over(ph_thread *t) {
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     t->teb = NULL;
     pthread_mutex_unlock(&thread_lock);
 }
@@ -155,7 +162,7 @@ void ph_thread_over(ph_thread *t) {
 // stack is the thread's native stack, which also holds its guest stack (lib.c).
 ph_thread *ph_adopt_thread(void) {
     ph_thread *t = thread_new();
-    t->h.refs = 1;  // the running thread's own reference (dropped by ph_foreign_thread_exit)
+    ph_ref(&t->h);  // the running thread's own reference (given back by ph_foreign_thread_exit)
     t->start_gate = 1;
     t->foreign = true;
     t->pt = pthread_self();
@@ -174,10 +181,7 @@ ph_teb *ph_thread_teb(ph_thread *t) { return t->teb; }
 // The thread's last act (lib.c): FLS callbacks; its TEB freed.
 void ph_foreign_thread_exit(ph_thread *t) {
     ph_thread_detach();
-    pthread_mutex_lock(&thread_lock);
-    bool last = --t->h.refs == 0;
-    pthread_mutex_unlock(&thread_lock);
-    if (last) thread_close(&t->h);
+    ph_unref(&t->h);
 }
 
 static void thread_register_self(ph_thread *t) {
@@ -203,7 +207,7 @@ static void *main_thread_start(void *arg) {
 
 void ph_run_main_thread(void *(*fn)(void *), size_t guest_size) {
     ph_thread *t = thread_new();
-    t->h.refs = 1;  // never closed
+    ph_ref(&t->h);  // never given back
     t->start_gate = 1;
     main_fn = fn;
 #if PH_NATIVE
@@ -234,10 +238,7 @@ static void *thread_main(void *arg) {
 #else
     ph_thread_detach();
 #endif
-    pthread_mutex_lock(&thread_lock);
-    bool last = --t->h.refs == 0;
-    pthread_mutex_unlock(&thread_lock);
-    if (last) thread_close(&t->h);
+    ph_unref(&t->h);
     return NULL;
 }
 
@@ -248,7 +249,7 @@ WIN("KERNEL32.dll", HANDLE, CreateThread, void *sa, SIZE_T stack, DWORD WINAPI (
     t->start = start;
     t->param = param;
     HANDLE h = ph_handle_new(&t->h);
-    t->h.refs++;  // the running thread's own reference
+    ph_ref(&t->h);  // the running thread's own reference
     if (flags & CREATE_SUSPENDED) t->suspend_count = 1;
     else t->start_gate = 1;
     if (tid) *tid = t->tid;
@@ -265,8 +266,9 @@ WIN("KERNEL32.dll", HANDLE, CreateThread, void *sa, SIZE_T stack, DWORD WINAPI (
     pthread_attr_destroy(&attr);
     TRACE("CreateThread(start=%p, flags=0x%x) -> tid 0x%x", (void *)start, flags, t->tid);
     if (err) {
-        ph_set_last_error(ERROR_NOT_ENOUGH_MEMORY);
+        ph_unref(&t->h);  // it never ran
         ph_handle_close(h);
+        ph_set_last_error(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
     return h;
@@ -340,11 +342,17 @@ WIN("KERNEL32.dll", DWORD, SuspendThread, HANDLE h) {
     if (!t) return (DWORD)-1;
     if (t == current_thread()) ph_fatal("SuspendThread on the current thread is not supported");
     kern_return_t err = KERN_SUCCESS;
-    pthread_mutex_lock(&thread_lock);  // held until it has stopped: so no stopped thread holds it
+    lock_threads();  // held until it has stopped: so no stopped thread holds it
     int prev = t->suspend_count++;
     if (prev == 0 && t->teb) {
-        do err = thread_suspend(t->port);
-        while (err == KERN_ABORTED);
+        for (;;) {
+            do err = thread_suspend(t->port);
+            while (err == KERN_ABORTED);
+            t->teb->stop_here = !err && t->teb->in_lock;
+            if (!t->teb->stop_here) break;
+            thread_resume(t->port);  // it goes on until it is out of the lock (ph_unlock)
+            usleep(20);
+        }
         t->stopped = !err;
     } else if (prev == 0 && !t->port) {
         t->start_gate = 0;  // it is still on its way to its first DLL code
@@ -357,7 +365,7 @@ WIN("KERNEL32.dll", DWORD, SuspendThread, HANDLE h) {
 WIN("KERNEL32.dll", DWORD, ResumeThread, HANDLE h) {
     ph_thread *t = thread_from(h);
     if (!t) return (DWORD)-1;
-    pthread_mutex_lock(&thread_lock);
+    lock_threads();
     int prev = t->suspend_count;
     if (prev > 0) t->suspend_count--;
     if (prev == 1 && t->stopped) {

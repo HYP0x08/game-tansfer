@@ -9,7 +9,11 @@ Download FMOD for Unity{}, the .unitypackage, from fmod.com (free account needed
 {}.x (best {} or newer; the first two numbers must match)
 Download Steamworks.NET_{}.unitypackage (listed under release {}, Assets)
 Steamworks.NET .unitypackage (under a release's Assets; the game needs one from about when it was made)
-{} Or install Unity {} with Mac Build Support ({}) in Unity Hub.
+{} Or install Unity {}{} {}.
+This game needs Unity {}. Installed: {}. Install exactly {} {}.
+This game needs Unity {} with Mac Build Support ({}). Installed: {}. Install exactly {} {}, including 'Mac Build Support ({})'.
+In Unity Hub, remove Unity {} and install it again{}.
+This game was made with Unity's Chinese edition, which has its own website. Install exactly {} from there{}.
 {} (about a minute)
 {} ({} of {} parts)
 # Names, and what is only in the log, in report.json or in the report's technical details:

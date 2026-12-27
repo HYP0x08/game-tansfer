@@ -53,6 +53,22 @@ class BundleError(ValueError):
     pass
 
 
+class CutOffError(BundleError):
+    """The file ends before the place where, by its own header or list of blocks, it should."""
+
+
+class BlockError(BundleError):
+    """A block of the file `path` can't be unpacked: it is damaged, or encrypted."""
+
+    def __init__(self, path, message):
+        super().__init__(f"{path}: {message}")
+        self.path = path
+
+
+# What reading a damaged file raises, here and in typetree.py.
+READ_ERRORS = (ValueError, IndexError, struct.error, EOFError, OSError, lzma.LZMAError)
+
+
 def is_unityfs(path):
     try:
         with open(path, "rb") as f:
@@ -89,11 +105,15 @@ class Bundle:
 
     def __init__(self, path):
         self.path = path
+        self.size = 0
         self.f = open(path, "rb")
         try:
             self._read_info()
-        except Exception:
+        except Exception as exc:
+            length = self.f.seek(0, 2)
             self.f.close()
+            if length < self.size and isinstance(exc, READ_ERRORS):
+                raise CutOffError(f"{path}: only {length} of its {self.size} bytes are there") from exc
             raise
 
     def close(self):
@@ -117,10 +137,11 @@ class Bundle:
             raise BundleError(f"{self.path}: UnityFS version {self.version} not handled")
         self.unity_version, p = _cstr(head, p)
         self.unity_revision, p = _cstr(head, p)
-        self.size, info_csize, info_usize, self.flags = struct.unpack_from(">qIII", head, p)
+        size, info_csize, info_usize, self.flags = struct.unpack_from(">qIII", head, p)
         p += 20
         if self.flags & ~KNOWN_FLAGS:
             raise BundleError(f"{self.path}: bundle flags {self.flags:#x} not handled (encrypted?)")
+        self.size = size
         if self.version >= 7:
             p = (p + 15) // 16 * 16
         f.seek(0, 2)
@@ -150,7 +171,13 @@ class Bundle:
             u, c = u + usize, c + csize
         self.stream_size = u
         if c > length:
-            raise BundleError(f"{self.path}: blocks end at {c}, past the end of the file ({length})")
+            raise CutOffError(f"{self.path}: blocks end at {c}, past the end of the file ({length})")
+        # The first byte of a packed block is never 0. (Up to 100 blocks are looked at; a game can have 50,000.)
+        packed = [c for _u, _usize, c, csize, bflags in self.blocks if bflags & 0x3F and csize >= 16]
+        for c in packed[::-max(1, len(packed) // 100)]:  # the last one first: an unfinished download ends in zeros
+            f.seek(c)
+            if not any(f.read(16)):
+                raise CutOffError(f"{self.path}: nothing was written where the block at {c} belongs")
         self._starts = [b[0] for b in self.blocks]
         (n,) = struct.unpack_from(">i", info, q)
         q += 4
@@ -174,8 +201,11 @@ class Bundle:
         self.f.seek(c)
         raw = self.f.read(csize)
         if len(raw) != csize:
-            raise BundleError(f"{self.path}: block {i} is truncated")
-        return decompress(raw, bflags & 0x3F, usize)
+            raise BlockError(self.path, f"block {i} is truncated")
+        try:
+            return decompress(raw, bflags & 0x3F, usize)
+        except READ_ERRORS as exc:
+            raise BlockError(self.path, f"block {i} can't be unpacked ({exc})") from exc
 
     def _block(self, i):
         data = self._cache.pop(i, None)
@@ -296,7 +326,7 @@ def has_node(path, node_path):
     try:
         with Bundle(path) as b:
             return any(n["path"] == node_path for n in b.nodes)
-    except (ValueError, struct.error, EOFError, OSError, lzma.LZMAError):
+    except READ_ERRORS:
         return False
 
 
@@ -333,10 +363,10 @@ def pack(b, nodes, dst):
         f.write(stream)
 
 
-def convert_bundle(src, dst, shader_tree, hlslcc=None, sink=None, compute_tree=None):
+def convert_bundle(src, dst, shader_tree, hlslcc=None, **options):
     """Write `dst` (must not exist): `src` with the shaders of each serialized file converted to Metal by
-    shaders.convert_file (sink sees every Metal program kept). Returns the per-shader report; each entry also
-    names its "node". Non-serialized files keep their bytes; the output is stored uncompressed."""
+    shaders.convert_file (with these options). Returns the per-shader report; each entry also names its "node".
+    Non-serialized files keep their bytes; the output is stored uncompressed."""
     from . import shaders
     if os.path.exists(dst):
         raise FileExistsError(dst)
@@ -348,17 +378,14 @@ def convert_bundle(src, dst, shader_tree, hlslcc=None, sink=None, compute_tree=N
             if not n["flags"] & NODE_SERIALIZED:
                 continue
             classes = object_classes(n["data"])
-            if SHADER not in classes and not (compute_tree is not None and COMPUTE_SHADER in classes):
+            if SHADER not in classes and not (options.get("compute_tree") is not None and COMPUTE_SHADER in classes):
                 continue
             cab_in, cab_out = os.path.join(tmp, f"{i}.in"), os.path.join(tmp, f"{i}.out")
             with open(cab_in, "wb") as f:
                 f.write(n["data"])
-            kwargs = {"sink": sink}
-            if compute_tree is not None:
-                kwargs["compute_tree"] = compute_tree
             if hlslcc is not None:
-                kwargs["hlslcc"] = hlslcc
-            result = shaders.convert_file(cab_in, cab_out, shader_tree, **kwargs)
+                options["hlslcc"] = hlslcc
+            result = shaders.convert_file(cab_in, cab_out, shader_tree, **options)
             for r in result:
                 r["node"] = n["path"]
             report += result

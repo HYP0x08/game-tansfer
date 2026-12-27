@@ -1,15 +1,14 @@
 """Write Unity Metal blob entries (programs + parameter records) for translated programs.
 
-Formats (decoded from Unity's own Mac builds):
-- 6000.x program entry: version, gpu type (23/24), 4 zero stats, keywords, code (48-byte header 0xf00dcafe 48 7 60
-  ... 37 -1 0 + "xlatMtlMain" + source), input map. Parameters are a separate entry.
-- 2020.3 program entry: version 201806140, gpu, stats, global + local keywords, code (header 0xf00dcafe 44 4 56 ...
-  5 colour-mask), input map, then the parameter record without its version field.
+A program's entry (decoded from Unity's own Mac builds): version (blob.py), gpu type (23/24), 4 zero stats, keywords,
+code (a header that differs by Unity version, style.py, then "xlatMtlMain" and the source), input map. Its parameters are
+a separate entry, or until Unity 2021.3.9 and 2022.1.12 follow the input map, without their version field.
 """
 import re
 import struct
 
-from .blob import VERSION, VERSION_2020, entry_param_bytes, entry_version, split_program
+from .blob import VERSION, entry_version, split_program
+from .style import MAGIC, UNITY_6
 from .translate import parse_params
 
 METAL_GPU = {15: 23, 16: 23, 17: 24, 18: 24}  # D3D11 VS/PS SM4/SM5 -> Metal VS/FS
@@ -20,15 +19,18 @@ SCALAR = {"float": 4, "int": 4, "uint": 4, "half": 2, "short": 2, "ushort": 2, "
 STRUCT = re.compile(r"^struct (\w+)\n\{\n(.*?)\n\};", re.S | re.M)
 MEMBER = re.compile(r"^\s+(\w+)\s+(\w+)(?:\[(\d+)\])?(?:\s*\[\[.*?\]\])?\s*;", re.M)
 
-CODE_HEADER = struct.pack("<12i", -0x0FF23502, 48, 7, 60, 0, 0, 0, 0, 0, 37, -1, 0) + b"xlatMtlMain\0"
+COLOR_MASK = 9  # its place in the header
 
 
-def code_header_2020(msl, stage):
-    """Unity 2020.3 Metal code header: 0xf00dcafe, 44, 4, 56, 0 x5, 5, colour-write mask, then the entry name.
-    The mask has 4 bits per fragment render target (1 target -> 15, 4 -> 65535); vertex programs use 15."""
-    targets = len(re.findall(r"\[\[ color\(", msl)) if stage == "progFragment" else 1
-    mask = (1 << (4 * max(targets, 1))) - 1
-    return struct.pack("<11i", -0x0FF23502, 44, 4, 56, 0, 0, 0, 0, 0, 5, mask) + b"xlatMtlMain\0"
+def code_header(style, msl):
+    """What stands before the source: the header as in the player's own programs, and the entry name. The mask for color
+    outputs is -1, or in Unity 2020 has 4 bits for each target (target 0: 15, 0 to 3: 65535; vertex programs: 15)."""
+    header = list(style.header)
+    if header[COLOR_MASK] != -1:
+        targets = {int(n) for n in re.findall(r"\[\[ color\(\D*(\d+)", msl)}
+        mask = sum(15 << 4 * n for n in targets) or 15
+        header[COLOR_MASK] = mask - (mask >> 31 << 32)  # the field has a sign
+    return MAGIC + struct.pack(f"<{len(header)}i", *header) + b"xlatMtlMain\0"
 
 
 class MetalError(Exception):
@@ -150,7 +152,7 @@ def metal_param_record(msl, spec, stage, warnings=None):
         if t["name"] not in textures:
             continue
         sampler = samplers.get("sampler" + t["name"], t.get("sampler_slot", 0))
-        packed = (t["unity_dim"] << 1) | (1 if t.get("srv_dim") == 6 else 0)
+        packed = t["unity_dim"] << 1 | t["multisampled"]
         res_tex.append(pack_str(t["name"]) + struct.pack("<IIiI", 0, textures[t["name"]], sampler, packed))
     out = struct.pack("<II", VERSION, len(cbs) + 1) + pack_str("") + struct.pack("<III", 0, 0, 0)
     out += b"".join(cbs)
@@ -178,23 +180,15 @@ def metal_input_map(d3d_tail, msl, stage):
     return struct.pack("<II", mask, len(out)) + b"".join(out)
 
 
-def metal_program_entry(d3d_entry, msl, gpu_type, stage, param_record=None):
-    """6000.x: program only (parameters are a separate entry). 2020.3: the parameter record (without its
-    version field) follows the input map inside the same entry; pass it as param_record."""
+def metal_program_entry(d3d_entry, msl, gpu_type, stage, param_record=None, style=UNITY_6):
+    """The program's entry. param_record: its parameters, when they have no entry of their own."""
     keywords, _code, tail = split_program(d3d_entry)
-    if entry_version(d3d_entry) == VERSION_2020:
-        if param_record is None:
-            raise MetalError("2020.3 entries need the parameter record")
-        code = code_header_2020(msl, stage) + msl.encode()
-        version, params = VERSION_2020, param_record[4:]
-    else:
-        code = CODE_HEADER + msl.encode()
-        version, params = VERSION, b""
     if gpu_type not in METAL_GPU:
         raise MetalError(f"unsupported gpu program type {gpu_type}")
-    out = struct.pack("<6I", version, METAL_GPU[gpu_type], 0, 0, 0, 0) + keywords
+    code = code_header(style, msl) + msl.encode()
+    out = struct.pack("<6I", entry_version(d3d_entry), METAL_GPU[gpu_type], 0, 0, 0, 0) + keywords
     out += struct.pack("<I", len(code)) + code + b"\0" * ((-len(code)) % 4)
-    return out + metal_input_map(tail, msl, stage) + params
+    return out + metal_input_map(tail, msl, stage) + (b"" if param_record is None else param_record[4:])
 
 
 # ---------- comparison with an answer key (tests) ----------

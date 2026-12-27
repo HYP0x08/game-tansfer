@@ -6,6 +6,7 @@ return type and parameter count. Unity ships it only with the Editor (Resources/
 (github.com/nneonneo/Il2CppVersions, api/<version>.h: the same DO_API lines, collected for about 1,500 Unity
 versions), downloaded once per Unity version into data_path("il2cpp-api") and never shipped with the converter.
 
+Of Unity's Chinese edition it has nothing; the version that it goes back to is taken then.
 When the game's exact version isn't there (it lags new releases), the newest earlier release of the same
 major.minor is used: the API changes rarely within one. Either way the header must declare every il2cpp_* function
 the game's GameAssembly.dll exports, since the Mac player calls only those and each must exist in the translated
@@ -16,6 +17,7 @@ import re
 from pathlib import Path
 
 from .paths import REPO, data_path
+from .unity_players import international, where
 
 RAW = "https://raw.githubusercontent.com/nneonneo/Il2CppVersions/master/api/{version}.h"
 TREE = "https://api.github.com/repos/nneonneo/Il2CppVersions/git/trees/master?recursive=1"
@@ -75,6 +77,7 @@ def listed_versions(tree_json):
 def find_header(version, game_exports, fetch, log=print, folder=None):
     """(path, source version) of an il2cpp-api-functions.h for Unity `version` that declares every il2cpp_* name in
     `game_exports`. fetch(url, dst) downloads or raises OSError (with "404" in it when the file isn't there)."""
+    game, version = version, international(version)
     folder = Path(folder) if folder else data_path("il2cpp-api", REPO / "tools" / "il2cpp-api")
     folder.mkdir(parents=True, exist_ok=True)
     tried, available = [], None
@@ -102,8 +105,8 @@ def find_header(version, game_exports, fetch, log=print, folder=None):
         if path is not None:
             gaps = missing_from(path.read_text(errors="replace"), game_exports)
             if not gaps:
-                if candidate != version:
-                    log(f"Using the IL2CPP API list of Unity {candidate} for {version} (same functions as the game)")
+                if candidate != game:
+                    log(f"Using the IL2CPP API list of Unity {candidate} for {game} (same functions as the game)")
                 return path, candidate
             tried.append(f"{candidate}: lacks {', '.join(gaps[:5])}{' …' if len(gaps) > 5 else ''}")
         if available is None:
@@ -111,8 +114,8 @@ def find_header(version, game_exports, fetch, log=print, folder=None):
             order = [v for v in (candidates(version, available)[1:] if available else guesses(version))
                      if v != candidate][:GUESSES if not available else 8]
     shown = "; ".join(tried[:4]) + (f"; and {len(tried) - 4} more" if len(tried) > 4 else "")
-    raise ApiError(f"No IL2CPP API list matches this game's Unity {version}: " + shown +
-                   ". Install Unity " + version + " with Mac Build Support (IL2CPP) in Unity Hub instead.")
+    raise ApiError(f"No IL2CPP API list matches this game's Unity {game}: " + shown +
+                   f". Install Unity {game} with Mac Build Support (IL2CPP) {where(game, 'in Unity Hub')} instead.")
 
 
 def _available(folder, fetch):

@@ -27,9 +27,10 @@ except ImportError:  # python3 -m unittest tests.test_bundle
 UNITY = "6000.0.62f1"
 
 
-def serialized(classes, type_tree=False, payload=64, fmt=22):
+def serialized(classes, type_tree=False, payload=64, fmt=22, first=b"", refers_to=()):
     """A little-endian serialized file: one type per distinct class id, one object (of `payload` bytes) per entry
-    of `classes`. type_tree: each type embeds a 3-node type tree. fmt 22 (48-byte header) or 17..21 (20-byte)."""
+    of `classes`. type_tree: each type embeds a 3-node type tree. fmt 22 (48-byte header) or 17..21 (20-byte).
+    first: what the first object begins with. refers_to: the paths of other files."""
     kinds = sorted(set(classes))
     meta = bytearray(UNITY.encode() + b"\0" + struct.pack("<iBi", 19, type_tree, len(kinds)))
     for cid in kinds:
@@ -53,11 +54,14 @@ def serialized(classes, type_tree=False, payload=64, fmt=22):
             meta += struct.pack("<qqIi", i + 1, start, payload, kinds.index(cid))
         else:
             meta += struct.pack("<qIIi", i + 1, start, payload, kinds.index(cid))
-    meta += struct.pack("<iii", 0, 0, 0) + b"\0"  # script types, externals, ref types, user information
+    meta += struct.pack("<ii", 0, len(refers_to))  # script types, externals
+    for path in refers_to:
+        meta += b"\0" + bytes(16 + 4) + path.encode() + b"\0"
+    meta += struct.pack("<i", 0) + b"\0"  # ref types, user information
     data_offset = (head_size + len(meta) + 15) // 16 * 16
     body = bytearray()
     for i, start in enumerate(starts):
-        body += bytes(start - len(body)) + bytes([(i + 1) & 0xFF]) * payload
+        body += bytes(start - len(body)) + (first if i == 0 else b"").ljust(payload, bytes([(i + 1) & 0xFF]))
     size = data_offset + len(body)
     if fmt >= 22:
         head = struct.pack(">IIII", 0, 0, fmt, 0) + bytes(4) + struct.pack(">IQQQ", len(meta), size, data_offset, 0)
@@ -519,6 +523,7 @@ class PackedGameTests(BundleTestCase):
     def test_verify_layouts_reads_inside_data_unity3d(self):
         from gameport.convert import ConversionError, verify_layouts
         data = packed_game(self.dir, PACKED_NODES)
+        (data / "globalgamemanagers").write_bytes(serialized([141], payload=80))  # from an earlier version of the game
         files = sorted(p for p in self.dir.rglob("*"))
         self.assertEqual(verify_layouts(mock.Mock(release_tree=lambda cid: BYTE_TREE), data, {"data.unity3d": 3}), 2)
         wrong = dict(BYTE_TREE, SubNodes=[dict(n, MetaFlag=0x4000) for n in BYTE_TREE["SubNodes"][:16]])
@@ -527,6 +532,33 @@ class PackedGameTests(BundleTestCase):
         with self.assertRaisesRegex(ConversionError, r"unity_builtin_extra \(in data.unity3d\)"):
             verify_layouts(layouts, data, {"data.unity3d": 3})
         self.assertEqual(sorted(p for p in self.dir.rglob("*")), files)  # nothing written into the game
+
+    def test_verify_layouts_leaves_asset_bundles_out(self):
+        """They may be from another version of Unity, as may a copy that somebody left there. Only a game without
+        shaders elsewhere is judged by them."""
+        from gameport import convert as conv
+        from gameport.convert import ConversionError, verify_layouts
+        layouts, data = mock.Mock(release_tree=lambda cid: BYTE_TREE), self.dir / "Game_Data"
+        self.write("Game_Data/globalgamemanagers", serialized([141]))
+        self.write("Game_Data/level0", serialized([48]))
+        for name, payload in ("old", 80), ("new", 64):  # the layout has 64 bytes
+            self.write(f"Game_Data/StreamingAssets/{name}.bundle",
+                       unityfs([("CAB-v", 4, serialized([48], payload=payload))]))
+        old, new = {"StreamingAssets/old.bundle": 1}, {"StreamingAssets/new.bundle": 1}
+        self.assertEqual(verify_layouts(layouts, data, {**old, "level0": 1}), 2)
+        self.assertEqual(verify_layouts(layouts, data, new), 2)
+        with self.assertRaisesRegex(ConversionError, "don't match this game's old.bundle"):
+            verify_layouts(layouts, data, old)
+        for name, content in ("damaged.bundle", b"UnityFS" + bytes(90)), ("level0.bak", serialized([48], payload=80)):
+            self.write(f"Game_Data/{name}", content)
+            self.assertEqual(verify_layouts(layouts, data, {name: 1, "level0": 1}), 2)
+            self.assertEqual(verify_layouts(layouts, data, {name: 1, **old, **new}), 2)  # one that fits is enough
+            with self.assertRaises((ConversionError, *conv.ODD_CONTENTS)):
+                verify_layouts(layouts, data, {name: 1, **old})
+        packed = packed_game(self.dir / "packed", PACKED_NODES)
+        (packed / "StreamingAssets").mkdir()
+        shutil.copyfile(data / "StreamingAssets/old.bundle", packed / "StreamingAssets/old.bundle")
+        self.assertEqual(verify_layouts(layouts, packed, {**old, "data.unity3d": 3}), 2)
 
     def test_convert_patches_shaders_graphics_api_and_video_shader_inside_data_unity3d(self):
         from gameport import convert as conv
@@ -537,7 +569,7 @@ class PackedGameTests(BundleTestCase):
         original = {p: d for p, _, d in PACKED_NODES}
         seen, events = {}, []
 
-        def fake_convert_file(src, dst, tree, hlslcc=None, sink=None):
+        def fake_convert_file(src, dst, tree, hlslcc=None, **_options):
             Path(dst).write_bytes(Path(src).read_bytes() + b"M" * 1000)
             return [{"shader": "S", "result": "converted", "dropped": []}]
 
@@ -555,11 +587,13 @@ class PackedGameTests(BundleTestCase):
             seen["nodes"] = {n["path"]: n["data"] for n in nodes}
             with bundle.Bundle(replacements["data.unity3d"]) as b:
                 seen["compressed"] = sum(1 for blk in b.blocks if blk[4] == 3)
+            app.mkdir()
             return {"files": {}, "bundle_identifier": "com.company.game"}
 
         layouts = mock.Mock(release_tree=lambda cid: BYTE_TREE)
         checks = {"shader_check": {"state": "skipped", "message": ""}, "boot_test": {"state": "skipped", "message": ""}}
         with mock.patch.multiple(conv, find_unity=mock.DEFAULT, Template=mock.DEFAULT, find_hlslcc=mock.DEFAULT,
+                                 player_style=mock.DEFAULT,
                                  find_layouts=mock.Mock(return_value=layouts), convert_file=fake_convert_file,
                                  patch_graphics_api=fake_graphics_api, add_mac_video_shader=fake_add_video,
                                  has_mac_video_shader=mock.Mock(return_value=False),

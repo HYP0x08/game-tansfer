@@ -29,34 +29,52 @@ saves in its own folder.
 Exit codes: 0 built (also when a check failed), 1 unsupported, 2 failed (also cancelled by SIGINT/SIGTERM).
 """
 import argparse
+import contextlib
+import errno
+import fcntl
 import json
 import os
 import re
 import shutil
 import signal
+import struct
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from pathlib import Path
 
-from . import (bootconfig, bundle, cinematics, fmod, il2cpp, picture, preflight, shader_library, sound_loops, steam,
-               validate)
+from . import (bootconfig, bundle, cancel, cinematics, fmod, il2cpp, picture, preflight, shader_library, sound_loops,
+               steam, validate)
 from .video_shader import MAC_VIDEO_SHADER, VideoShaderError, build_video_shader, cached_video_shader
-from .assemble import Template, TemplateError, app_identity, assemble
+from .assemble import SignError, Template, TemplateError, app_identity, assemble
 from .gfxapi import GraphicsApiError, patch_graphics_api
-from .inspect_game import InputError, blockers, inspect
+from .inspect_game import UNITY_FILES, InputError, blockers, inspect, unreadable
 from .report import CONVERT_ANYWAY, _join, short, write_reports
 from .shader_model import Shader
 from .shaders import convert_file
 from .shaders import parallel as parallel_shaders
+from .style import StyleError, player_style
 from .tools import (ToolError, downloader, downloads_allowed, ensure_unity, find_fmod_mac_libraries, find_hlslcc,
                     find_launcher, find_layouts, find_steam_mac_libraries, find_unity, find_video_shader_override,
                     is_player_only, load_config, local_config)
 from .typetree import SerializedFile, rewrite_file, write_object
+from .unity_players import where
 
 class ConversionError(Exception):
     pass
+
+
+# What reading an object raises when a file is damaged, or has something in it that the converter doesn't know. (Not
+# OSError: the disk can be full.)
+ODD_CONTENTS = (ValueError, LookupError, ArithmeticError, struct.error)
+
+
+def _odd_file(what, otherwise, exc):
+    error = ConversionError(f"{what} If that file is damaged, unpack or download the game again. {otherwise}".rstrip())
+    error.detail = f"{type(exc).__name__}: {exc}"  # for the technical report
+    return error
 
 
 def compute_tree(layouts):
@@ -67,48 +85,63 @@ def compute_tree(layouts):
 
 
 def verify_layouts(layouts, data_dir, shader_files):
-    """The layouts must round-trip this game's objects byte for byte (BuildSettings + one Shader and, when the
-    layouts have one, one ComputeShader per file; of the
-    AssetBundles only the first, whose serialized file is read from a temporary copy). Packed data (data.unity3d):
-    globalgamemanagers, when not loose, and its smallest serialized file with shaders, both from temporary copies."""
-    data = Path(data_dir)
+    """The layouts must round-trip this game's objects byte for byte: BuildSettings, and one Shader and, when the
+    layouts have one, one ComputeShader of each of Unity's own files; of packed data (data.unity3d), its smallest
+    serialized file with shaders. Returns how many were compared. An AssetBundle or a file that isn't Unity's can be
+    damaged or from another version of Unity, and the game may do without it. These count only when no other file has
+    shaders, and one that fits is enough."""
+    data, found = Path(data_dir), 0
     packed = data / bundle.PACKED_DATA
+    classes = (48, 72) if compute_tree(layouts) is not None else (48,)
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-        ggm = data / "globalgamemanagers"
-        if not ggm.is_file():
-            ggm = bundle.extract_node(packed, "globalgamemanagers", Path(tmp) / "globalgamemanagers")
-        sf = SerializedFile(ggm)
-        checks = [(sf, pid, 141, "globalgamemanagers") for pid, o in sf.objects.items() if o["class_id"] == 141]
-        opened = [sf]
-        try:
-            bundles = [rel for rel in shader_files if rel != bundle.PACKED_DATA and bundle.is_unityfs(data / rel)]
-            files = [(data / rel, rel) for rel in shader_files if rel not in bundles and rel != bundle.PACKED_DATA]
-            if bundles:
-                files += [(p, bundles[0]) for p in bundle.extract_serialized(data / bundles[0], tmp)[:1]]
-            if bundle.PACKED_DATA in shader_files:
-                with bundle.Bundle(packed) as b:
-                    nodes = [n for n in b.nodes if n["flags"] & bundle.NODE_SERIALIZED
-                             and bundle.SHADER in bundle.object_classes(b.serialized_metadata(n))]
-                    node = min(nodes, key=lambda n: n["size"])
-                    files.append((b.extract_node(node["path"], Path(tmp) / "packed-node"),
-                                  f"{os.path.basename(node['path'])} (in {bundle.PACKED_DATA})"))
-            compute = compute_tree(layouts) is not None
-            for path, rel in files:
-                f = SerializedFile(path)
-                opened.append(f)
-                for cid in (48, 72) if compute else (48,):
-                    pid = next((p for p, o in f.objects.items() if o["class_id"] == cid), None)
-                    if pid is not None:
-                        checks.append((f, pid, cid, rel))
-            for f, pid, cid, rel in checks:
-                tree = layouts.release_tree(cid)
-                if write_object(f.read_object(pid, tree), tree, f.e) != bytes(f.object_bytes(pid)):
-                    raise ConversionError(f"The object layouts from the Unity install don't match this game's "
-                                          f"{os.path.basename(rel)}.")
-        finally:
-            for f in opened:
-                f.data.close()  # before the temporary copies are removed
-    return len(checks)
+        main = data / "globalgamemanagers"
+        if bundle.has_node(packed, "globalgamemanagers"):
+            main = bundle.extract_node(packed, "globalgamemanagers", Path(tmp) / "globalgamemanagers")
+        found += _check_layouts(layouts, main, "globalgamemanagers", (141,))
+        unitys = [rel for rel in shader_files if UNITY_FILES.fullmatch(rel)]
+        for rel in unitys:
+            found += _check_layouts(layouts, data / rel, rel, classes)
+        if bundle.PACKED_DATA in shader_files:
+            with bundle.Bundle(packed) as b:
+                nodes = [n for n in b.nodes if n["flags"] & bundle.NODE_SERIALIZED
+                         and bundle.SHADER in bundle.object_classes(b.serialized_metadata(n))]
+                node = min(nodes, key=lambda n: n["size"])
+                path = b.extract_node(node["path"], Path(tmp) / "packed-node")
+            unitys.append(f"{os.path.basename(node['path'])} (in {bundle.PACKED_DATA})")
+            found += _check_layouts(layouts, path, unitys[-1], classes)
+        wrong = None
+        for rel in [] if unitys else shader_files:
+            try:
+                path = data / rel
+                paths = bundle.extract_serialized(path, tmp) if bundle.is_unityfs(path) else [path]
+                if fits := sum(_check_layouts(layouts, path, rel, classes) for path in paths):
+                    return found + fits
+            except (ConversionError, *ODD_CONTENTS) as exc:
+                wrong = wrong or exc
+        if wrong:
+            raise wrong
+    return found
+
+
+def _check_layouts(layouts, path, name, classes):
+    """The first object of each of these classes in a serialized file must fit; returns how many there are."""
+    file, found = SerializedFile(path), 0
+    try:
+        for cid in classes:
+            pid = next((p for p, o in file.objects.items() if o["class_id"] == cid), None)
+            if pid is None:
+                continue
+            tree = layouts.release_tree(cid)
+            try:
+                if write_object(file.read_object(pid, tree), tree, file.e) != bytes(file.object_bytes(pid)):
+                    raise ValueError("reading an object and writing it again gives something else")
+            except ODD_CONTENTS as exc:
+                raise _odd_file("The object layouts from the Unity install don't match this game's "
+                                f"{os.path.basename(name)}.", "", exc) from exc
+            found += 1
+    finally:
+        file.data.close()
+    return found
 
 
 def has_mac_video_shader(path, tree):
@@ -173,9 +206,11 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
     started = time.time()
     emit = progress or (lambda event: None)
     report = {"result": "failed", "warnings": [], "steps": []}
-    run = {"stage": "inspect", "reports": None, "created": []}
+    run = {"stage": "inspect", "reports": None, "created": [], "lock": None}
 
     def stage(name, message, fraction):
+        if cancel.asked():  # and it got lost
+            raise KeyboardInterrupt
         run["stage"] = name
         emit({"event": "stage", "stage": name, "message": message, "progress": round(fraction, 3)})
 
@@ -192,11 +227,11 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
         name, _ = app_identity(profile["company"], profile["product"])
         app, test_dir = output_dir / f"{name}.app", output_dir / f"{name}-test-mode"
         report_json, report_md = output_dir / f"{name}-report.json", output_dir / f"{name}-report.md"
-        replaceable = not app.exists() and _unbuilt_report(report_json)
+        replaceable = not os.path.lexists(app) and _unbuilt_report(report_json)
         for p in (app, test_dir, report_json, report_md):
-            if p.exists() and not (replaceable and p not in (app, test_dir)):
+            if os.path.lexists(p) and not (replaceable and p not in (app, test_dir)):
                 raise FileExistsError(f"{p} already exists; choose another output folder or move it away.")
-        run["reports"] = (report_json, report_md)
+        run["app"], run["reports"] = app, (report_json, report_md)
         counted = profile["shader_files"] is not None
         step("inspect", unity=profile["unity"], backend=profile["backend"],
              shader_files=len(profile["shader_files"]) if counted else "not checked",
@@ -219,11 +254,19 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
             if not downloads_allowed(config):  # as before: the user installs it in Unity Hub
                 if isinstance(exc, ToolError):
                     raise
+                if site := where(profile["unity"], ""):  # Unity Hub doesn't have this one
+                    support = " with Mac Build Support (IL2CPP)" if is_il2cpp else ""
+                    raise ToolError(f"Unity {profile['unity']} is installed but its Mac player is missing ({exc}). "
+                                    f"Install it again{support} {site}.")
+                if not is_il2cpp:
+                    raise ToolError(f"Unity {profile['unity']} is installed but its Mac player is missing ({exc}). "
+                                    f"In Unity Hub, remove Unity {profile['unity']} and install it again.")
                 raise ToolError(f"Unity {profile['unity']} is installed but its Mac Build Support ({module}) is "
                                 f"missing ({exc}). Add 'Mac Build Support ({module})' to Unity {profile['unity']} in "
                                 "Unity Hub.")
             # else Mac Build Support alone, downloaded from Unity once for this version (no Editor)
-            unity, unity_how = ensure_unity(profile["unity"], config, profile["backend"], log=downloading)
+            unity, unity_how = ensure_unity(profile["unity"], config, profile["backend"], log=downloading,
+                                            changeset=profile.get("unity_changeset"))
             template = Template(unity, profile["backend"])
         toolchain = il2cpp.find_toolchain(
             unity, profile["unity"], game_assembly=profile["game_assembly"],
@@ -231,6 +274,14 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
         layouts = find_layouts(unity, config, log=log)
         hlslcc = find_hlslcc()
         checked = verify_layouts(layouts, profile["data_dir"], profile["shader_files"])
+        shader_tree, cs_tree = layouts.release_tree(48), compute_tree(layouts)
+        try:
+            style = player_style(template.player, shader_tree, cs_tree)
+        except StyleError as exc:
+            error = ConversionError(f"The Mac player of Unity {profile['unity']} isn't complete: its own graphics "
+                                    "effects can't be read.")
+            error.detail = str(exc)
+            raise error from exc
         gpu = validate.probe_gpu() if shader_check or boot_test else validate.not_probed()
         step("tools", unity_install=str(unity), unity_source=unity_how, layouts=layouts.origin,
              **({"il2cpp_api": toolchain["api_source"]} if isinstance(toolchain, dict) and "api_source" in toolchain
@@ -242,11 +293,9 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                 "(mscorlib.dll, System.dll, ...). Most games run fine; if file, network or process features "
                 "misbehave, convert again with the full Unity install.")
 
-        work = output_dir / f".{name}-work"
-        if work.exists():
-            raise FileExistsError(f"{work} exists from an earlier failed run; remove it first.")
-        work.mkdir()
-        run["created"].append(work)
+        with cancel.later():
+            work, run["lock"] = _work_folder(output_dir, name)
+            run["created"].append(work)
         stage("tools", "Checking the packages this game needs", 0.11)
         packages, steam_result, fmod_result = preflight.check_packages(
             profile, work, lambda: find_steam_mac_libraries(config), lambda: find_fmod_mac_libraries(config), template)
@@ -275,8 +324,8 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                  lift_seconds=built["lift_seconds"], compile_seconds=built["compile_seconds"])
         data = Path(profile["data_dir"])
         replacements, added = {}, {}
-        shader_tree, cs_tree = layouts.release_tree(48), compute_tree(layouts)
-        totals = {"files": 0, "shaders": 0, "dropped": [], "detail": [], "compute": 0, "compute_failed": []}
+        totals = {"files": 0, "shaders": 0, "dropped": [], "detail": [], "compute": 0, "compute_failed": [],
+                  "left": []}
         enlarging = {}  # the shaders a smaller picture needs (picture.NEEDS) -> the converted files that have them
         # the shader check compiles every translated Metal program; collected only when it can run
         sources = validate.MetalSources(work / "metal-sources") if shader_check and gpu["state"] == "ok" else None
@@ -300,8 +349,17 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                     src, out = _take_out(packed, node, work), work / "packed-converted" / node
                     convert_one = convert_file
                 out.parent.mkdir(parents=True, exist_ok=True)
-                extra = {"compute_tree": cs_tree} if cs_tree is not None else {}
-                result = convert_one(str(src), str(out), shader_tree, hlslcc, sink=sources, **extra)
+                try:
+                    result = convert_one(str(src), str(out), shader_tree, hlslcc, sink=sources, compute_tree=cs_tree,
+                                         style=style)
+                except ODD_CONTENTS as exc:
+                    if not node and not UNITY_FILES.fullmatch(rel):
+                        profile["unreadable_bundles"].append(rel)  # the game may do without it: the report names it
+                        continue
+                    if isinstance(exc, bundle.BlockError):  # explain() has words for it
+                        raise
+                    raise _odd_file(f"The graphics effects in the game's file {os.path.basename(node or rel)} can't be "
+                                    "read.", "Otherwise the converter doesn't know them yet.", exc) from exc
                 if node is None:
                     replacements[rel] = out
                 else:
@@ -312,6 +370,8 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                 totals["compute"] += sum(1 for r in result if r["result"] == "converted" and "compute_shader" in r)
                 totals["compute_failed"] += [f"{r['compute_shader']}: {r['kernel']} ({r['reason']})" for r in result
                                              if r["result"] == "failed" and "compute_shader" in r]
+                totals["left"] += [r["shader"] if "shader" in r else r["compute_shader"] for r in result
+                                   if r["result"] == "skipped"]
                 for r in result:
                     if r.get("shader") in picture.NEEDS and r["result"] == "converted" and not bundle.is_unityfs(out):
                         enlarging.setdefault(r["shader"], []).append(out)
@@ -322,7 +382,8 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
         step("shaders", files=totals["files"], shaders_converted=totals["shaders"],
              dropped_programs=len(totals["dropped"]), dropped=totals["dropped"],
              compute_shaders_converted=totals["compute"], compute_shaders_failed=totals["compute_failed"],
-             compute_layout=cs_tree is not None)
+             compute_layout=cs_tree is not None, without_direct3d=len(totals["left"]),
+             without_direct3d_names=totals["left"])
         report["steps"][-1]["dropped_detail"] = totals["detail"]  # for the plain-language summary
         for failed in totals["compute_failed"]:
             report["warnings"].append(f"Compute shader not translated, left for Windows only: {failed}. The game "
@@ -337,12 +398,13 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                                                             {"scale": picture.SCALE}))
 
         stage("graphics_api", "Switching the game's graphics to Metal", 0.62)
-        if (data / "globalgamemanagers").is_file():
+        if not packed:
             old, new = patch_graphics_api(str(data / "globalgamemanagers"), str(work / "globalgamemanagers"),
                                           layouts.release_tree(141))
             replacements["globalgamemanagers"] = work / "globalgamemanagers"
-        else:  # in data.unity3d
+        else:
             out = work / "packed-converted" / "globalgamemanagers"
+            out.parent.mkdir(exist_ok=True)
             old, new = patch_graphics_api(str(_take_out(packed, "globalgamemanagers", work)), str(out),
                                           layouts.release_tree(141))
             packed_out["globalgamemanagers"] = out
@@ -476,12 +538,15 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
             step("packed_data", replaced_nodes=sorted(packed_out), size=repacked["size"], blocks=repacked["blocks"],
                  copied_compressed_blocks=repacked["copied_blocks"])
         stage("assemble", "Building the Mac app", 0.79)
-        for p in (app, test_dir):
-            if p.exists():
-                raise FileExistsError(f"{p} already exists; choose another output folder or move it away.")
-        run["created"].append(app)
-        manifest = assemble(data, template, app, replacements, added, progress=assembling, launcher=launcher,
+        unfinished = work / app.name  # only a whole app gets to its place
+        manifest = assemble(data, template, unfinished, replacements, added, progress=assembling, launcher=launcher,
                             plugins=plugins or None, info_env=info_env, frameworks=frameworks, info_entries=info)
+        for p in (app, test_dir):
+            if os.path.lexists(p):
+                raise FileExistsError(f"{p} already exists; choose another output folder or move it away.")
+        with cancel.later():
+            unfinished.rename(app)
+            run["created"].append(app)
         dropped = sorted(k for k, v in manifest["files"].items() if isinstance(v, str))
         step("assemble", app=str(app), files=len(manifest["files"]), dropped=dropped)
         for p in profile["native_plugins"]:
@@ -508,20 +573,62 @@ def convert(input_path, output_dir, config=None, log=print, progress=None, shade
                       manifest=manifest["files"], build_seconds=round(time.time() - started, 1))
 
         # Checks on this Mac. A cancel still removes the app, the test-mode folder and the work folder.
-        test_dir.mkdir()
-        run["created"].append(test_dir)
+        with cancel.later():
+            test_dir.mkdir()
+            run["created"].append(test_dir)
         checks = report["validation"] = validate.validate(app, test_dir, name, profile["company"], profile["product"],
                                                           gpu, shaders, stage, boot_test, profile["backend"])
         for check, key in (("shaders", "shader_check"), ("boot", "boot_test")):
             emit({"event": "check", "name": check, "state": checks[key]["state"], "message": checks[key]["message"]})
             step(key, state=checks[key]["state"], message=checks[key]["message"])
-        run["created"] = []
         shutil.rmtree(work, ignore_errors=True)
         report["seconds"] = round(time.time() - started, 1)
         return _finish(report, run, stage, emit)
     except (Exception, KeyboardInterrupt) as exc:
-        _fail(exc, report, run, emit)
-        raise
+        if cancel.asked() and not isinstance(exc, KeyboardInterrupt):  # it has turned into another error on its way
+            exc = KeyboardInterrupt()
+        while True:
+            try:
+                _fail(exc, report, run, emit)
+                break
+            except KeyboardInterrupt:  # cancelled a second time, or only now: the clean-up begins again
+                pass
+        raise exc
+    finally:
+        if run["lock"] is not None:
+            os.close(run["lock"])
+
+
+def _work_folder(output_dir, name):
+    """(the hidden folder for all that isn't finished, the lock on it). One that a crash or a power cut left is used
+    again: its lock went with the process that had it."""
+    work = output_dir / f".{name}-work"
+    new = not work.exists()
+    work.mkdir(exist_ok=True)
+    lock = os.open(work, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:  # somebody has it, or this disk has no locks
+        os.close(lock)
+        if new and not isinstance(exc, BlockingIOError):
+            return work, None
+        raise FileExistsError(f"A conversion of this game into {output_dir} is still running, or was stopped before it "
+                              "could clean up. Wait until it has finished, or choose another output folder.")
+    _remove(work.iterdir())
+    return work, lock
+
+
+def _remove(paths):
+    """Remove what this converter made. After a cancel a copy (cp) can still be running, which then writes its file."""
+    for p in paths:
+        for _ in range(20):
+            try:
+                p.unlink() if p.is_symlink() or not p.is_dir() else shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
+            if not os.path.lexists(p):
+                break
+            time.sleep(0.1)
 
 
 def _take_out(packed, node, work):
@@ -543,21 +650,39 @@ def _unbuilt_report(report_json):
         return False
 
 
+@contextlib.contextmanager
+def _undisturbed():
+    """Ctrl-C and SIGTERM do nothing for now: the "done" event is sent once, and what it names stays."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    before = {number: signal.signal(number, signal.SIG_IGN) for number in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler or signal.SIG_DFL)
+
+
 def _finish(report, run, stage, emit):
+    if os.path.lexists(run["app"]) and run["app"] not in run["created"]:  # it came meanwhile, with its reports
+        raise FileExistsError(f"{run['app']} already exists; choose another output folder or move it away.")
     stage("report", "Writing the report", 1.0)
     report_json, report_md = run["reports"]
+    run["created"] += run["reports"]  # until the "done" event names it, a cancel removes everything
     summary = write_reports(report, report_json, report_md)
     built = report["result"] == "built"
     if built:
         for w in summary["whats_missing"]:
             emit({"event": "warning", "message": w})
-    run["done"] = True
     checks = report.get("validation") or {}
-    emit(dict(_done(report["result"], summary["headline"], "" if built else " ".join(summary["whats_missing"]),
-                    report["app"] if built else None, str(report_md), str(report_json)),
-              evidence=summary.get("evidence"), attention=summary.get("attention", False),
-              existing_saves=_at_risk(checks.get("saves") or {}) if built else [],
-              test_mode=checks.get("test_mode", {}).get("command") if built else None))
+    with _undisturbed():
+        run["done"] = True
+        emit(dict(_done(report["result"], summary["headline"], "" if built else " ".join(summary["whats_missing"]),
+                        report["app"] if built else None, str(report_md), str(report_json)),
+                  evidence=summary.get("evidence"), attention=summary.get("attention", False),
+                  existing_saves=_at_risk(checks.get("saves") or {}) if built else [],
+                  test_mode=checks.get("test_mode", {}).get("command") if built else None))
     return report
 
 
@@ -578,11 +703,20 @@ def explain(exc):
     if isinstance(exc, KeyboardInterrupt):
         return "cancelled", "Conversion cancelled.", "The conversion was stopped before it finished."
     if isinstance(exc, FileExistsError):
-        msg = str(exc) if "exist" in str(exc) else f"{exc} already exists; choose another output folder or move it."
+        msg = str(exc)
+        if isinstance(exc.args[0], Path):  # nothing but its place
+            msg += " already exists; choose another output folder or move it."
         return "exists", "Conversion failed: the output folder already has files with this game's name.", msg
+    # by its words: copytree's error lists them for every file, and the compiler has nothing else
+    if isinstance(exc, (OSError, il2cpp.BuildError)) and \
+            os.strerror(errno.ENOSPC) in f"{exc} {getattr(exc, 'detail', '')}":
+        return ("space", "Conversion failed: the disk is full.",
+                "There isn't enough free space for the app. Free some, or choose an output folder on another disk.")
+    if isinstance(exc, bundle.BlockError):  # only noticed now: nobody reads a pack of many GB just to look at it
+        exc = unreadable(exc.path, exc)
     for classes, kind in (((InputError,), "input"), ((preflight.MissingPackagesError,), "packages"),
                           ((ToolError,), "tool"),
-                          ((ConversionError, GraphicsApiError, il2cpp.BuildError), "conversion")):
+                          ((ConversionError, GraphicsApiError, SignError, il2cpp.BuildError), "conversion")):
         if isinstance(exc, classes):
             return kind, "Conversion failed: " + _first_sentence(str(exc)), str(exc)
     if isinstance(exc, OSError):
@@ -602,8 +736,7 @@ def _fail(exc, report, run, emit):
     """Remove what this run created, write a failed report when there is a place for one, send the done event."""
     if run.get("done"):
         return
-    for p in reversed(run["created"]):
-        shutil.rmtree(p, ignore_errors=True)
+    _remove(reversed(run["created"]))
     kind, headline, message = explain(exc)
     report["result"] = "failed"
     report["error"] = {"kind": kind, "type": type(exc).__name__, "stage": run["stage"], "headline": headline,
@@ -613,19 +746,16 @@ def _fail(exc, report, run, emit):
     if kind in ("conversion", "unexpected"):
         report["error"]["traceback"] = "".join(traceback.format_exception(exc))
     paths = (None, None)
-    if run["reports"] and kind not in ("exists", "cancelled"):
+    another = "app" in run and os.path.lexists(run["app"]) and run["app"] not in run["created"]  # and its reports
+    if run["reports"] and kind not in ("exists", "cancelled") and not another:
         try:
             write_reports(report, *run["reports"])
             paths = tuple(str(p) for p in run["reports"])
-        except Exception:
-            pass
-    run["done"] = True
-    emit(_done("failed", headline, message, None, paths[1], paths[0]))
-
-
-def _cancel(signum, frame):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second SIGTERM must not interrupt the clean-up
-    raise KeyboardInterrupt
+        except Exception:  # half a report would be in the way of the next conversion
+            _remove(run["reports"])
+    with _undisturbed():
+        run["done"] = True
+        emit(_done("failed", headline, message, None, paths[1], paths[0]))
 
 
 def main():
@@ -670,7 +800,7 @@ def main():
                                 "[--config FILE] [--progress-json] [--no-shader-check] [--no-boot-test] [--no-unity] "
                                 "[--allow-missing-packages]")
         raise
-    signal.signal(signal.SIGTERM, _cancel)
+    cancel.listen()
     try:
         config = load_config(args.config)
     except (OSError, ValueError) as exc:

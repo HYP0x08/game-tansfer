@@ -2,19 +2,21 @@
 
 translate_program(shader, program) -> (Metal source, reflection spec). The per-variant parameter record and
 the shared parameters rebuild the D3D reflection chunk Unity strips from shipped shaders (rdef.py); HLSLcc
-translates; Unity 6 programs get fixups.py, Unity 2020.3 programs keep HLSLcc's own conventions. Both get
-4-component fragment color outputs (fixups.widen_color_outputs), which Metal needs.
+translates; fixups.py gives the source the conventions of the game's Unity version (style.py) and 4-component fragment
+color outputs, which Metal needs.
 """
 import os
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 
 from . import fixups
 from .blob import entry_param_bytes
 from .paths import tool_path
 from .rdef import add_rdef
+from .style import UNITY_6
 
 DEFAULT_HLSLCC = tool_path("GAMEPORT_HLSLCC", "hlslcc_cli", "hlslcc/build/hlslcc_cli")
 D3D11_TYPES = {15: "vs40", 16: "vs50", 17: "ps40", 18: "ps50", 19: "gs40", 20: "gs50", 21: "hs50", 22: "ds50"}
@@ -23,6 +25,8 @@ UNSUPPORTED_STAGES = (19, 20, 21, 22)
 SVT = {0: 3, 1: 2, 2: 1, 3: 3, 4: 2, 5: 19}  # Unity ShaderParamType -> D3D_SHADER_VARIABLE_TYPE
 SRV_DIM = {2: 4, 3: 8, 4: 9, 5: 5, 6: 10}  # Unity TextureDimension -> D3D_SRV_DIMENSION
 
+
+TIME_LIMIT = 60  # seconds for one program; it usually takes a few thousandths of one
 
 FILTERS = ("point", "linear", "trilinear")           # Unity FilterMode
 WRAPS = ("repeat", "clamp", "mirror", "mirroronce")  # Unity TextureWrapMode
@@ -151,7 +155,8 @@ def build_spec(prog, variant):
         ms = t["m_MultiSampled"] and t["m_Dim"] == 2
         textures.append({"name": names[t["m_NameIndex"]], "slot": t["m_Index"],
                          "sampler_slot": t["m_SamplerIndex"] if 0 <= t["m_SamplerIndex"] < 16 else -1,
-                         "srv_dim": 6 if ms else SRV_DIM.get(t["m_Dim"], 4), "unity_dim": t["m_Dim"]})
+                         "srv_dim": 6 if ms else SRV_DIM.get(t["m_Dim"], 4), "unity_dim": t["m_Dim"],
+                         "multisampled": bool(t["m_MultiSampled"])})
     for r in variant["resources"]:
         if r[1] == "cbuffer":
             cb(r[0], 0)["slot"] = r[2]
@@ -164,7 +169,8 @@ def build_spec(prog, variant):
             dim, multisampled = packed >> 1, packed & 1  # variant records store (TextureDimension << 1) | MS
             srv = 6 if (multisampled and dim == 2) else SRV_DIM.get(dim, 4)
             textures.append({"name": name, "slot": index, "sampler_slot": sampler if sampler < 16 else -1,
-                             "srv_dim": srv, "unity_dim": dim, "from_variant": True})
+                             "srv_dim": srv, "unity_dim": dim, "multisampled": bool(multisampled),
+                             "from_variant": True})
     bound = {t["sampler_slot"] for t in textures}
     samplers = []
     for slot, flags in inline:
@@ -181,27 +187,23 @@ def build_spec(prog, variant):
             "buffers": buffers}
 
 
-def structured_strides(dxbc):
-    """{t register: element stride} from the dcl_resource_structured declarations (D3D10_SB opcode 162) in SHEX.
+def structured_strides(tokens):
+    """{t register: element stride} from the dcl_resource_structured declarations (D3D10_SB opcode 162) in SHEX, with
+    None for a ByteAddressBuffer (dcl_resource_raw, 161), which has none.
     Unity's parameter records do not carry the stride; HLSLcc reads it from the reflection chunk."""
-    count = struct.unpack_from("<I", dxbc, 28)[0]
-    for off in struct.unpack_from("<%dI" % count, dxbc, 32):
-        if dxbc[off:off + 4] not in (b"SHEX", b"SHDR"):
-            continue
-        size = struct.unpack_from("<I", dxbc, off + 4)[0]
-        toks = struct.unpack_from("<%dI" % (size // 4), dxbc, off + 8)
-        out, i = {}, 2
-        while i < len(toks):
-            op, length = toks[i] & 0x7FF, (toks[i] >> 24) & 0x7F
-            if op == 0x23:  # customdata: the length is in the next token
-                length = toks[i + 1]
-            if op == 162:  # dcl_resource_structured tN, stride: operand token, register, stride
-                out[toks[i + 2]] = toks[i + 3]
-            if length == 0:
-                break
-            i += length
-        return out
-    return {}
+    out, i = {}, 2
+    while i < len(tokens):
+        op, length = tokens[i] & 0x7FF, (tokens[i] >> 24) & 0x7F
+        if op == 0x23:  # customdata: the length is in the next token
+            length = tokens[i + 1]
+        if op == 162:  # dcl_resource_structured tN, stride: operand token, register, stride
+            out[tokens[i + 2]] = tokens[i + 3]
+        elif op == 161:  # dcl_resource_raw tN: operand token, register
+            out[tokens[i + 2]] = None
+        if length == 0:
+            break
+        i += length
+    return out
 
 
 class TranslateError(Exception):
@@ -217,28 +219,57 @@ def program_dxbc(entry):
     return entry[d:d + struct.unpack_from("<I", entry, d + 24)[0]]
 
 
-def translate_program(sh, pr, hlslcc=DEFAULT_HLSLCC, tmp=None):
-    """D3D11 program -> (Metal source, reflection spec). Unity 6 fix-ups are applied for 6000.x entries only;
-    Unity 2020.3's Metal output uses the same conventions as the public 2020 HLSLcc. Raises TranslateError."""
+def program_tokens(dxbc):
+    """The tokens of the program's code (SHEX or SHDR). A program for shader model 6, which only Direct3D 12 runs, has
+    none: the same container holds DXIL then, which HLSLcc can't read."""
+    count = struct.unpack_from("<I", dxbc, 28)[0]
+    for off in struct.unpack_from("<%dI" % count, dxbc, 32):
+        if dxbc[off:off + 4] in (b"SHEX", b"SHDR"):
+            size = struct.unpack_from("<I", dxbc, off + 4)[0]
+            return struct.unpack_from("<%dI" % (size // 4), dxbc, off + 8)
+    raise TranslateError("no-shex")
+
+
+def run_hlslcc(hlslcc, source, output):
+    """The translator's run, or TranslateError: with some damaged programs it never ends. It is stopped at once when the
+    source is gone, because the conversion was cancelled (shaders.parallel)."""
+    with subprocess.Popen([hlslcc, source, output, "20000"], text=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as run:
+        try:
+            end = time.monotonic() + TIME_LIMIT
+            while time.monotonic() < end and os.path.exists(source):
+                try:
+                    said = run.communicate(timeout=0.5)
+                    return subprocess.CompletedProcess(run.args, run.returncode, *said)
+                except subprocess.TimeoutExpired:
+                    pass
+        finally:
+            run.kill()  # does nothing when it has ended
+    raise TranslateError("translate-failed", f"stopped after {TIME_LIMIT} seconds")
+
+
+def translate_program(sh, pr, hlslcc=DEFAULT_HLSLCC, tmp=None, style=UNITY_6):
+    """D3D11 program -> (Metal source, reflection spec). Raises TranslateError."""
     if pr["gpu_type"] in UNSUPPORTED_STAGES:
         raise TranslateError("unsupported-stage")
     params = None if pr["param_index"] is None else sh.entries[4][pr["param_index"]]
-    return translate_entry(sh.entries[4][pr["blob_index"]], params, pr, hlslcc, tmp)
+    return translate_entry(sh.entries[4][pr["blob_index"]], params, pr, hlslcc, tmp, style)
 
 
-def translate_entry(entry, params, pr, hlslcc=DEFAULT_HLSLCC, tmp=None):
-    """translate_program for the program's blob entry and its per-variant parameter record: a separate blob entry
-    (6000.x), or None when it is the tail of the program entry (2020.3). Needs no Shader, so it can run in another
-    process (shaders.parallel)."""
+def translate_entry(entry, params, pr, hlslcc=DEFAULT_HLSLCC, tmp=None, style=UNITY_6):
+    """translate_program for the program's blob entry and its per-variant parameter record: a separate blob entry, or
+    None when it is the tail of the program entry (shader_model.program_lists). Needs no Shader, so it can run in
+    another process (shaders.parallel)."""
     if pr["gpu_type"] in UNSUPPORTED_STAGES:
         raise TranslateError("unsupported-stage")
     dxbc = program_dxbc(entry)
-    is_2020 = struct.unpack_from("<I", entry, 0)[0] == 201806140
+    tokens = program_tokens(dxbc)
     try:
         spec = build_spec(pr, parse_params(entry_param_bytes(entry) if params is None else params))
-        strides = structured_strides(dxbc) if spec["buffers"] else {}
+        strides = structured_strides(tokens) if spec["buffers"] else {}
         for b in spec["buffers"]:
             b["stride"] = strides.get(b["slot"], 0)
+        spec["raw_buffers"] = [b for b in spec["buffers"] if b["stride"] is None]
     except (ParamError, KeyError, struct.error, UnicodeDecodeError) as exc:
         raise TranslateError("spec-failed", str(exc))
     owned_tmp = tmp is None
@@ -247,7 +278,7 @@ def translate_entry(entry, params, pr, hlslcc=DEFAULT_HLSLCC, tmp=None):
         src, raw = os.path.join(tmp, "in.dxbc"), os.path.join(tmp, "out.metal")
         with open(src, "wb") as f:
             f.write(add_rdef(dxbc, spec))
-        run = subprocess.run([hlslcc, src, raw, "20000"], capture_output=True, text=True)
+        run = run_hlslcc(hlslcc, src, raw)
         if run.returncode != 0 and pr["gpu_type"] in (19, 20):
             raise TranslateError("unsupported-stage")  # geometry shaders: Metal has none; Unity's Mac build drops them
         if run.returncode != 0:
@@ -255,7 +286,7 @@ def translate_entry(entry, params, pr, hlslcc=DEFAULT_HLSLCC, tmp=None):
                 l for l in run.stderr.splitlines() if l.startswith(("#error", "#fail")))[:300])
         with open(raw) as f:
             msl = f.read()
-        return fixups.widen_color_outputs(msl if is_2020 else fixups.fix(msl)), spec
+        return fixups.widen_color_outputs(fixups.fix(msl, style)), spec
     finally:
         if owned_tmp:
             shutil.rmtree(tmp, ignore_errors=True)

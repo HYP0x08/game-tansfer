@@ -23,6 +23,8 @@ _decode_buffer = _load_libcompression()
 
 
 def lz4_block(src, size):
+    if size > 255 * len(src):  # more than LZ4 can pack: a damaged size, which may ask for gigabytes
+        raise ValueError(f"lz4: {len(src)} bytes can't hold {size}")
     if _decode_buffer is not None and size:
         out = ctypes.create_string_buffer(size)
         if _decode_buffer(out, size, bytes(src), len(src), None, _LZ4_RAW) == size:

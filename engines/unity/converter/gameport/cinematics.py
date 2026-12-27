@@ -30,23 +30,21 @@ def externals(sf):
     p = sf.object_count_pos
     (n,) = struct.unpack_from(e + "i", data, p)
     p += 4
-    for _ in range(n):
-        p = (p + 3) & ~3
-        p += 24
+    if n:
+        p = (p + 3 & ~3) + 24 * n
     (scripts,) = struct.unpack_from(e + "i", data, p)
     p += 4
-    for _ in range(scripts):
-        p += 4
-        p = (p + 3) & ~3
-        p += 8
+    if scripts:  # each: an int, and 8 bytes that begin at a multiple of 4
+        p = (p + 7 & ~3) + 8 + 12 * (scripts - 1)
     (n_ext,) = struct.unpack_from(e + "i", data, p)
     p += 4
     out = []
     for _ in range(n_ext):
-        p = data.find(b"\0", p) + 1  # empty string
-        p += 16 + 4                   # guid, type
-        end = data.find(b"\0", p)
-        out.append(os.path.basename(bytes(data[p:end]).decode()))
+        name = data.find(b"\0", p, sf.data_offset) + 1 + 16 + 4  # after an empty string, a guid and a type
+        end = data.find(b"\0", name, sf.data_offset)
+        if name < p or end < 0:
+            raise ValueError("the list of external files has no end")
+        out.append(os.path.basename(bytes(data[name:end]).decode()))
         p = end + 1
     return out
 

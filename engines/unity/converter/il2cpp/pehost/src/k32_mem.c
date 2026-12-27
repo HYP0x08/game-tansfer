@@ -5,7 +5,6 @@
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -109,8 +108,7 @@ typedef struct region {
     struct region *next;
 } region;
 
-static region *regions;
-static pthread_mutex_t vm_lock = PTHREAD_MUTEX_INITIALIZER;
+static region *regions, *unused;  // with ph_lock
 
 static int to_posix(DWORD p) {
     int prot;
@@ -156,20 +154,36 @@ static void apply_prot(region *r, uint64_t start, uint64_t end) {
     }
 }
 
+// A region's record and its list of pages are not from malloc: the collector calls VirtualAlloc while it has stopped
+// the other threads (its mark stack grows), and one of them can have malloc's own lock. The records lie side by side,
+// because find_region goes through all of them. If each began a page of its own, they would share a few lines of the
+// processor's caches, and VirtualQuery, with which the collector goes through a new thread's stack page by page, would
+// take up to 30 times as long.
+static void *pages(size_t size) { return mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0); }
+static size_t prot_size(uint64_t size) { return (size / PG + 1) * sizeof(uint16_t); }
+
 static region *add_region(uint64_t base, uint64_t size, DWORD protect, DWORD type) {
-    region *r = calloc(1, sizeof *r);
-    r->base = base, r->size = size, r->alloc_protect = protect, r->type = type;
-    r->prot = calloc(size / PG, sizeof *r->prot);
-    r->next = regions;
+    enum { MORE = 1 << 16 };
+    if (!unused) {
+        region *more = pages(MORE);
+        if (more == MAP_FAILED) return NULL;
+        for (size_t i = MORE / sizeof *more; i--;) more[i].next = unused, unused = &more[i];
+    }
+    uint16_t *prot = pages(prot_size(size));
+    if (prot == MAP_FAILED) return NULL;
+    region *r = unused;
+    unused = r->next;
+    *r = (region){base, size, protect, type, prot, regions};
     regions = r;
     return r;
 }
 
 // The DLL image is a MEM_IMAGE region with per-section protections.
 void ph_vm_register_image(const ph_image *img) {
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     uint64_t size = (img->size + PG - 1) & ~(PG - 1);
     region *r = add_region((uint64_t)img->base, size, PAGE_EXECUTE_WRITECOPY, MEM_IMAGE);
+    if (!r) ph_fatal("no memory for the list of the DLL's pages");
     for (uint64_t i = 0; i < size / PG; i++) r->prot[i] = PAGE_READONLY;
     for (int s = 0; s < img->nsections; s++) {
         DWORD c = img->sections[s].characteristics, p = PAGE_READONLY;
@@ -179,13 +193,13 @@ void ph_vm_register_image(const ph_image *img) {
         uint64_t first = img->sections[s].rva / PG, n = (img->sections[s].vsize + PG - 1) / PG;
         for (uint64_t i = first; i < first + n && i < size / PG; i++) r->prot[i] = (uint16_t)p;
     }
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
 }
 
 WIN("KERNEL32.dll", void *, VirtualAlloc, void *addr, SIZE_T size, DWORD type, DWORD protect) {
     TRACE("VirtualAlloc(%p, 0x%llx, 0x%x, 0x%x)", addr, (unsigned long long)size, type, protect);
     if (!size) { ph_set_last_error(ERROR_INVALID_PARAMETER); return NULL; }
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     void *result = NULL;
     if (type & MEM_RESET) {  // contents no longer needed; keep the pages
         result = addr;
@@ -222,17 +236,18 @@ WIN("KERNEL32.dll", void *, VirtualAlloc, void *addr, SIZE_T size, DWORD type, D
     }
     if (p == MAP_FAILED) { ph_set_last_error(ERROR_NOT_ENOUGH_MEMORY); goto out; }
     r = add_region((uint64_t)p, len, protect, MEM_PRIVATE);
+    if (!r) { munmap(p, len); ph_set_last_error(ERROR_NOT_ENOUGH_MEMORY); goto out; }
     if (type & MEM_COMMIT)
         for (uint64_t i = 0; i < len / PG; i++) r->prot[i] = (uint16_t)protect;
     result = p;
 out:
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
     return result;
 }
 
 WIN("KERNEL32.dll", BOOL, VirtualFree, void *addr, SIZE_T size, DWORD type) {
     TRACE("VirtualFree(%p, 0x%llx, 0x%x)", addr, (unsigned long long)size, type);
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     BOOL ok = FALSE;
     region *r = find_region((uint64_t)addr);
     if (!r || r->type == MEM_IMAGE) { ph_set_last_error(ERROR_INVALID_ADDRESS); goto out; }
@@ -241,8 +256,8 @@ WIN("KERNEL32.dll", BOOL, VirtualFree, void *addr, SIZE_T size, DWORD type) {
         munmap((void *)r->base, r->size);
         for (region **pp = &regions; *pp; pp = &(*pp)->next)
             if (*pp == r) { *pp = r->next; break; }
-        free(r->prot);
-        free(r);
+        munmap(r->prot, prot_size(r->size));
+        r->next = unused, unused = r;
         ok = TRUE;
     } else if (type & MEM_DECOMMIT) {
         uint64_t start = (uint64_t)addr & ~(PG - 1);
@@ -259,14 +274,14 @@ WIN("KERNEL32.dll", BOOL, VirtualFree, void *addr, SIZE_T size, DWORD type) {
         ok = TRUE;
     } else ph_set_last_error(ERROR_INVALID_PARAMETER);
 out:
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
     return ok;
 }
 
 WIN("KERNEL32.dll", BOOL, VirtualProtect, void *addr, SIZE_T size, DWORD protect, DWORD *old) {
     TRACE("VirtualProtect(%p, 0x%llx, 0x%x)", addr, (unsigned long long)size, protect);
     uint64_t start = (uint64_t)addr & ~(PG - 1), end = ((uint64_t)addr + size + PG - 1) & ~(PG - 1);
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     region *r = find_region(start);
     DWORD prev = r ? r->prot[(start - r->base) / PG] : PAGE_READWRITE;
     if (r) {
@@ -275,12 +290,13 @@ WIN("KERNEL32.dll", BOOL, VirtualProtect, void *addr, SIZE_T size, DWORD protect
     } else {  // memory pehost did not allocate through VirtualAlloc: whole host pages only
         uint64_t hp = (uint64_t)getpagesize(), hstart = (start + hp - 1) & ~(hp - 1), hend = end & ~(hp - 1);
         if (hend > hstart && mprotect((void *)hstart, hend - hstart, to_posix(protect))) {
-            pthread_mutex_unlock(&vm_lock);
-            ph_set_last_error(ph_errno_to_win(errno));
+            DWORD why = ph_errno_to_win(errno);  // ph_unlock can wait, which changes errno
+            ph_unlock();
+            ph_set_last_error(why);
             return FALSE;
         }
     }
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
     if (old) *old = prev ? prev : PAGE_NOACCESS;
     return TRUE;
 }
@@ -308,7 +324,7 @@ WIN("KERNEL32.dll", SIZE_T, VirtualQuery, const void *addr, MBI *mbi, SIZE_T len
     uint64_t page = (uint64_t)addr & ~(PG - 1);
     memset(mbi, 0, sizeof *mbi);
     mbi->BaseAddress = page;
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     region *r = find_region(page);
     if (r) {
         uint64_t i = (page - r->base) / PG, n = r->size / PG, j = i;
@@ -319,10 +335,10 @@ WIN("KERNEL32.dll", SIZE_T, VirtualQuery, const void *addr, MBI *mbi, SIZE_T len
         mbi->State = r->prot[i] ? MEM_COMMIT : MEM_RESERVE;
         mbi->Protect = r->prot[i];
         mbi->Type = r->type;
-        pthread_mutex_unlock(&vm_lock);
+        ph_unlock();
         return sizeof *mbi;
     }
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
     uint64_t lo, hi;
     if (ph_stack_of(page, &lo, &hi)) {  // a thread stack: committed and writable up to its top
         mbi->AllocationBase = lo;
@@ -417,25 +433,25 @@ WIN("KERNEL32.dll", void *, MapViewOfFile, HANDLE hmap, DWORD access, DWORD off_
                          : mmap(NULL, len, prot, MAP_SHARED | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) { ph_set_last_error(ph_errno_to_win(errno)); return NULL; }
     view *v = malloc(sizeof *v);
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     *v = (view){(uint64_t)p, len, views};
     views = v;
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
     return p;
 }
 
 WIN("KERNEL32.dll", BOOL, UnmapViewOfFile, const void *p) {
-    pthread_mutex_lock(&vm_lock);
+    ph_lock();
     for (view **pp = &views; *pp; pp = &(*pp)->next)
         if ((*pp)->base == (uint64_t)p) {
             view *v = *pp;
             *pp = v->next;
-            pthread_mutex_unlock(&vm_lock);
+            ph_unlock();
             munmap((void *)v->base, v->len);
             free(v);
             return TRUE;
         }
-    pthread_mutex_unlock(&vm_lock);
+    ph_unlock();
     ph_set_last_error(ERROR_INVALID_ADDRESS);
     return FALSE;
 }

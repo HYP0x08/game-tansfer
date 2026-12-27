@@ -135,7 +135,7 @@ def find_toolchain(unity_contents, version, lift_python=None, game_assembly=None
             raise ToolError(str(exc))
         return dict(found, api_header=str(path), api_source=f"Il2CppVersions, Unity {source}")
     raise ToolError(f"Unity {version} is missing a file the IL2CPP translation needs ({API_HEADERS[0]}). Reinstall "
-                    "this Unity version from Unity Hub.")
+                    "this Unity version.")
 
 
 def _run(argv, what, cwd, env=None):

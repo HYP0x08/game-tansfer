@@ -623,7 +623,7 @@ def _signal(proc, sig, group):
             os.killpg(proc.pid, sig)  # the boot test's own session: the game and anything it started
         else:
             proc.send_signal(sig)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):  # it has just ended: macOS "doesn't permit" signals to its group then
         pass
 
 

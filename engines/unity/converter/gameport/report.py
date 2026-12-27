@@ -10,6 +10,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from .fmod import FMOD_CORE_PLUGIN_FILES
+from .inspect_game import names_shown
 from .paths import shown
 from .tools import package_dir
 
@@ -154,6 +155,18 @@ def code_patcher_note(patchers):
     return [f"The game includes Harmony or MonoMod ({names}), which change the game's code while it runs, usually "
             "for mods. Older versions of them don't work on Apple Silicon Macs: if the game crashes when it starts "
             "or loads mods, it needs newer versions of these files."]
+
+
+def beside_notes(loaders, folders):
+    """What is beside the game's .exe stays there: the app has the *_Data folder."""
+    notes = []
+    if loaders:  # they get into the game through a Windows DLL there
+        notes.append(f"The game's folder has {_join(loaders)}. On Windows that loads mods and translations into the "
+                     "game; the Mac app is the game without them.")
+    if folders:
+        notes.append(f"Beside the game's .exe there are other folders ({names_shown(folders)}). They aren't in the Mac "
+                     "app; if the game needs one of them, something will be missing.")
+    return notes
 
 
 def dropped_notes(dropped):
@@ -372,6 +385,7 @@ def _built(report, p, game):
         native_plugins = [np for np in native_plugins if not is_core[np]]
     missing = fmod_missing_notes + plugin_notes(native_plugins) + steam_missing_notes
     missing += code_patcher_note(p.get("code_patchers", []))
+    missing += beside_notes(p.get("mod_loaders"), p.get("folders_beside"))
     if code:
         missing.append("Converting IL2CPP games is new: so far one game has been played through after conversion. "
                        + (f"{_n(code['unsupported_instructions'], 'rarely used instruction')} in its code "
@@ -380,6 +394,10 @@ def _built(report, p, game):
                        + "Windows features its code uses that the translation doesn't provide yet also stop it "
                          "with an error.")
     missing += dropped_notes(s.get("dropped_detail", []) if s else [])
+    if p.get("unreadable_bundles"):
+        missing.append(f"Some of the game's files can't be read: {names_shown(p['unreadable_bundles'])}. They are "
+                       "damaged, encrypted or from another version of Unity. The graphics effects in them weren't "
+                       "converted, so what uses them may be missing or pink.")
     uncovered = videos - (a["videos"] if a else 0)  # embedded videos the game still opens from inside the app
     if videos and "mac_video_shader" not in steps:
         reason = (steps.get("mac_video_shader_missing") or {}).get("reason", "")

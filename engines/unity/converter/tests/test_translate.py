@@ -12,18 +12,22 @@ built with Unity 2020.3 (samples/video-test/input/) and is skipped when that bui
 import json
 import os
 import re
+import signal
 import struct
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from gameport import translate
 from gameport.fixups import widen_color_outputs
 from gameport.metal import canonical_params, metal_param_record
-from gameport.rdef import SIT_STRUCTURED, build_rdef
-from gameport.translate import ParamError, build_spec, inline_sampler_name, parse_params, structured_strides
+from gameport.rdef import SIT_BYTEADDRESS, SIT_STRUCTURED, build_rdef
+from gameport.translate import (ParamError, TranslateError, build_spec, inline_sampler_name, parse_params,
+                                program_tokens, structured_strides)
 from gameport.validate import find_metalcheck
+from tests.test_compute import dxbc, op
 
 REPO = Path(__file__).resolve().parents[2]
 UNITY_2020 = Path("/Applications/Unity/Hub/Editor/2020.3.25f1/Unity.app/Contents")
@@ -108,7 +112,8 @@ class VariantRecords(unittest.TestCase):
         shex = b"SHEX" + struct.pack("<I", 4 * len(toks)) + struct.pack("<%dI" % len(toks), *toks)
         dxbc = bytearray(b"DXBC" + b"\0" * 16 + struct.pack("<III", 1, 0, 1) + struct.pack("<I", 36)) + shex
         struct.pack_into("<I", dxbc, 24, len(dxbc))
-        self.assertEqual(structured_strides(bytes(dxbc)), {0: 64})
+        for name in b"SHEX", b"SHDR":  # shader model 5, shader model 4
+            self.assertEqual(structured_strides(program_tokens(bytes(dxbc).replace(b"SHEX", name))), {0: 64})
 
     def test_reflection_lists_a_structured_buffer_with_its_stride(self):
         spec = {"cbuffers": [], "textures": [], "samplers": [],
@@ -122,6 +127,51 @@ class VariantRecords(unittest.TestCase):
         self.assertEqual((nvars, size, cb_type), (0, 64, 3))  # D3D_CT_RESOURCE_BIND_INFO: HLSLcc reads the stride
         self.assertEqual(body[cb_name:body.index(b"\0", cb_name)], b"_SpriteBoneTransforms")
         self.assertEqual(name_at, cb_name)
+
+    def test_a_program_for_shader_model_6_is_only_left_out(self):
+        """It looks the same from outside, but has DXIL instead of the tokens."""
+        program = dxbc([op(62, 1)], 0).replace(b"SHEX", b"DXIL")
+        with self.assertRaises(TranslateError) as caught:
+            translate.translate_entry(program, record([]), {"gpu_type": 18, "common": {}, "names": {}})
+        self.assertEqual(caught.exception.kind, "no-shex")
+
+    def test_a_translator_that_does_not_end(self):
+        """As with some damaged programs. It is stopped, and only that program is left out."""
+        started, popen = [], subprocess.Popen
+
+        def start(*command, **how):
+            started.append(popen(*command, **how))
+            return started[-1]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(translate, "TIME_LIMIT", 0.2), \
+                mock.patch.object(subprocess, "Popen", start):
+            stuck = Path(tmp, "hlslcc")
+            stuck.write_text("#!/bin/sh\nexec sleep 60\n")
+            stuck.chmod(0o755)
+            with self.assertRaises(TranslateError) as caught:
+                translate.translate_entry(dxbc([op(62, 1)], 0), record([]), {"gpu_type": 18, "common": {}, "names": {}},
+                                          str(stuck))
+        self.assertEqual((caught.exception.kind, str(caught.exception), [run.returncode for run in started]),
+                         ("translate-failed", "stopped after 0.2 seconds", [-signal.SIGKILL]))
+
+    def test_a_byte_address_buffer_keeps_its_name(self):
+        """The translator makes up a name for one that isn't in the reflection. The record wouldn't have that, and the
+        player would bind nothing."""
+        seen = []
+
+        def hlslcc(*command):
+            seen.append(Path(command[1]).read_bytes())
+            Path(command[2]).write_text("")
+            return mock.Mock(returncode=0)
+        program = dxbc([op(162, 4), 0x107000, 0, 16, op(161, 3), 0x107000, 1, op(62, 1)], 0)  # its buffers t0 and t1
+        with mock.patch.object(translate, "run_hlslcc", hlslcc):
+            translate.translate_entry(program, record([("_Points", 2, 0, 1), ("_Bytes", 2, 1, 1)]),
+                                      {"gpu_type": 18, "common": {}, "names": {}})
+        body = seen[0][seen[0].index(b"RDEF") + 8:]
+        _ncb, _cb_off, count, at = struct.unpack_from("<4I", body, 0)
+        listed = [struct.unpack_from("<6I", body, at + 32 * i) for i in range(count)]
+        self.assertEqual([(body[name:body.index(b"\0", name)], kind, stride, slot)
+                          for name, kind, _ret, _dim, stride, slot in listed],
+                         [(b"_Points", SIT_STRUCTURED, 16, 0), (b"_Bytes", SIT_BYTEADDRESS, 0, 1)])
 
     def test_reflection_lists_struct_members_by_offset(self):
         # URP's instancing struct as Unity records it: vectors first, then matrices. HLSLcc takes the struct's size
@@ -142,6 +192,17 @@ class VariantRecords(unittest.TestCase):
         names = [body[n:body.index(b"\0", n)].decode() for n, _t, _o in members]
         self.assertEqual([o for _n, _t, o in members], [0, 64, 128])
         self.assertEqual(names, ["unity_ObjectToWorldArray", "unity_WorldToObjectArray", "unity_RenderingLayerArray"])
+
+    def test_multisampled_textures(self):
+        """The player doesn't bind a texture when the record says something else about it."""
+        for dim, declared in (2, "texture2d_ms"), (5, "texture2d_ms_array"):
+            shared = {"m_TextureParams": [{"m_NameIndex": 0, "m_Index": 0, "m_SamplerIndex": -1, "m_Dim": dim,
+                                           "m_MultiSampled": True}]}
+            for common, own in (shared, []), ({}, [("_MainTex", 0, 0, 0xFFFFFFFF, dim << 1 | 1)]):
+                spec = build_spec({"names": {0: "_MainTex"}, "common": common}, parse_params(record(own)))
+                msl = f"fragment Mtl_FragmentOut xlatMtlMain(\n    {declared}<float> _MainTex [[ texture(0) ]] )\n"
+                self.assertEqual(canonical_params(metal_param_record(msl, spec, "progFragment"))["textures"],
+                                 {"_MainTex": (0, -1, dim << 1 | 1)})
 
     def test_metal_record_binds_the_buffer_index(self):
         msl = ("struct _SpriteBoneTransforms_Type\n{\n    uint value[16];\n};\n\n"

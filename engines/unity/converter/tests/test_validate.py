@@ -499,7 +499,7 @@ GAMES = {
 class BootRunTests(unittest.TestCase):
     """The boot test's start, watch and stop, with a fake game and a stand-in for sandbox-exec."""
 
-    def run_game(self, kind, progress=None):
+    def run_game(self, kind, progress=None, scene_timeout=60):
         tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, tmp)
         app = tmp / "Game.app"
@@ -515,7 +515,7 @@ class BootRunTests(unittest.TestCase):
         (test_dir / validate.PROFILE_NAME).write_text(validate.profile_text("Co", "Game"))
         gpu = {"state": "ok", "device": "Fake GPU", "window_server": True, "reason": None}
         with unittest.mock.patch.multiple(validate, SANDBOX_EXEC=fake_tool(tmp, FAKE_SANDBOX),
-                                          WATCH_SECONDS=1, SCENE_TIMEOUT=2):
+                                          WATCH_SECONDS=1, SCENE_TIMEOUT=scene_timeout):
             rec = validate.boot_test(app, test_dir, "Co", "Game", gpu, progress, real=str(tmp / "home"))
         return rec, test_dir
 
@@ -553,7 +553,12 @@ class BootRunTests(unittest.TestCase):
         self.assertEqual(rec["crash"], ["Crash!!!"])
 
     def test_no_scene(self):
-        rec, _ = self.run_game("stuck")
+        def wait_until_it_runs(message, _fraction):  # on a busy Mac the fake game may need longer than the 2 seconds
+            deadline = time.monotonic() + 60
+            while message is None and not (self.test_dir / "boot-test/home/pid").is_file():
+                self.assertLess(time.monotonic(), deadline, "the fake game didn't start")
+                time.sleep(0.01)
+        rec, _ = self.run_game("stuck", wait_until_it_runs, scene_timeout=2)
         self.assertEqual(rec["state"], "failed")
         self.assertIn("did not load its first scene within 2 seconds", rec["message"])
         self.assertFalse(rec["still_running"])
@@ -573,13 +578,21 @@ class BootRunTests(unittest.TestCase):
 
 
 class StopTests(unittest.TestCase):
+    def test_a_program_that_has_just_ended(self):
+        proc = subprocess.Popen(["/usr/bin/true"], start_new_session=True)
+        while subprocess.run(["ps", "-o", "stat=", "-p", str(proc.pid)], capture_output=True).stdout[:1] != b"Z":
+            time.sleep(0.01)
+        with unittest.mock.patch.object(proc, "poll", return_value=None):  # a moment ago it was still running
+            validate.stop(proc)
+        self.assertEqual(proc.returncode, 0)
+
     def test_stops_the_whole_group(self):
         proc = subprocess.Popen(["/bin/sh", "-c", "sleep 30 & sleep 30; wait"], start_new_session=True)
         time.sleep(0.3)
         validate.stop(proc, grace=2)
         self.assertEqual(proc.returncode, -signal.SIGTERM)
         time.sleep(0.2)
-        with self.assertRaises(ProcessLookupError):
+        with self.assertRaises((ProcessLookupError, PermissionError)):  # it's gone, or has only just ended
             os.killpg(proc.pid, 0)
 
     def test_kills_after_grace(self):
@@ -733,6 +746,16 @@ class PluginNoteTests(unittest.TestCase):
         self.assertEqual(len(unknown), 1)
         self.assertIn("unknown", unknown[0])
         self.assertIn("MysteryNative.dll", unknown[0])
+
+    def test_what_is_beside_the_program_is_named(self):
+        r = built_report(checks())
+        self.assertFalse([m for m in report.summarize(r)["whats_missing"] if "folder" in m])
+        r["profile"].update(mod_loaders=["BepInEx", "MelonLoader"], folders_beside=["Localization", "SaveData"])
+        missing = report.summarize(r)["whats_missing"]
+        self.assertIn("The game's folder has BepInEx and MelonLoader. On Windows that loads mods and translations into "
+                      "the game; the Mac app is the game without them.", missing)
+        self.assertIn("Beside the game's .exe there are other folders (Localization, SaveData). They aren't in the Mac "
+                      "app; if the game needs one of them, something will be missing.", missing)
 
     def test_code_patchers_get_an_apple_silicon_warning(self):
         r = built_report(checks())

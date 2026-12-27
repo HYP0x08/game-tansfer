@@ -165,8 +165,68 @@ class ToolTests(PreflightTest):
         shutil.rmtree(self.unity / "PlaybackEngines/MacStandaloneSupport/Variations")
         unity = self.need(self.check(config={"unity_download": False}), "unity")
         self.assertEqual(unity["status"], "missing")
-        self.assertIn("Add modules", unity["action"]["instructions"])
+        self.assertEqual(unity["action"]["instructions"], f"In Unity Hub, remove Unity {UNITY} and install it again.")
         self.assertIn("Mac Build Support (Mono)", unity["summary"])
+        unity = self.need(self.check(backend="il2cpp", config={"unity_download": False}), "unity")
+        self.assertIn("choose Add modules and tick 'Mac Build Support (IL2CPP)'", unity["action"]["instructions"])
+
+    def test_an_editor_that_is_not_whole(self):
+        """Its player is there, but nothing says what the game's objects look like. No download helps."""
+        preflight.find_layouts.side_effect = ToolError("The Unity install is missing a file.")
+        for backend, support in ("mono", ""), ("il2cpp", " with 'Mac Build Support (IL2CPP)'"):
+            shutil.rmtree(self.root / "game", ignore_errors=True)
+            with mock.patch.object(tools, "plan_unity") as plan:
+                unity = self.need(self.check(backend=backend, config={}), "unity")
+            plan.assert_not_called()
+            self.assertEqual((unity["status"], unity["summary"], unity["action"]["instructions"]),
+                             ("missing", f"The Unity {UNITY} on this Mac is incomplete or can't be read.",
+                              f"In Unity Hub, remove Unity {UNITY} and install it again{support}."))
+        # Mac Build Support alone, without an Editor: the layouts are downloaded, which can wait until the conversion
+        with mock.patch.object(preflight, "Template", return_value=mock.Mock(player_only=True)):
+            for config in {}, {"unity_download": False}:
+                needs, _template = preflight.check_tools({"unity": UNITY, "backend": "mono"}, config)
+                self.assertEqual((needs[0]["status"], needs[0]["action"]), ("warning", None))
+                self.assertIn("is here, but a small file about this version can't be downloaded", needs[0]["summary"])
+            # nothing will download it: that is off, or there is one, which can't be read
+            cut = self.root / f"dumps/{UNITY}.json"
+            cut.parent.mkdir()
+            cut.write_text("{")
+            for config in {"typetree_dumps_download": False}, {"typetree_dumps": str(cut.parent)}:
+                needs, _template = preflight.check_tools({"unity": UNITY, "backend": "mono"}, config)
+                self.assertEqual((needs[0]["status"], needs[0]["blocking"], needs[0]["summary"]),
+                                 ("missing", True, f"The Unity {UNITY} on this Mac is incomplete or can't be read."))
+                self.assertIn(f"Install Editor and choose exactly {UNITY}", needs[0]["action"]["instructions"])
+
+    def test_the_chinese_edition_is_not_in_unity_hub(self):
+        """Neither when it isn't there nor when something of it is missing."""
+        version = "2022.3.2f1c1"
+        for backend, support in ("mono", ""), ("il2cpp", ", with 'Mac Build Support (IL2CPP)'"):
+            for changes in ({"find_unity": mock.Mock(side_effect=ToolError("x"))},
+                            {"Template": mock.Mock(side_effect=preflight.TemplateError("x"))},
+                            {"Template": mock.Mock(return_value=mock.Mock(player_only=False)),
+                             "find_layouts": mock.Mock(side_effect=ToolError("x"))}):
+                with mock.patch.multiple(preflight, **changes):
+                    needs, _template = preflight.check_tools({"unity": version, "backend": backend},
+                                                             {"unity_download": False})
+                action = needs[0]["action"]
+                self.assertEqual((needs[0]["status"], action["label"], action["instructions"], action["url"]),
+                                 ("missing", "Get It from Unity's Website",
+                                  "This game was made with Unity's Chinese edition, which has its own website. Install "
+                                  f"exactly {version} from there{support}.", "https://unity.cn/releases"))
+
+    def test_nothing_is_ticked_for_a_mono_game(self):
+        """Unity Hub offers "Mac Build Support (IL2CPP)" for a Mac; the player for Mono is in the Editor."""
+        for backend, how in (
+                ("mono", f"Install Editor and choose exactly {UNITY} (older versions are under Archive). Nothing else "
+                         "has to be ticked."),
+                ("il2cpp", f"Install Editor, choose exactly {UNITY} (older versions are under Archive) and tick 'Mac "
+                           "Build Support (IL2CPP)'.")):
+            with mock.patch.object(preflight, "find_unity", tools.find_unity), \
+                    mock.patch.object(tools, "unity_installs", return_value={}):
+                needs, _template = preflight.check_tools({"unity": UNITY, "backend": backend}, {"unity_download": False})
+            self.assertEqual(needs[0]["action"]["instructions"], f"In Unity Hub, go to Installs > {how}")
+            self.assertEqual("Mac Build Support (Mono)" in needs[0]["detail"], False)
+            self.assertIn(f"Install exactly {UNITY} from Unity Hub", needs[0]["detail"])
 
     def test_missing_tools_cannot_be_overridden(self):
         self.find_toolchain.side_effect = ToolError("Run setup_il2cpp.sh once.")
@@ -224,6 +284,16 @@ class PluginTests(PreflightTest):
         self.assertEqual((need["status"], need["name"], len(need["files"])), ("warning", "GRoundSDK.dll", 2))
         self.assertIn("no Mac replacement", need["summary"])
         self.assertEqual(len(answer["warnings"]), 3)
+
+    def test_mod_loaders_are_a_warning(self):
+        game = self.game()
+        (game / "BepInEx").mkdir()
+        answer = preflight.preflight(game, {})
+        self.check_shape(answer)
+        need = self.need(answer, "mod_loaders")
+        self.assertEqual((answer["ok"], need["status"], need["name"]), (True, "warning", "BepInEx"))
+        self.assertEqual(answer["warnings"], ["The game's folder has BepInEx. On Windows that loads mods and "
+                                              "translations into the game; the Mac app is the game without them."])
 
     def test_code_patchers_are_a_warning(self):
         answer = self.check(managed={"0Harmony.dll": b"MZ"})
@@ -395,7 +465,7 @@ class InstallTests(PreflightTest):
                 ("steam", compile_test_dylib(down / "libother.dylib", ["hello"]), "isn't Steam's"),
                 ("fmod", make_bundle(down, "resonanceaudio", RESONANCE), "isn't an FMOD package"),
                 ("fmod", make_bundle(down, "fmodstudio", ["hello"]), "isn't FMOD's"),
-                ("wwise", good_steam, "steam or fmod")):
+                ("wwise", good_steam, "steam, fmod or unity_player")):
             with self.subTest(kind=kind, src=src.name), self.assertRaisesRegex(ValueError, message):
                 preflight.install_package(kind, src)
         self.assertFalse((self.root / "tools").exists())
@@ -409,6 +479,21 @@ class InstallTests(PreflightTest):
                 preflight.install_package("steam", package)
         self.assertEqual((self.steam_dir / package.name).read_bytes(), old)
         self.assertFalse([p for p in self.steam_dir.iterdir() if p.name.startswith(".adding")])
+
+    def test_a_cancel_while_a_newer_one_takes_its_place(self):
+        """Then the old one or the newer one is there, never none."""
+        there, newer, rename = self.root / "there", self.root / "newer", Path.rename
+        newer.write_text("newer")
+        for last, stays in ("old", "old"), ("lib", "newer"):
+            def cancelled(path, target):
+                rename(path, target)
+                if target.name == last and path.name != "old":
+                    raise KeyboardInterrupt
+            there.mkdir(exist_ok=True)
+            (there / "lib").write_text("old")
+            with mock.patch.object(Path, "rename", cancelled), self.assertRaises(KeyboardInterrupt):
+                preflight._copy_in(newer, there, "lib")
+            self.assertEqual({p.name: p.read_text() for p in there.iterdir()}, {"lib": stays})
 
 
 class CommandLineTests(PreflightTest):
@@ -474,9 +559,10 @@ class ConvertTests(PreflightTest):
         built = dict(dylib=self.root / "x", functions=1, instructions=1, unsupported=0, files=1, lift_seconds=0,
                      compile_seconds=0)
         with mock.patch.multiple(conv, find_unity=self.find_unity, find_layouts=mock.DEFAULT, find_hlslcc=mock.DEFAULT,
-                                 verify_layouts=mock.Mock(return_value=1),
+                                 verify_layouts=mock.Mock(return_value=1), player_style=mock.DEFAULT,
                                  patch_graphics_api=mock.Mock(return_value=([2], [16])),
-                                 assemble=mock.Mock(return_value={"files": {}, "bundle_identifier": "x"})) as _, \
+                                 assemble=lambda data, template, app, *_, **__: app.mkdir() or
+                                 {"files": {}, "bundle_identifier": "x"}) as _, \
                 mock.patch.object(conv.il2cpp, "build", return_value=built) as self.build, \
                 mock.patch.object(conv.validate, "validate", return_value=checks):
             return conv.convert(game, self.root / "out", config={}, log=lambda line: None,

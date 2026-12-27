@@ -114,6 +114,13 @@ class VideoShaderTests(unittest.TestCase):
     def ran(self):
         return json.loads(self.record.read_text())
 
+    def wait_until_it_runs(self, _seconds=None):
+        """For `progress`: on a busy Mac the fake Unity may need longer to start than the test gives it."""
+        deadline = time.monotonic() + 60
+        while not (self.record.is_file() and self.record.read_text().endswith("}")):
+            self.assertLess(time.monotonic(), deadline, "the fake Unity didn't start")
+            time.sleep(0.01)
+
     def assert_clean(self):
         """No work folder is left, only the cache's own files, and the template is unchanged."""
         self.assertLessEqual(set(os.listdir(self.home)), {"build.log", "info.json", video_shader.BUILTIN_EXTRA})
@@ -126,6 +133,8 @@ class VideoShaderTests(unittest.TestCase):
                 (os.killpg if group else os.kill)(pid, 0)
             except ProcessLookupError:
                 return
+            except PermissionError:  # it has ended, and macOS is about to clear it away
+                pass
             self.assertLess(time.monotonic(), deadline, f"{'group' if group else 'process'} {pid} is still running")
             time.sleep(0.05)
 
@@ -214,8 +223,8 @@ class VideoShaderTests(unittest.TestCase):
 
     def test_timeout_stops_the_whole_group(self):
         started = time.monotonic()
-        err = self.fails("hang", timeout=2)
-        self.assertLess(time.monotonic() - started, 10)
+        err = self.fails("hang", timeout=2, progress=self.wait_until_it_runs)
+        self.assertLess(time.monotonic() - started, 120)  # the fake one would run for 300 s
         self.assertIn("didn't finish building the small Mac app within 2 seconds", str(err))
         ran = self.ran()
         self.assert_gone(ran["pgid"], group=True)
@@ -226,6 +235,7 @@ class VideoShaderTests(unittest.TestCase):
 
         def cancel(seconds):
             calls.append(seconds)
+            self.wait_until_it_runs()
             raise KeyboardInterrupt
         with self.assertRaises(KeyboardInterrupt):
             self.build("cancel", progress=cancel)

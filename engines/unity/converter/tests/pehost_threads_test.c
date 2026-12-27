@@ -4,7 +4,9 @@
 // recovers if it is broken off. Built with pehost's runtime sources. Prints "N checks, F failed".
 #include "pehost.h"
 
+#include <libproc.h>
 #include <mach/mach.h>
+#include <malloc/malloc.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +17,7 @@ void ph_dll_notify(DWORD reason) { (void)reason; }  // lib.c's: no DLL is loaded
 extern ph_thread *ph_adopt_thread(void);
 extern void ph_foreign_thread_exit(ph_thread *t);
 extern bool ph_stack_of(uint64_t addr, uint64_t *low, uint64_t *high);
+extern void ph_for_each_teb(void (*fn)(ph_teb *, void *), void *arg);
 extern void lift_init(void);
 
 static int checks, failed;
@@ -38,6 +41,9 @@ static HANDLE (*create_thread)(void *, SIZE_T, uint64_t, void *, DWORD, DWORD *)
 static DWORD (*suspend)(HANDLE), (*resume)(HANDLE);
 static BOOL (*get_context)(HANDLE, uint8_t *), (*close_handle)(HANDLE);
 static BOOL (*duplicate)(HANDLE, HANDLE, HANDLE, HANDLE *, DWORD, BOOL, DWORD);
+static void *(*virtual_alloc)(void *, SIZE_T, DWORD, DWORD);
+static BOOL (*virtual_free)(void *, SIZE_T, DWORD), (*virtual_protect)(void *, SIZE_T, DWORD, DWORD *);
+static SIZE_T (*virtual_query)(const void *, void *, SIZE_T);
 static void *import(const char *name) {
     const ph_export *e = ph_find_export("KERNEL32.dll", name, 0);
     if (!e) printf("FAIL: %s is not exported\n", name), exit(1);
@@ -279,6 +285,206 @@ static void whatever_they_are_doing(void) {
     CHECK(SOON(ran == 100), "%d of 100 threads ran", ran);
 }
 
+// What the collector does while the others are stopped: it asks how far their stacks go, and takes memory when its mark
+// stack has to grow. They can be stopped in the middle of getting memory themselves, from Windows or from malloc.
+static void windows_memory(void) {
+    // MEM_COMMIT | MEM_RESERVE; MEM_RELEASE
+    while (go) virtual_free(virtual_alloc(NULL, 1 << 16, 0x3000, 4), 0, 0x8000);
+}
+
+static volatile int has_locks;
+static void all_locks_of_malloc(void) {
+    vm_address_t *zones;
+    unsigned n;
+    malloc_get_all_zones(mach_task_self(), NULL, &zones, &n);
+    for (unsigned i = 0; i < n; i++) ((malloc_zone_t *)zones[i])->introspect->force_lock((malloc_zone_t *)zones[i]);
+    has_locks = 1;
+    while (go) usleep(100);
+    for (unsigned i = n; i--;) ((malloc_zone_t *)zones[i])->introspect->force_unlock((malloc_zone_t *)zones[i]);
+}
+
+static volatile int rounds;
+static void *watches(void *p) {
+    for (int at = rounds, same = 0; go; at = rounds) {
+        usleep(10000);
+        same = at == rounds ? same + 1 : 0;
+        if (same < 1000) continue;
+        static const char text[] = "FAIL: the collector waits for a thread that it has stopped, for good\n";
+        write(STDOUT_FILENO, text, sizeof text - 1);  // printf may need malloc
+        _exit(1);
+    }
+    return p;
+}
+
+static void while_they_get_memory(void (*run)(void), int busy, int times) {
+    player_thread t[8];
+    pthread_t watcher;
+    int found = 0, got = 0;
+    go = 1, rounds = 0;
+    pthread_create(&watcher, NULL, watches, NULL);
+    for (int i = 0; i < busy; i++) start(&t[i], run);
+    if (run == all_locks_of_malloc)
+        while (!has_locks) usleep(100);
+    for (; rounds < times; rounds++) {
+        for (int i = 0; i < busy; i++) suspend(t[i].h);
+        for (int i = 0; i < busy; i++) {
+            uint64_t about[6] = {0};  // BaseAddress, AllocationBase, protection, RegionSize, ...
+            get_context(t[i].h, ctx);
+            found += virtual_query((void *)ctx_at(0x98), about, sizeof about) && ctx_at(0x98) - about[0] < about[3];
+        }
+        void *p = virtual_alloc(NULL, 1 << 28, 0x3000, 4);
+        got += p && virtual_free(p, 0, 0x8000);
+        for (int i = 0; i < busy; i++) resume(t[i].h);
+    }
+    go = 0;
+    for (int i = 0; i < busy; i++) finish(&t[i]);
+    pthread_join(watcher, NULL);
+    CHECK(found == busy * times && got == times, "in %d rounds it found the stacks of %d of %d threads, and memory %d "
+          "times", times, found, busy * times, got);
+}
+
+// A call that is refused says why, also when the thread was stopped in the middle of it.
+static volatile int refusals, odd_reasons;
+static void protects_nothing(void) {
+    for (; go; refusals++) {
+        DWORD before;
+        BOOL done = virtual_protect((void *)(7ull << 44), 1 << 16, 4, &before);
+        odd_reasons += done || ph_get_last_error() != ERROR_NOT_ENOUGH_MEMORY;
+    }
+}
+
+static void while_a_call_is_refused(void) {
+    player_thread t;
+    go = 1;
+    start(&t, protects_nothing);
+    for (int i = 0; i < 500; i++) {
+        usleep(100);
+        suspend(t.h);
+        resume(t.h);
+    }
+    go = 0;
+    finish(&t);
+    CHECK(refusals && !odd_reasons, "%d of %d refusals had an odd reason", odd_reasons, refusals);
+}
+
+// The collector stops a thread that waits for pehost's lock, and needs the lock itself to let it go on. Two others have
+// it before and after that, as threads that start or end do. The waits only put them into that order.
+typedef struct {
+    volatile int has_it, let_go;
+} lock_holder;
+static void hold_on(ph_teb *teb, void *p) {  // with the lock held
+    lock_holder *h = p;
+    (void)teb;
+    h->has_it = 1;
+    while (!h->let_go) usleep(100);
+}
+static void *holds_the_lock(void *p) {
+    ph_for_each_teb(hold_on, p);
+    return NULL;
+}
+
+static lock_holder first, second;
+static player_thread game;
+static void creates_a_thread(void) {
+    while (!go) usleep(100);
+    close_handle(new_thread(0));
+}
+
+static volatile int collected;
+static void collects(void) {
+    while (!first.has_it) usleep(100);
+    suspend(game.h);
+    get_context(game.h, ctx);
+    while (!second.has_it) usleep(100);
+    resume(game.h);
+    collected = 1;
+}
+
+static void waiting_for_the_lock(void) {
+    enum { A_MOMENT = 50000 };
+    player_thread collector;
+    pthread_t one, two;
+    go = 0;
+    start(&game, creates_a_thread);
+    start(&collector, collects);
+    pthread_create(&one, NULL, holds_the_lock, &first);
+    while (!first.has_it) usleep(100);
+    usleep(A_MOMENT);  // now the collector waits for the lock,
+    pthread_create(&two, NULL, holds_the_lock, &second);
+    usleep(A_MOMENT);  // then the second of the others,
+    go = 1;
+    usleep(A_MOMENT);  // then the game's thread
+    first.let_go = 1;
+    usleep(A_MOMENT);
+    second.let_go = 1;
+    bool went_on = SOON(collected);
+    CHECK(went_on, "the collector waits for the lock for good");
+    uint64_t lo, hi;
+    if (!went_on) ph_stack_of(0, &lo, &hi);  // which wakes the next one
+    pthread_join(one, NULL);
+    pthread_join(two, NULL);
+    finish(&collector);
+    finish(&game);
+}
+
+// ---- a thread's record goes with its last reference ----------------------------------------------------------------
+// Each record has a semaphore of its own, so one that stays shows among the process's port names.
+static int port_names(void) {
+    mach_port_name_array_t names;
+    mach_port_type_array_t types;
+    mach_msg_type_number_t n = 0, n_types = 0;
+    if (mach_port_names(mach_task_self(), &names, &n, &types, &n_types)) return -1;
+    vm_deallocate(mach_task_self(), (vm_address_t)names, n * sizeof *names);
+    vm_deallocate(mach_task_self(), (vm_address_t)types, n_types * sizeof *types);
+    return (int)n;
+}
+
+// Every other thread is gone, and the names of its ports with it: only a moment after its last code and pthread_join.
+static bool alone(void) {
+    struct proc_taskinfo info;
+    return proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info, sizeof info) == sizeof info && info.pti_threadnum == 1;
+}
+
+enum { LAPS = 50000 };
+static HANDLE theirs;
+static int lap;
+static void *comes_and_goes(void *p) {  // as if a new thread of the player's called into the DLL and ended, each time
+    for (int i = 1; i <= LAPS; i++) {
+        ph_thread *self = ph_adopt_thread();
+        HANDLE h = NULL;
+        duplicate(PSEUDO_PROCESS, PSEUDO_THREAD, PSEUDO_PROCESS, &h, 0, FALSE, 2);
+        __atomic_store_n(&theirs, h, __ATOMIC_RELEASE);
+        while (__atomic_load_n(&lap, __ATOMIC_ACQUIRE) < i) {}
+        ph_foreign_thread_exit(self);
+    }
+    return p;
+}
+
+static void no_record_stays(void) {
+    pthread_t pt;
+    CHECK(SOON(alone()), "threads of the tests before still run");
+    int before = port_names();
+    pthread_create(&pt, NULL, comes_and_goes, NULL);
+    for (int i = 1; i <= LAPS; i++) {
+        HANDLE h;
+        while (!(h = __atomic_exchange_n(&theirs, NULL, __ATOMIC_ACQ_REL))) {}
+        __atomic_store_n(&lap, i, __ATOMIC_RELEASE);
+        for (volatile int k = 0; k < i % 200; k++) {}  // its last handle is closed at any point of its way out
+        close_handle(h);
+    }
+    pthread_join(pt, NULL);
+    CHECK(SOON(alone()), "the thread still runs");
+    int left = port_names() - before;
+    CHECK(left == 0, "the records of %d of %d ended threads of the player's are left", left, LAPS);
+
+    for (int i = 0; i < 200; i++) close_handle(new_thread(0));
+    CHECK(SOON(port_names() == before), "the records of %d of 200 ended threads of the DLL's are left",
+          port_names() - before);
+    HANDLE none = create_thread(NULL, 1ull << 60, (uint64_t)image + START, NULL, 0, NULL);  // no room for its stack
+    CHECK(!none && ph_get_last_error() == ERROR_NOT_ENOUGH_MEMORY, "a thread with a stack of 2^60 bytes");
+    CHECK(port_names() == before, "the record of a thread that never ran is left");
+}
+
 int main(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     ph_game.base = image, ph_game.size = SIZE, ph_game.path = "/Game/GameAssembly.dll";
@@ -287,11 +493,18 @@ int main(void) {
     ph_adopt_thread();
     create_thread = import("CreateThread"), duplicate = import("DuplicateHandle"), close_handle = import("CloseHandle");
     suspend = import("SuspendThread"), resume = import("ResumeThread"), get_context = import("GetThreadContext");
+    virtual_alloc = import("VirtualAlloc"), virtual_free = import("VirtualFree");
+    virtual_query = import("VirtualQuery"), virtual_protect = import("VirtualProtect");
     a_wait_goes_on();
     it_stands_still();
     the_collector_finds_its_registers();
     before_its_first_code();
     whatever_they_are_doing();
+    while_they_get_memory(windows_memory, 6, 1000);
+    while_they_get_memory(all_locks_of_malloc, 1, 1);
+    while_a_call_is_refused();
+    waiting_for_the_lock();
+    no_record_stays();
     printf("%d checks, %d failed\n", checks, failed);
     return failed != 0;
 }

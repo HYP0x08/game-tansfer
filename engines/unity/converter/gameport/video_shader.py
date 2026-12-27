@@ -56,8 +56,8 @@ MESSAGES = {
                 "written to (it can't when the converter itself runs in a sandbox), then convert again.",
     "script": "Unity {v} couldn't run the converter's setup script for the small Mac app (it doesn't work with this "
               "Unity version). This is a problem in the converter, not in your setup.",
-    "no_mac": "Unity {v} can't make Mac apps because its Mac Build Support (Mono) isn't installed. Add it to Unity {v} "
-              "in Unity Hub, then convert again.",
+    "no_mac": "Unity {v} can't make Mac apps because its Mac Build Support (Mono) isn't there. Remove Unity {v} and "
+              "install it again, then convert again.",
     "license": "Unity {v} couldn't start because it has no active license. Open Unity Hub, sign in, then convert "
                "again.",
 }
@@ -102,7 +102,7 @@ def build_video_shader(version, unity_contents, contains_shader, log=print, prog
     unity = contents / "MacOS" / "Unity"
     if not (unity.is_file() and os.access(unity, os.X_OK)):
         raise VideoShaderError(f"Unity {version} can't be started because its program is missing. Reinstall Unity "
-                         f"{version} in Unity Hub, then convert again.", f"Not an executable file: {unity}")
+                         f"{version}, then convert again.", f"Not an executable file: {unity}")
     if not (TEMPLATE / "Assets/Editor/GamePorterVideoShader.cs").is_file():
         raise VideoShaderError("The converter's helper project for the Mac video effect is missing. This is a problem in "
                          "the converter, not in your setup.", f"Missing: {TEMPLATE}")

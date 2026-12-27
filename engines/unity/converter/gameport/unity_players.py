@@ -9,6 +9,9 @@ templates, the engine's managed DLLs, the Cocoa entry point). So for a version w
    Editor) with the Linux Editor; both are .pkg files with an MD5 ("integrity": "md5-<base64>").
 2. The .pkg is downloaded from download.unity3d.com, checked against that MD5 and expanded with pkgutil (nothing is
    installed); its payload is Unity.app/Contents/PlaybackEngines/MacStandaloneSupport.
+   Unity's Chinese edition (versions like 2022.3.2f1c1) isn't in that API. Its packages are on download.unitychina.cn,
+   in a folder named after the changeset, which the game's own UnityPlayer.dll has (inspect_game.unity_changeset). Two
+   lists there say what the API says for the others: unity-<version>-osx.ini and unity-<version>-linux.ini.
 3. It is kept in data_path("unity-players")/<version>/MacStandaloneSupport. A game with the other scripting backend
    adds its module to the same folder (the shared files are the same). tools.unity_installs then offers it as a
    player-only install (tools.player_only_install); the object layouts come from TypeTreeDumps and, for IL2CPP,
@@ -17,8 +20,10 @@ templates, the engine's managed DLLs, the Cocoa entry point). So for a version w
 Nothing from Unity is shipped with the converter: it is downloaded on the user's Mac, from Unity, as Unity Hub does.
 """
 import base64
+import configparser
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -28,13 +33,31 @@ from pathlib import Path
 from .paths import REPO, data_path
 
 RELEASE_API = "https://services.api.unity.com/unity/editor/release/v1/releases?version={version}&limit=1"
+CHINESE = re.compile(r"(.+[abfpx]\d+)c\d+")  # a version of Unity's Chinese edition, and the one it goes back to
+CHINESE_SERVER = "https://download.unitychina.cn/download_unity/{changeset}/"
+CHINESE_LISTS = {"mono": ("linux", "Mac-Mono"), "il2cpp": ("osx", "Mac-IL2CPP")}  # an Editor's list, its section
 MODULES = {"mono": "mac-mono", "il2cpp": "mac-il2cpp"}
-VARIATION = {"mono": "macos_arm64*_mono", "il2cpp": "macos_arm64*_il2cpp"}  # what a module adds, arm64 player
+VARIATION = {"mono": "macos_arm64*_nondevelopment_mono", "il2cpp": "macos_arm64*_nondevelopment_il2cpp"}  # the player
 SUPPORT = "MacStandaloneSupport"
 
 
 class PlayerError(Exception):
     """The Mac player can't be downloaded (message is meant for the user)."""
+
+
+class NoSpaceError(PlayerError):
+    """There is no room for it."""
+
+
+def international(version):
+    """The version that one of Unity's Chinese edition goes back to (2022.3.2f1c1: 2022.3.2f1); any other as it is."""
+    chinese = CHINESE.fullmatch(version)
+    return chinese.group(1) if chinese else version
+
+
+def where(version, hub):
+    """Where people get this version of Unity: `hub` ("in Unity Hub"), or for the Chinese edition its website."""
+    return hub if international(version) == version else "from Unity's Chinese website (unity.cn/releases)"
 
 
 def root():
@@ -66,18 +89,46 @@ def changeset(version):
         return None
 
 
-def release(version, fetch):
-    """Unity's release record for `version` (cached in <version>/release.json)."""
+def _chinese_release(version, changeset, fetch, folder):
+    """The same for Unity's Chinese edition, in the form that the Release API gives for the others."""
+    base, modules = CHINESE_SERVER.format(changeset=changeset), []
+    for backend, (editor, section) in CHINESE_LISTS.items():
+        part = folder / f".{editor}.ini.part"
+        try:
+            fetch(f"{base}unity-{version}-{editor}.ini", part)
+            listed = configparser.ConfigParser(interpolation=None)
+            listed.read_string(part.read_text("utf-8"))
+            if listed.has_section(section):
+                package = listed[section]
+                md5 = package.get("md5")
+                modules.append({
+                    "id": MODULES[backend], "type": "PKG", "url": base + package["url"],
+                    "downloadSize": {"value": package.getint("size")},
+                    "installedSize": {"value": package.getint("installedsize")},
+                    "integrity": "md5-" + base64.b64encode(bytes.fromhex(md5)).decode() if md5 else None})
+        finally:
+            part.unlink(missing_ok=True)
+    return {"results": [{"version": version, "shortRevision": changeset, "downloads": [{"modules": modules}]}]}
+
+
+def release(version, fetch, changeset=None):
+    """Unity's release record for `version` (cached in <version>/release.json). changeset: the one in the game's own
+    player, by which a version of the Chinese edition is found."""
     folder = root() / version
     folder.mkdir(parents=True, exist_ok=True)
     cached = folder / "release.json"
     if not cached.is_file():
         part = folder / ".release.json.part"
         try:
-            fetch(RELEASE_API.format(version=version), part)
+            if changeset and CHINESE.fullmatch(version):
+                part.write_text(json.dumps(_chinese_release(version, changeset, fetch, folder)))
+            else:
+                fetch(RELEASE_API.format(version=version), part)
             data = json.loads(part.read_text())
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, KeyError, configparser.Error) as exc:
             part.unlink(missing_ok=True)
+            if CHINESE.fullmatch(version) and "404" in str(exc):  # its server was reached, and has no such list
+                raise PlayerError(f"Unity doesn't list a version {version}.")
             raise PlayerError(f"Couldn't ask Unity about version {version} ({exc}). Check the internet connection "
                               "and try again.")
         if not data.get("results"):
@@ -101,11 +152,11 @@ def module(record, backend):
                       "package to download.")
 
 
-def plan(version, backend, fetch):
+def plan(version, backend, fetch, changeset=None):
     """What ensure() would download: {"url", "size", "md5", "installed_size"}, or None when it is already here."""
     if has_backend(version, backend):
         return None
-    return module(release(version, fetch), backend)
+    return module(release(version, fetch, changeset), backend)
 
 
 def _md5_b64(path):
@@ -120,6 +171,8 @@ def _expand(pkg, dst):
     """pkgutil --expand-full (macOS): the package's files, nothing installed."""
     done = subprocess.run(["pkgutil", "--expand-full", str(pkg), str(dst)], capture_output=True, text=True)
     if done.returncode:
+        if shutil.disk_usage(Path(dst).parent).free < 64 << 20:  # pkgutil calls that a "bad file format"
+            raise NoSpaceError(f"There isn't enough free space to unpack {Path(pkg).name}.")
         raise PlayerError(f"Couldn't unpack {Path(pkg).name}: {(done.stderr or done.stdout).strip()[-300:]}")
 
 
@@ -130,7 +183,7 @@ def _payload(expanded):
     raise PlayerError("The downloaded Mac Build Support package has no player in it.")
 
 
-PACKAGE_NAME = re.compile(r"UnitySetup-Mac-(Mono|IL2CPP)-Support-for-Editor-(\d+\.\d+\.\d+[abfpx]\d+)\.pkg")
+PACKAGE_NAME = re.compile(r"UnitySetup-Mac-(Mono|IL2CPP)-Support-for-Editor-(\d+\.\d+\.\d+[abfpx]\d+(?:c\d+)?)\.pkg")
 
 
 def package_info(path):
@@ -156,7 +209,8 @@ def add_package(pkg, version, backend, record=None, expand=None):
         raise PlayerError(f"{pkg.name} doesn't match Unity's checksum for Unity {version}. Download it again.")
     folder = root() / version
     folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".expand-", dir=folder) as tmp:
+    # Beside the players that are here: their folder can be a link to another disk, and moving works only within one
+    with tempfile.TemporaryDirectory(prefix=".expand-", dir=support_dir(version).resolve().parent) as tmp:
         expanded = Path(tmp) / "expanded"
         (expand or _expand)(pkg, expanded)
         payload = _payload(expanded)
@@ -164,18 +218,35 @@ def add_package(pkg, version, backend, record=None, expand=None):
         if not target.exists():
             payload.rename(target)
         else:  # the other backend's module is here already: add this one's files (the shared ones are the same)
-            shutil.copytree(payload, target, dirs_exist_ok=True, symlinks=True)
+            # They are moved, which needs no room, and the player last and in one piece: has_backend() goes by it
+            players = [p.rename(Path(tmp) / p.name) for p in list((payload / "Variations").glob(VARIATION[backend]))]
+            shutil.copytree(payload, target, dirs_exist_ok=True, symlinks=True, copy_function=os.replace,
+                            ignore=lambda folder, names: [  # copytree can't replace a link
+                                n for n in names if (target / Path(folder).relative_to(payload) / n).is_symlink()])
+            for player in players:
+                shutil.rmtree(target / "Variations" / player.name, ignore_errors=True)
+                player.rename(target / "Variations" / player.name)
     if not has_backend(version, backend):
         raise PlayerError(f"{pkg.name} has no arm64 {backend} player for Unity {version}.")
     return target
 
 
-def ensure(version, backend, fetch, log=print, expand=None):
+def ensure(version, backend, fetch, log=print, expand=None, changeset=None):
     """The MacStandaloneSupport folder with `backend`'s arm64 player for Unity `version`, downloaded if needed."""
     if has_backend(version, backend):
         return support_dir(version)
-    record = release(version, fetch)
-    m = module(record, backend)
+    m = module(release(version, fetch, changeset), backend)
+    try:
+        return _download(version, backend, m, fetch, log, expand)
+    except (PlayerError, OSError):
+        needed, free = (m.get("size") or 0) + (m.get("installed_size") or 0), shutil.disk_usage(root()).free
+        if free < needed:  # nobody is refused beforehand: macOS can make room
+            raise NoSpaceError(f"There isn't enough free space for Unity {version}'s Mac player: it needs "
+                               f"{needed / 1e9:.1f} GB, and {free / 1e9:.1f} GB is free.")
+        raise
+
+
+def _download(version, backend, m, fetch, log, expand):
     folder = root() / version
     size = f" ({m['size'] / 1e6:,.0f} MB)" if m.get("size") else ""
     log(f"Downloading Unity {version}'s Mac player, Mac Build Support ({'IL2CPP' if backend == 'il2cpp' else 'Mono'})"

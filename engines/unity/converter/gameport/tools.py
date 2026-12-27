@@ -139,8 +139,11 @@ def find_unity(version, config, module="Mono"):
     if version in installs:
         return installs[version]
     have = ", ".join(sorted(installs)) or "none"
+    place = unity_players.where(version, "from Unity Hub")
+    if module == "Mono":  # the Mac Editor has it, and Unity Hub lists no module for it
+        raise ToolError(f"This game needs Unity {version}. Installed: {have}. Install exactly {version} {place}.")
     raise ToolError(f"This game needs Unity {version} with Mac Build Support ({module}). Installed: {have}. "
-                    f"Install exactly {version} from Unity Hub, including 'Mac Build Support ({module})'.")
+                    f"Install exactly {version} {place}, including 'Mac Build Support ({module})'.")
 
 
 def typetree_dump(version, config):
@@ -221,25 +224,27 @@ def downloads_allowed(config):
     return config.get("unity_download", True) is not False
 
 
-def ensure_unity(version, config, backend, log=print, fetch=None):
+def ensure_unity(version, config, backend, log=print, fetch=None, changeset=None):
     """(Unity.app/Contents, how) for Unity `version` with the arm64 Mac player for `backend`: an install on this
     Mac ("installed"), or else Mac Build Support downloaded from Unity once ("downloaded"; unity_players.py), unless
-    local.json has "unity_download": false. Raises ToolError."""
-    module = "IL2CPP" if backend == "il2cpp" else "Mono"
+    local.json has "unity_download": false. changeset: the build in the game's own player. Raises ToolError."""
+    module, support = ("IL2CPP", " with Mac Build Support (IL2CPP)") if backend == "il2cpp" else ("Mono", "")
     installed = unity_installs(config).get(version)
     if installed is not None and has_backend(installed, backend):
         return installed, "installed"
     if not downloads_allowed(config):
         return find_unity(version, config, module), "installed"
     try:
-        support = unity_players.ensure(version, backend, fetch or downloader(), log=log)
+        player = unity_players.ensure(version, backend, fetch or downloader(), log=log, changeset=changeset)
+    except unity_players.NoSpaceError as exc:
+        raise ToolError(str(exc))
     except unity_players.PlayerError as exc:
-        raise ToolError(f"{exc} Or install Unity {version} with Mac Build Support ({module}) in Unity Hub.")
-    contents = player_only_install(version, {"player": support, "build": unity_players.changeset(version)})
+        raise ToolError(f"{exc} Or install Unity {version}{support} {unity_players.where(version, 'in Unity Hub')}.")
+    contents = player_only_install(version, {"player": player, "build": unity_players.changeset(version)})
     return contents, "downloaded"
 
 
-def plan_unity(version, config, backend, fetch=None):
+def plan_unity(version, config, backend, fetch=None, changeset=None):
     """For the requirement check, without downloading a player: ("installed", contents), ("download", {"size", ...}),
     ("offline", reason) when Unity can't be asked now, or ("missing", reason)."""
     installed = unity_installs(config).get(version)
@@ -248,7 +253,7 @@ def plan_unity(version, config, backend, fetch=None):
     if not downloads_allowed(config):
         return "missing", "downloading Unity's Mac players is off (unity_download in local.json)"
     try:
-        return "download", unity_players.plan(version, backend, fetch or downloader(60))
+        return "download", unity_players.plan(version, backend, fetch or downloader(60), changeset)
     except unity_players.PlayerError as exc:
         text = str(exc)
         return ("missing" if "doesn't list" in text or "no Mac Build Support" in text else "offline"), text
@@ -267,7 +272,7 @@ def find_layouts(unity_contents, config=None, log=print):
     except (LayoutError, OSError) as exc:
         if not is_player_only(contents) and (contents / "MacOS" / "Unity").is_file():
             raise ToolError(f"The Unity install at {contents} is missing a file the converter reads object "
-                            f"layouts from ({exc}). Reinstall this Unity version from Unity Hub.")
+                            f"layouts from ({exc}). Reinstall this Unity version.")
     except (ValueError, struct.error) as exc:
         if not is_player_only(contents):
             raise ToolError(f"The Unity install at {contents} stores its files in a format this converter "
@@ -276,6 +281,9 @@ def find_layouts(unity_contents, config=None, log=print):
         version = plistlib.loads((contents / "Info.plist").read_bytes())["CFBundleVersion"]
     except (OSError, KeyError, plistlib.InvalidFileException):
         version = "?"
+    # TypeTreeDumps has nothing of the Chinese edition. Whether the layouts are right shows with the game's own objects
+    # (convert.verify_layouts)
+    version = unity_players.international(version)
     dump = typetree_dump(version, config)
     if dump is None:
         target = data_path("typetree-dumps", REPO / "tools" / "typetree-dumps")

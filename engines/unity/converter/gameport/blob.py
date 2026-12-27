@@ -1,8 +1,8 @@
 """Unity program blob entries: versions and layout helpers shared by the translator and the Metal writer."""
 import struct
 
-VERSION = 202012090        # Unity 6000.x program/parameter entries
-VERSION_2020 = 201806140   # Unity 2020.3 program entries (parameters follow the input map, no version)
+VERSION = 202012090        # program and parameter entries from Unity 2021.2 on
+VERSION_2020 = 201806140   # program entries until Unity 2021.1
 
 
 def entry_version(entry):
@@ -10,8 +10,8 @@ def entry_version(entry):
 
 
 def split_program(entry):
-    """-> (keyword bytes, code, tail) of a Unity program entry. 2020.3 entries have two keyword lists
-    (global, local); 6000.x entries one."""
+    """-> (keyword bytes, code, tail) of a Unity program entry. Until Unity 2021.1 it has two keyword lists (global,
+    local), then one."""
     p = 24
     for _ in range(2 if entry_version(entry) == VERSION_2020 else 1):
         (nkw,) = struct.unpack_from("<I", entry, p)
@@ -27,8 +27,8 @@ def split_program(entry):
 
 
 def entry_param_bytes(entry):
-    """2020.3: the parameter record stored after the input map, returned with a version prefix so
-    parse_params/canonical_params can read it like a 6000.x record."""
+    """The parameter record after the input map of a program without an entry for it (shader_model.program_lists),
+    returned with a version prefix so parse_params/canonical_params can read it like such an entry."""
     _kw, _code, tail = split_program(entry)
     _mask, n = struct.unpack_from("<II", tail, 0)
     return struct.pack("<I", VERSION) + tail[8 + 8 * n:]

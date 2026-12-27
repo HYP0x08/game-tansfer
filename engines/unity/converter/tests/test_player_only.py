@@ -116,6 +116,11 @@ class PlayerOnly(unittest.TestCase):
         dump_file(self.dumps / "InfoJson")
         self.assertIsInstance(find_layouts(find_unity(VERSION, self.config), self.config), L.DumpLayouts)
 
+    def test_the_chinese_edition_has_the_layouts_of_the_version_it_goes_back_to(self):
+        dump_file(self.dumps)
+        config = dict(self.config, unity_players={f"{VERSION}c1": self.config["unity_players"][VERSION]})
+        self.assertIn(f"{VERSION}.json", find_layouts(find_unity(f"{VERSION}c1", config), config).origin)
+
     def test_with_downloading_off_a_missing_dump_says_how_to_get_it(self):
         config = dict(self.config, typetree_dumps_download=False)
         with self.assertRaisesRegex(ToolError, f"curl .*TypeTreeDumps/main/InfoJson/{VERSION}.json"):

@@ -21,7 +21,7 @@ PRIMITIVES = {
     "float": "f", "double": "d",
 }
 ALIGN = 0x4000
-FORMAT = 22  # the serialized file format read here: Unity 2020.1 to 6000.3 (2019 writes 21 or less, 6000.6 writes 23)
+FORMAT = 22  # the serialized file format read here: Unity 2020.1 to 6000.4 (2019 writes 21 or less, 6000.5 writes 23)
 
 
 def read_header(path):
@@ -56,8 +56,7 @@ class SerializedFile:
         self.platform, self.has_type_tree = struct.unpack_from(self.e + "iB", data, p)
         p += 5
         self.types = []
-        (n_types,) = struct.unpack_from(self.e + "i", data, p)
-        p += 4
+        n_types, p = self._count(p, 23)
         for _ in range(n_types):
             class_id, _stripped, script_index = struct.unpack_from(self.e + "iBh", data, p)
             p += 7
@@ -69,8 +68,7 @@ class SerializedFile:
                 tree, p = self._read_embedded_tree(p, common_strings or {})
             self.types.append({"class_id": class_id, "script_index": script_index, "tree": tree})
         self.object_count_pos = p
-        (n_objects,) = struct.unpack_from(self.e + "i", data, p)
-        p += 4
+        n_objects, p = self._count(p, 24)
         self.objects = {}
         for _ in range(n_objects):
             p = (p + 3) & ~3
@@ -81,10 +79,19 @@ class SerializedFile:
             self.objects[path_id] = {"path_id": path_id, "start": self.data_offset + start, "size": size,
                                      "class_id": t["class_id"], "type_index": type_index, "table_pos": table_pos}
 
+    def _count(self, p, size):
+        """(the number at p of things that follow, each of `size` bytes or more, the place after it). They all lie
+        before the objects: a damaged number could ask for gigabytes."""
+        n, = struct.unpack_from(self.e + "i", self.data, p)
+        if not 0 <= n * size <= self.data_offset - p:
+            raise ValueError(f"no room for {n} entries at {p}")
+        return n, p + 4
+
     def _read_embedded_tree(self, p, common):
         e = self.e
-        n_nodes, str_size = struct.unpack_from(e + "ii", self.data, p)
-        p += 8
+        n_nodes, p = self._count(p, 32)
+        str_size, = struct.unpack_from(e + "i", self.data, p)
+        p += 4
         raw = [struct.unpack_from(e + "HBBIIiiIQ", self.data, p + 32 * k) for k in range(n_nodes)]
         p += 32 * n_nodes
         strbuf = self.data[p:p + str_size]
@@ -115,11 +122,10 @@ class SerializedFile:
         o = self.objects[path_id]
         if tree is None:
             tree = self.types[o["type_index"]]["tree"]
-        r = Reader(self.data, o["start"], self.e)
+        r = Reader(self.object_bytes(path_id), 0, self.e)  # nothing past its end
         value = r.read(tree)
-        consumed = r.p - o["start"]
-        if consumed != o["size"]:
-            raise ValueError(f"path {path_id}: type tree consumed {consumed} of {o['size']} bytes")
+        if r.p != o["size"]:
+            raise ValueError(f"path {path_id}: type tree consumed {r.p} of {o['size']} bytes")
         return value
 
 
@@ -254,6 +260,13 @@ class Reader:
         self.p += struct.calcsize(fmt)
         return v
 
+    def count(self, size=1):
+        """The number of items that follow, each of at least `size` bytes. A damaged one could ask for gigabytes."""
+        n = self.prim("i")
+        if not 0 <= n * size <= len(self.d) - self.p:
+            raise ValueError(f"{n} items of {size} bytes at {self.p}, but only {len(self.d) - self.p} bytes are left")
+        return n
+
     def read(self, node):
         t = node["TypeName"]
         subs = node.get("SubNodes", [])
@@ -262,13 +275,13 @@ class Reader:
             if t == "char":
                 v = v.decode("latin-1")
         elif t == "string":
-            n = self.prim("i")
+            n = self.count()
             v = bytes(self.d[self.p:self.p + n]).decode("utf-8", "surrogateescape")
             self.p += n
             if subs and subs[0]["MetaFlag"] & ALIGN:
                 self.align()
         elif t == "TypelessData":
-            n = self.prim("i")
+            n = self.count()
             v = self.d[self.p:self.p + n]
             self.p += n
         elif subs and subs[0]["TypeName"] == "Array":
@@ -288,9 +301,9 @@ class Reader:
         return v
 
     def read_array(self, arr):
-        n = self.prim("i")
         elem = arr["SubNodes"][1]
         et = elem["TypeName"]
+        n = self.count(struct.calcsize(PRIMITIVES.get(et, "b")))
         if et in ("UInt8", "SInt8", "char") and not elem.get("SubNodes"):
             v = bytes(self.d[self.p:self.p + n])
             self.p += n

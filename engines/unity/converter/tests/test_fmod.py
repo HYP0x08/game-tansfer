@@ -456,11 +456,13 @@ class ConvertTests(TempDirTest):
 
         def fake_assemble(*args, **kw):
             assembled.update(kw)
+            args[2].mkdir()  # the app
             return {"files": {}, "bundle_identifier": "local.gameporting.co.game"}
 
         with mock.patch.multiple(conv, inspect=mock.Mock(return_value=profile), blockers=mock.Mock(return_value=[]),
                                  find_unity=mock.DEFAULT, Template=mock.DEFAULT, find_layouts=mock.DEFAULT,
                                  find_hlslcc=mock.DEFAULT, verify_layouts=mock.Mock(return_value=1),
+                                 player_style=mock.DEFAULT,
                                  patch_graphics_api=mock.Mock(return_value=([2], [16])), assemble=fake_assemble,
                                  find_steam_mac_libraries=mock.Mock(return_value=[]),
                                  find_fmod_mac_libraries=mock.Mock(return_value=[])), \

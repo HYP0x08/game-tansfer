@@ -6,6 +6,7 @@ The end-to-end test needs the HLSLcc translator (converter/helpers/build_hlslcc.
 import os
 import struct
 import unittest
+from unittest import mock
 
 from gameport import compute as C
 from gameport.metal import MetalError
@@ -16,10 +17,10 @@ def op(code, length, extra=0):
     return code | (extra << 11) | (length << 24)
 
 
-def dxbc(body):
-    """A DXBC container with empty signatures and a cs_5_0 SHEX chunk holding `body` (no reflection chunk, as Unity
-    ships them)."""
-    toks = [0x00050050, len(body) + 2] + body
+def dxbc(body, kind=5):
+    """A DXBC container with empty signatures and a SHEX chunk of shader model 5.0 holding `body` (no reflection chunk,
+    as Unity ships them). kind: 0 is a pixel program, 1 a vertex program, 5 a compute program."""
+    toks = [kind << 16 | 0x50, len(body) + 2] + body
     chunks = [(b"ISGN", struct.pack("<II", 0, 8)), (b"OSGN", struct.pack("<II", 0, 8)),
               (b"SHEX", struct.pack("<%dI" % len(toks), *toks))]
     head = 32 + 4 * len(chunks)
@@ -156,14 +157,28 @@ class MetalKernel(unittest.TestCase):
 
 class Convert(unittest.TestCase):
     def test_metal_only_or_other_platforms_are_skipped(self):
-        new, entry = C.convert_compute(shader(renderer=17))
-        self.assertIsNone(new)
-        self.assertEqual(entry["result"], "skipped")
+        both = shader()
+        both["variants"] += shader(renderer=C.METAL)["variants"]
+        for obj in shader(renderer=17), both:
+            new, entry = C.convert_compute(obj)
+            self.assertIsNone(new)
+            self.assertEqual(entry["result"], "skipped")
+
+    def test_a_game_that_was_built_for_direct3d_12_alone(self):
+        """Its programs are those that Direct3D 11 gets. When a shader has them twice, one is enough."""
+        twice = shader(renderer=C.D3D12)
+        twice["variants"] += shader()["variants"]
+        with mock.patch.object(C, "translate_kernel", return_value=MSL):
+            converted = C.convert_compute(shader())[0]
+            self.assertEqual(converted["variants"][0]["targetRenderer"], C.METAL)
+            self.assertEqual(C.convert_compute(shader(renderer=C.D3D12))[0], converted)
+            self.assertEqual(C.convert_compute(twice)[0]["variants"], [twice["variants"][0], *converted["variants"]])
 
     def test_a_kernel_that_cannot_be_read_leaves_the_shader_as_it_is(self):
-        new, entry = C.convert_compute(shader([kernel(code=b"not a program")]), hlslcc="/nonexistent")
-        self.assertIsNone(new)
-        self.assertEqual((entry["result"], entry["kernel"], entry["reason"]), ("failed", "Main", "no-dxbc"))
+        for code, reason in (b"not a program", "no-dxbc"), (PROGRAM.replace(b"SHEX", b"DXIL"), "no-shex"):
+            new, entry = C.convert_compute(shader([kernel(code=code)]), hlslcc="/nonexistent")
+            self.assertIsNone(new)
+            self.assertEqual((entry["result"], entry["kernel"], entry["reason"]), ("failed", "Main", reason))
 
     @unittest.skipUnless(os.access(DEFAULT_HLSLCC, os.X_OK), "needs the HLSLcc translator (build_hlslcc.sh)")
     def test_translates_with_hlslcc(self):

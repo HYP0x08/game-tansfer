@@ -2,6 +2,7 @@
 import json
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -59,8 +60,10 @@ def reports():
                      "boot_test": {"state": "failed", "message": "It didn't start.", "log": "/A/B/player.log",
                                    "real_saves_changed": ["~/Library/ACME"], "video_errors_total": n},
                      "shader_check": {"state": "failed", "message": "It can draw."}},
-                    None, {"native_plugins": ["steam_api64.dll", "fmodstudio.dll"]}, launcher={},
-                    steam={"status": "version_mismatch", "missing_symbols": n}, mac_video_shader={"file": "x"},
+                    None, {"native_plugins": ["steam_api64.dll", "fmodstudio.dll"],
+                     "unreadable_bundles": [f"StreamingAssets/{i}.bundle" for i in each],
+                     "mod_loaders": ["BepInEx", "MelonLoader"][:n], "folders_beside": [f"Mods{i}" for i in each]},
+                    launcher={}, steam={"status": "version_mismatch", "missing_symbols": n}, mac_video_shader={"file": "x"},
                     fmod={"status": "version_mismatch", "missing_symbols": n, "game_version": "2.02.07"})
         checked = [{"name": f"FMOD for Unity 2.0{i}", "status": "missing", "summary": "The game uses FMOD 2.02.07.",
                     "action": {"instructions": "The Mac FMOD sound library fits this game.", "url": "https://x.y"}} for i in each]
@@ -92,26 +95,85 @@ for made_up in reports():
     texts.update([said["headline"], *said["what_we_did"], *said["whats_missing"], *said["next_steps"]])
 never = [f"{node.lineno}: {ast.unparse(node)[:90]}" for place in ast.parse(open(report.__file__).read()).body
          if getattr(place, "name", "") in ("summarize", "_built", "_fmod_note", "plugin_notes", "code_patcher_note",
-                                           "dropped_notes", "check_problems")
+                                           "beside_notes", "dropped_notes", "check_problems")
          for node in ast.walk(place) if isinstance(node, (ast.Return, ast.Assign, ast.AugAssign, ast.Expr))
          and not ran & set(range(node.lineno, node.end_lineno + 1)) and '"' in ast.unparse(node).replace("'", '"')
          and node is not place.body[0]]
 print(json.dumps({"texts": sorted(filter(None, texts)), "never": never}))
 '''
 
+# What it says about Unity itself, for every kind of game: nothing is installed, no player can be downloaded, or the
+# Unity that is there has none.
+PLAYERS = '''
+import contextlib, json, plistlib, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+from gameport import convert, preflight, tools, unity_players
+
+def offline(*_, **__):
+    raise unity_players.PlayerError("Unity can't be reached: no answer.")
+
+def check(game):
+    unity = preflight.check_tools(game, {"unity_download": False})[0][0]
+    texts.update([unity["summary"], unity["detail"]])
+    texts.update(unity["action"][key] for key in ("label", "instructions") if unity["action"])
+
+texts = set()
+games = [{"unity": version, "backend": backend, "company": "A", "product": "B", "shader_files": {}, "video_clips": 0,
+          "native_plugins": []} for version in ("2022.3.2f1", "2022.3.2f1c1") for backend in ("mono", "il2cpp")]
+for game in games:  # it isn't there, or without its Mac player
+    tools.unity_installs = lambda config: {}
+    for config in {}, {"unity_download": False}:
+        try:
+            tools.ensure_unity(game["unity"], config, game["backend"], fetch=offline)
+        except tools.ToolError as exc:
+            texts.add(str(exc))
+    check(game)
+    tools.unity_installs = lambda config: {game["unity"]: Path("/not/there")}
+    check(game)
+    convert.inspect, convert.blockers, convert.find_unity = lambda _: game, lambda _: [], tools.find_unity
+    with tempfile.TemporaryDirectory() as folder, contextlib.suppress(tools.ToolError):
+        convert.convert("", folder, {"unity_download": False}, log=lambda _: None,
+                        progress=lambda event: texts.add(event["message"]))
+for player_only in False, True:  # it lacks something else: an Editor, and a player without one
+    preflight.find_unity, preflight.Template = lambda *_: "", lambda *_: SimpleNamespace(player_only=player_only)
+    with tempfile.TemporaryDirectory() as folder:
+        Path(folder, "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": "2022.3.2f1"}))
+        preflight.find_layouts = lambda *_, **__: tools.find_layouts(folder, {"typetree_dumps_download": False})
+        for game in games:
+            check(game)
+print(json.dumps(sorted(texts)))
+'''
+
+
+def in_english(text):
+    """Is it still English for somebody who reads Chinese, all of it or a part? (Another text can take in a whole
+    sentence with its placeholder, so that it isn't the same as before.)"""
+    said = translate(text, "zh-Hans")
+    return said == text or re.search(r"([A-Za-z']+[ ,;:]+){4}[A-Za-z']", said)
+
 
 class UnityReportTests(unittest.TestCase):
+    def said(self, script):
+        with tempfile.TemporaryDirectory() as data:  # what it has downloaded doesn't count, and it writes there
+            done = subprocess.run([str(NEWER_PYTHON), "-c", script], cwd=HOME, capture_output=True, text=True,
+                                  env={"PYTHONDONTWRITEBYTECODE": "1", "GAMEPORT_DATA_DIR": data})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
+    def test_where_to_get_unity(self):
+        found = self.said(PLAYERS)
+        self.assertGreater(len(found), 20)
+        self.assertEqual(list(filter(in_english, found)), [], "Without a translation in languages/zh-Hans.unity.json.")
+
     @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
     def test_everything_it_says_is_translated(self):
-        done = subprocess.run([str(NEWER_PYTHON), "-c", REPORTS], cwd=HOME,
-                              env={"PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        found = json.loads(done.stdout)
+        found = self.said(REPORTS)
         self.assertEqual(found["never"], [], "New in game-porter's report.py: make up a conversion with it above.")
         self.assertGreater(len(found["texts"]), 100)
-        english = {text: translate(text, "zh-Hans") for text in found["texts"]}
-        english = [text for text, said in english.items() if re.search(r"([A-Za-z']+[ ,;:]+){4}[A-Za-z']", said)]
-        self.assertEqual(english, [], "Without a translation in languages/zh-Hans.unity.json.")
+        self.assertEqual(list(filter(in_english, found["texts"])), [],
+                         "Without a translation in languages/zh-Hans.unity.json.")
 
     def test_what_the_other_modules_say(self):
         """Reasons that the report passes on, steps, and errors: whole sentences in the source."""
@@ -122,8 +184,7 @@ class UnityReportTests(unittest.TestCase):
             for _, text in texts(path) if path.name != "report.py" else ():
                 text = re.sub(r"\{\w+\}", "{}", text.strip())
                 example = text.replace("{}", "x") + " x" * text.endswith(":")
-                if re.fullmatch(r"[A-Z{].*[.:)!?]", text) and text.count(" ") > 2 and \
-                        translate(example, "zh-Hans") == example:
+                if re.fullmatch(r"[A-Z{].*[.:)!?]", text) and text.count(" ") > 2 and in_english(example):
                     english[text] = path.name
         self.assertEqual({text: name for text, name in english.items() if text not in not_shown}, {},
                          "Without a translation in languages/zh-Hans.unity.json, or a line in unity-not-shown.txt.")

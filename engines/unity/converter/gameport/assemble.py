@@ -6,13 +6,16 @@ ScriptingAssemblies.json (entries for dropped Windows-only engine modules remove
 are not copied. Game files are copied with APFS clones where possible (`cp -c`), so big games cost little disk.
 An IL2CPP game also gets `frameworks`: the translated GameAssembly.dylib and the Windows GameAssembly.dll it runs.
 """
+import errno
 import hashlib
 import json
 import os
 import plistlib
 import re
 import shutil
+import stat
 import subprocess
+import unicodedata
 from pathlib import Path
 
 
@@ -23,6 +26,14 @@ PLAYER_ONLY_MARKER = "gameport-player-only.json"  # in a player-only install's C
 
 class TemplateError(Exception):
     pass
+
+
+class SignError(Exception):
+    """macOS doesn't sign the app (message is meant for the user, detail is what macOS said)."""
+
+    def __init__(self, message, detail=""):
+        super().__init__(message)
+        self.detail = detail
 
 
 class Template:
@@ -99,17 +110,39 @@ def sha(path):
 
 
 def clone_copy(src, dst):
-    """APFS clone when possible (instant, shares blocks), plain copy otherwise."""
+    """APFS clone when possible (instant, shares blocks), plain copy otherwise. The copy of a read-only or locked file is
+    neither: signing changes files in the app, and what a failed conversion made has to go again."""
     if subprocess.run(["/bin/cp", "-c", str(src), str(dst)], capture_output=True).returncode != 0:
         shutil.copy2(src, dst)
+    about = os.stat(dst)
+    if about.st_flags & stat.UF_IMMUTABLE:
+        os.chflags(dst, about.st_flags & ~stat.UF_IMMUTABLE)
+    os.chmod(dst, stat.S_IMODE(about.st_mode) | stat.S_IWUSR)
+
+
+def app_info(data):
+    """(company, product) from the app.info of a *_Data folder. Raises OSError or ValueError when it has neither."""
+    company, product = (Path(data) / "app.info").read_text("utf-8", "replace").splitlines()[:2]
+    if re.search("[\0-\x1f]", company + product):
+        raise ValueError(f"{company!r} and {product!r} aren't names")
+    return company, product
 
 
 def app_identity(company, product):
     """Space-free .app name (embedded videos fail to open from a path with spaces) and a bundle identifier
-    distinct from the real game, so preferences and saves never mix with it."""
-    name = "".join(c for c in product if c.isalnum() or c in "-_.") or "Game"
+    distinct from the real game, so preferences and saves never mix with it. (Finder hides names like ".x.app".)"""
+    name = "".join(c for c in product if c.isalnum() or c in "-_.").lstrip(".") or "Game"
     ident = "local.gameporting." + ".".join(_ident_part(part) for part in (company, product))
     return name, ident
+
+
+def program_name(title):
+    """The file name of the player in the app: the game's title, as Unity does it. "Game" when that can't be a file's
+    name, or has letters that macOS splits in two (é, が, 한): codesign crashes then, and only says "replacing existing
+    signature". (People see the title: CFBundleName.)"""
+    name = title.replace("/", "-")
+    whole = unicodedata.normalize("NFC", name) == unicodedata.normalize("NFD", name)
+    return name if whole and name.strip(" .") else "Game"
 
 
 def _ident_part(part):
@@ -142,8 +175,15 @@ def sign(app):
     """Ad hoc signature. `cp -c` also copies the game files' extended attributes: a download's quarantine flag, and
     Finder info (e.g. a color tag) that codesign rejects ("resource fork, Finder information, or similar detritus
     not allowed")."""
-    subprocess.run(["xattr", "-cr", str(app)], check=True, capture_output=True)
-    subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], check=True, capture_output=True)
+    for command in (["xattr", "-cr"], ["codesign", "--force", "--deep", "--sign", "-"]):
+        done = subprocess.run([*command, str(app)], capture_output=True, text=True, errors="replace")
+        if done.returncode:
+            # codesign writes every program anew. When there is no space for that, it only speaks of an "internal error"
+            programs = [f.stat().st_size for folder in ("MacOS", "Frameworks", "PlugIns")
+                        for f in (Path(app) / "Contents" / folder).rglob("*") if f.is_file()]
+            if shutil.disk_usage(app).free < max(programs, default=0) + (4 << 20):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(app))
+            raise SignError("macOS could not sign the app.", done.stderr.strip()[-2000:])
 
 
 # The Data folder entries that are Unity's own, at the top of a *_Data folder (the player finds these itself).
@@ -192,18 +232,19 @@ def assemble(win_data, template, app, replacements=None, added=None, progress=No
     plugins = {k: Path(v) for k, v in (plugins or {}).items()}
     if app.exists():
         raise FileExistsError(app)
-    company, product = (win_data / "app.info").read_text().splitlines()[:2]
+    company, product = app_info(win_data)
     _name, identifier = app_identity(company, product)
+    program = program_name(product)
     shutil.copytree(template.player, app, symlinks=True)
     contents = app / "Contents"
-    (contents / "MacOS/UnityPlayer").rename(contents / "MacOS" / product)
+    (contents / "MacOS/UnityPlayer").rename(contents / "MacOS" / program)
     if template.backend == "mono":  # Mono's configuration; a Mac IL2CPP build has none
         shutil.copytree(template.mac_support / "MonoBleedingEdge/etc", contents / "MonoBleedingEdge/etc")
     shutil.copytree(template.entry / "Resources/MainMenu.nib", contents / "Resources/MainMenu.nib")
     shutil.copy2(template.entry / "Resources/PlayerIcon.icns", contents / "Resources/PlayerIcon.icns")
     info = plistlib.loads((template.entry / "Info.plist").read_bytes())
     info.update({
-        "CFBundleExecutable": product,
+        "CFBundleExecutable": program,
         "CFBundleGetInfoString": f"Unity Player version {template.version} ({template.build}).",
         "CFBundleIdentifier": identifier,
         "LSApplicationCategoryType": "public.app-category.games",

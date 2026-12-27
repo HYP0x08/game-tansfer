@@ -11,15 +11,15 @@ import unittest
 from pathlib import Path
 
 from gameport.convert import convert
-from gameport.inspect_game import blockers, inspect
+from gameport.inspect_game import InputError, blockers, inspect, unity_changeset
 
 
 def serialized_file(fmt, unity):
     """A Unity serialized file with no types or objects, in file format `fmt` (21: Unity 2019, 22: 2020.1 to
-    6000.3, 23: 6000.6). Formats 22+ have a 48-byte header, older ones a 20-byte one; the Unity version follows."""
+    6000.4, 23: 6000.5). Formats 22+ have a 48-byte header, older ones a 20-byte one; the Unity version follows."""
     head = struct.pack(">IIII", 0, 0, fmt, 0) + bytes(4)
     if fmt >= 22:
-        head += struct.pack(">IQQQ", 0, 0, 0, 0)
+        head += struct.pack(">IQQQ", 0, 0, 4096, 0)  # the objects would begin at 4096
     return head + unity.encode() + b"\0" + struct.pack("<iBii", 19, 0, 0, 0)
 
 
@@ -110,6 +110,62 @@ class CodePatcherTests(unittest.TestCase):
 
     def test_a_game_without_them_has_none(self):
         self.assertEqual(inspect(windows_game(self.root, 22, "2020.3.25f1"))["code_patchers"], [])
+
+
+class BesideTheProgram(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.game = windows_game(self.root, 22, "2022.3.1f1")
+
+    def beside(self, *names):
+        for name in names:
+            (self.game / name).mkdir()
+        profile = inspect(self.game / "Game_Data")
+        return profile["mod_loaders"], profile["folders_beside"]
+
+    def test_what_every_build_has_is_not_named(self):
+        (self.game / "readme").write_text("a file")
+        self.assertEqual(self.beside("MonoBleedingEdge", "D3D12", "Game_BurstDebugInformation_DoNotShip", ".git",
+                                     "Game_BackUpThisFolder_ButDontShipItWithYourGame", "Other_Data", "__MACOSX",
+                                     "_CommonRedist"),
+                         ([], []))
+
+    def test_mod_loaders_and_the_games_own_folders(self):
+        self.assertEqual(self.beside("BepInEx", "dotnet", "SaveData", "Mods"),
+                         (["BepInEx"], ["Mods", "SaveData"]))
+        self.assertEqual(self.beside("MelonLoader", "Plugins", "UserData", "UserLibs"),
+                         (["BepInEx", "MelonLoader"], ["SaveData"]))
+
+    def test_a_folder_with_much_else_is_not_the_games(self):
+        self.assertEqual(self.beside("MelonLoader", *"abcdef"), (["MelonLoader"], []))
+
+
+class VersionTextTests(unittest.TestCase):
+    def test_it_becomes_a_part_of_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, (unity, fine) in enumerate((("2022.3.2f1c1", True), ("6000.0.1b2-studio_3", True),
+                                               ("2022.3.2f1/../../x", False), ("2022.3.2f1 ", False), ("", False))):
+                game = windows_game(Path(tmp) / str(i), 22, unity)
+                if fine:
+                    self.assertEqual(inspect(game)["unity"], unity)
+                else:
+                    with self.assertRaisesRegex(InputError, "globalgamemanagers can't be read"):
+                        inspect(game)
+
+
+class ChangesetTests(unittest.TestCase):
+    def test_the_build_of_the_games_own_player(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            player = Path(tmp) / "UnityPlayer.dll"
+            for content, version, expected in (
+                    (b"\0 2022.3.2f1 (0123456789ab)\0", "2022.3.2f1", "0123456789ab"),
+                    (b"2022.3.2f1c1_0123456789ab\0", "2022.3.2f1c1", "0123456789ab"),
+                    (b"2022.3.2f1c1 (0123456789ab)", "2022.3.2f1", None),  # not the player of this game
+                    (b"2022.3.2f1 (0123456789abcdef)", "2022.3.2f1", None), (b"2022.3.2f1", "2022.3.2f1", None)):
+                player.write_bytes(content)
+                self.assertEqual(unity_changeset(player, version), expected, content)
+            self.assertIsNone(unity_changeset(Path(tmp) / "missing.dll", "2022.3.2f1"))
 
 
 if __name__ == "__main__":

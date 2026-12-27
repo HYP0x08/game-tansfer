@@ -156,21 +156,42 @@ DWORD ph_errno_to_win(int err) {
     }
 }
 
+// Who waits for it gets it in turn. macOS's usual kind lets a thread that takes it again and again go first, and
+// SuspendThread waits for the other one.
+static pthread_mutex_t the_lock;
+__attribute__((constructor)) static void lock_init(void) {
+    pthread_mutexattr_t a;
+    pthread_mutexattr_init(&a);
+    pthread_mutexattr_setpolicy_np(&a, PTHREAD_MUTEX_POLICY_FAIRSHARE_NP);
+    pthread_mutex_init(&the_lock, &a);
+    pthread_mutexattr_destroy(&a);
+}
+
+void ph_lock(void) {
+    if (current_teb) current_teb->in_lock++;
+    pthread_mutex_lock(&the_lock);
+}
+
+void ph_unlock(void) {
+    pthread_mutex_unlock(&the_lock);
+    if (current_teb && --current_teb->in_lock == 0)
+        while (current_teb->stop_here) usleep(10);  // not into the lock again before it has been stopped
+}
+
 // ---- handles -------------------------------------------------------------------------------------------------------
 #define MAX_HANDLES 65536
-static ph_handle *handles[MAX_HANDLES];
-static pthread_mutex_t handle_lock = PTHREAD_MUTEX_INITIALIZER;
+static ph_handle *handles[MAX_HANDLES];  // with ph_lock
 
 HANDLE ph_handle_new(ph_handle *obj) {
-    pthread_mutex_lock(&handle_lock);
+    ph_lock();
     for (int i = 1; i < MAX_HANDLES; i++)
         if (!handles[i]) {
             handles[i] = obj;
-            obj->refs++;
-            pthread_mutex_unlock(&handle_lock);
+            ph_ref(obj);
+            ph_unlock();
             return (HANDLE)(uintptr_t)(i * 4);
         }
-    pthread_mutex_unlock(&handle_lock);
+    ph_unlock();
     ph_fatal("handle table full");
 }
 
@@ -187,13 +208,12 @@ ph_handle *ph_handle_get(HANDLE h, ph_handle_kind kind) {
 
 bool ph_handle_close(HANDLE h) {
     uintptr_t v = (uintptr_t)h;
-    pthread_mutex_lock(&handle_lock);
+    ph_lock();
     ph_handle *obj = (v % 4 == 0 && v / 4 > 0 && v / 4 < MAX_HANDLES) ? handles[v / 4] : NULL;
     if (obj) handles[v / 4] = NULL;
-    bool last = obj && --obj->refs == 0;
-    pthread_mutex_unlock(&handle_lock);
+    ph_unlock();
     if (!obj) { ph_set_last_error(ERROR_INVALID_HANDLE); return false; }
-    if (last && obj->close) obj->close(obj);
+    ph_unref(obj);
     return true;
 }
 
