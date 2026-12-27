@@ -710,6 +710,9 @@ const web = path.join(game, 'www'), text = f => fs.readFileSync(f, 'utf8');
         fs.unlink('www/data/Items.json');  // the copy that was changed
     });
     await quietly(() => { fs.rename('www/save/list.txt', 'www/save/renamed.txt'); });
+    r.nothing = [['unlink', undefined], ['mkdir', null], ['rename', undefined, undefined]].map(([name, ...args]) => {
+        try { fs[name](...args); } catch (e) { return e.code; }  // it must end, and with an error
+    });
     fs.writeFileSync('www/save/nothing.txt');
     fs.writeFileSync('www/save/bytes.txt', new Uint8Array([111, 107]));
     await fs.promises.writeFile('www/save/parts.txt', ['a', 'b']);  // a newer way: one part after the other
@@ -762,6 +765,7 @@ class FileScriptTests(Case):
         self.assertEqual((answers["deleted"], answers["moved"]), (True, ["map", True]))
         self.assertEqual(answers["nowhere"], "ENOENT")
         self.assertEqual(answers["old"], [True, False, "items"])
+        self.assertEqual(answers["nothing"], ["ERR_INVALID_ARG_TYPE"] * 3)
         self.assertEqual((answers["address"], answers["windows"]), (["map", True], ["env", "home folder"]))
         self.assertEqual(answers["outside"], ["x", None, str(self.tmp / "saves")])
         self.assertEqual({k: v for k, v in written.items() if not k.startswith("Other files/")}, dict({

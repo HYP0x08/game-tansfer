@@ -153,7 +153,7 @@ function wrap(home, name, style, find) {
             args[1] = asWritten(args[1]);
         }
         if (style === 'callback' && CALLBACK.test(name) && !args.some(isFunction)) {
-            while (args[args.length - 1] === undefined || args[args.length - 1] === null) {
+            while (args.length > 1 && (args[args.length - 1] === undefined || args[args.length - 1] === null)) {
                 args.pop();
             }
             args.push(function () {});
