@@ -50,8 +50,9 @@ Cocos2d-x, Clickteam Fusion, Adobe AIR, DX Library, Electron, NW.js without a pa
 The user gets the engine's name and a plain "can't convert those yet". A new backend goes into `engines/`, its name into
 `engines.MODULES`, and its line out of `SIGNS`.
 
-NW.js games that are packed or incomplete aren't among them: they can be converted once their files are there, and the
-user is told how to get there ([rpgmaker-mv-mz.md](rpgmaker-mv-mz.md), "Packed or incomplete").
+NW.js games that are packed or incomplete aren't among them, unless there is nothing but NW.js: they can be converted
+once their files are there, and the user is told how to get there ([rpgmaker-mv-mz.md](rpgmaker-mv-mz.md), "Packed or
+incomplete").
 
 ## Not a game folder
 

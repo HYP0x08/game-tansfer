@@ -188,7 +188,8 @@ SIGNS = [
     ("dxlib", "DX Library", ["*.dxa", "DxLib*.dll"], None),
     ("electron", "Electron", ["resources/app.asar", "resources/app/package.json"], None),
     ("nwjs", "NW.js", ["nw.dll", "package.nw"],
-     "Only those can be converted whose package.json names a page in the game's own folder."),
+     "Only those can be converted whose package.json names a page in the game's own folder. If that file is missing "
+     "here, copy or unpack the whole game again."),
     ("flash", "Flash", ["*.swf"], None),
     ("java", "Java", ["*.jar"], None),
 ]

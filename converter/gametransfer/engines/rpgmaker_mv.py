@@ -104,19 +104,16 @@ def inspect(source):
         if lost:
             game.problems.append(_incomplete(lost))
         return game
-    return _without_a_page(source)
+    return _around_the_game(source) if _sign(source.folder) else None
 
 
 def _roots(folder):
-    """Folders that may be the game's: the one above when someone chose "www", the chosen one, package.nw in it. That
-    one has another name when it was a file that somebody has unpacked."""
+    """Folders that may be the game's: the one above when someone chose "www", the chosen one, package.nw in it."""
     if folder.name.lower() == "www" and (folder.parent / "package.json").is_file():
         yield folder.parent
     yield folder
     if (folder / "package.nw").is_dir():
         yield folder / "package.nw"
-    if _sign(folder):
-        yield from (folder / name for name in Source.names(folder) if _has(folder / name, "package.json"))
 
 
 def _has(folder, name):
@@ -153,16 +150,30 @@ def _incomplete(name):
            "the whole game again."
 
 
+def _around_the_game(source):
+    """NW.js's files without a page. They may lie around the game (package.nw, unpacked, has any name) or beside one of
+    another engine, as its launcher. Only when there is no other game here, something is missing."""
+    others = [backend for backend in detect.engines.backends() if backend.__name__ != __name__]
+    if any(backend.inspect(source) for backend in others):
+        return None
+    inner = detect._inner(source.folder)[0]
+    games = [game for _source, game, backend in inner if backend not in others]
+    if len(inner) > 1 and games and source.is_file:  # when a folder was chosen, detect says so
+        games[0].problems = ["This folder has more than one game: " + ", ".join(
+            str(place.folder.relative_to(source.folder)) for place, *_more in inner[:5]) + ". Choose one of them."]
+    if games and (len(inner) == 1 or source.is_file):
+        return games[0]
+    return None if inner else _without_a_page(source)
+
+
 def _without_a_page(source):
     """NW.js without the game's first page: a Game whose problem says where that is, or None."""
     folder, manifest = source.folder, _package(source.folder)
-    sign, page = _sign(folder), _main(manifest)[0]
-    if not sign:
-        return None
+    page = _main(manifest)[0]
     page = None if page and page.startswith("..") else page  # nothing around the game is any of our business
     start = page or "www/index.html"
     game = _game(source, folder, manifest, start, posixpath.dirname(start), None, {})
-    game.facts["options"], game.evidence = "", [f"it has {sign}"]
+    game.facts["options"], game.evidence = "", [f"it has {_sign(folder)}"]
     closed = game.exe and detect._closed(game.exe, detect._program(game.exe))
     packed = folder / "package.nw"
     if packed.is_file() and "package.json" in detect._zipped(packed):
@@ -180,11 +191,8 @@ def _without_a_page(source):
         problem = closed[2]
     elif page:
         problem = _incomplete(page)
-    elif not _has(folder, "package.json"):
-        problem = "Here is only the engine, NW.js. The game's own files are missing: package.json and usually a " \
-                  "folder called www. Copy or unpack the whole game again."
     else:
-        return None
+        return None  # NW.js alone is no game: it may lie beside one. detect.SIGNS has a text for it
     game.problems = [problem]
     return game
 

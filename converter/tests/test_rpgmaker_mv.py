@@ -17,7 +17,7 @@ from unittest import mock
 
 from gametransfer import convert, detect, language, macapp, preflight, saves
 from gametransfer.engines import rpgmaker_mv as mv
-from gametransfer.model import Source, ToolError
+from gametransfer.model import InputError, Source, ToolError
 
 import fixtures
 import test_pipeline
@@ -258,8 +258,6 @@ class RecognisingTests(Case):
                 self.assertIn(f"can't start without its file {name}, which", self.told(chosen))
         put(self.tmp / "web", {"index.html": mv_page})  # a copy without NW.js
         self.assertIn("js/rpg_core.js", self.told(self.tmp / "web"))
-        put(self.tmp / "engine", {**WINDOWS, "Game.exe": fixtures.exe()})
-        self.assertIn("only the engine, NW.js", self.told(self.tmp / "engine"))
         put(self.tmp / "box", {**WINDOWS, "Game.exe": fixtures.exe(sections=[(".enigma1", b"x")])})
         self.assertIn("with Enigma Virtual Box", self.told(self.tmp / "box"))
 
@@ -277,13 +275,43 @@ class RecognisingTests(Case):
             folder = nw_game(self.tmp / name, **{"game/index.html": page, **files})
             self.assertIn("without its file game/js/main.js, which", self.told(folder))
 
+    def test_nwjs_files_around_another_game(self):
+        """A launcher made with NW.js beside a game or above it: what counts is the game."""
+        ace = {"Game.exe": fixtures.exe(), "Game.rgss3a": b"RGSSAD\0\3", "Game.ini":
+               "[Game]\r\nLibrary=System\\RGSS301.dll\r\nScripts=Data\\Scripts.rvdata2\r\nTitle=Night Garden\r\n"}
+        below = {f"Game/{name}": content for name, content in ace.items()}
+        launcher = {"launcher/package.json": {"main": "index.html"}, "launcher/index.html": ""}
+        chapter = {"games/One/index.html": "", "games/One/js/rpg_core.js": ""}
+        lost = {"package.json": {"main": "missing.html"}}
+        for number, (files, engine, folder) in enumerate((
+                ({**WINDOWS, **ace}, "rpgmaker-ace", ""), ({**WINDOWS, **ace, **lost}, "rpgmaker-ace", ""),
+                ({**WINDOWS, **ace, **launcher}, "rpgmaker-ace", ""), ({**WINDOWS, **below}, "rpgmaker-ace", "Game"),
+                ({**WINDOWS, **below, **lost}, "rpgmaker-ace", "Game"),
+                ({**WINDOWS, **chapter}, "rpgmaker-mv", "games/One"),
+                ({**{f"nwjs/{name}": b"MZ" for name in WINDOWS}, **below}, "rpgmaker-ace", "Game"))):
+            top = put(self.tmp / str(number), files)
+            game, _backend = detect.identify(top)
+            self.assertEqual((game.engine, game.folder, game.problems), (engine, top / folder, []), sorted(files))
+
+    def test_two_games_beside_one_nwjs(self):
+        for one, two in (("Chapter 1", "Chapter 2"), ("package", "package 2")):
+            top = put(self.tmp / one, {**WINDOWS, "nw.exe": fixtures.exe()})
+            for name in (one, two):
+                put(top / name, {"package.json": {"main": "www/index.html"}, "www/index.html": "",
+                                 "www/js/rpg_core.js": ""})
+            text = f"This folder has more than one game: {one}, {two}. Choose one of them."
+            with self.assertRaisesRegex(InputError, text):
+                detect.identify(top)
+            self.assertEqual(self.told(top / "nw.exe"), text)
+            self.assertEqual(detect.identify(top / two)[0].problems, [])
+
     def test_other_nwjs_games_that_cant_be_converted(self):
-        put(self.tmp / "game", {"nw.dll": b"", "Game.exe": fixtures.exe(),
-                                "package.json": {"main": "http://example.com"}})
-        game, backend = detect.identify(self.tmp / "game")
-        self.assertIsNone(backend)
-        self.assertRegex(game.problems[0], "can't convert those yet. Only those can be converted whose package.json")
-        self.assertNotRegex(language.translate(game.problems[0], "zh-Hans"), "Only|yet")
+        for name, files in (("page", {"package.json": {"main": "http://example.com"}}), ("only the engine", {})):
+            folder = put(self.tmp / name, {**WINDOWS, "Game.exe": fixtures.exe(), **files})
+            game, backend = detect.identify(folder)
+            self.assertIsNone(backend)
+            self.assertRegex(game.problems[0], "those yet. Only those .* package.json .* copy or unpack the whole game")
+            self.assertNotRegex(language.translate(game.problems[0], "zh-Hans"), "Only|yet|copy")
 
     def test_compiled_code(self):
         """Without the engine's own scripts there is no game; without one plugin there may be."""

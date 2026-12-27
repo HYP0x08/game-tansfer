@@ -20,6 +20,9 @@ things work is in `docs/`.
   is called `ChipSet\a.png`. The game was recognised as usual, and in the app every picture was missing.
 - **People choose Downloads.** Every program in there is looked at, so nothing may read whole programs slowly. Searching
   each for the engine's version took 52 seconds for 150 programs.
+- **A backend that says "incomplete" ends the search.** The backends after it aren't asked, and no folder below is looked
+  at. NW.js's files beside an RPG Maker VX Ace game, or above any other, hid the game that way. Say so only when nothing
+  else is there.
 - **Copies are often incomplete, or there are two of them.** A download that broke off, only the engine without the
   data, an old and a new version in one folder: say which file is missing, and let the user choose between two.
 
