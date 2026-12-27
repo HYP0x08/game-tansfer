@@ -153,8 +153,9 @@ def _without_a_page(source):
     sign, page = _sign(folder), _main(manifest)[0]
     if not sign:
         return None
-    usual = page or "www/index.html"
-    game = _game(source, folder, manifest, usual, posixpath.dirname(usual), None, {})
+    page = None if page and page.startswith("..") else page  # nothing around the game is any of our business
+    start = page or "www/index.html"
+    game = _game(source, folder, manifest, start, posixpath.dirname(start), None, {})
     game.facts["options"], game.evidence = "", [f"it has {sign}"]
     closed = game.exe and detect._closed(game.exe, detect._program(game.exe))
     packed = folder / "package.nw"
@@ -171,7 +172,7 @@ def _without_a_page(source):
                   f"that folder here. The line: {line}"
     elif closed:
         problem = closed[2]
-    elif page and not page.startswith(".."):
+    elif page:
         problem = _incomplete(page)
     elif not _has(folder, "package.json"):
         problem = "Here is only the engine, NW.js. The game's own files are missing: package.json and usually a " \

@@ -229,8 +229,9 @@ class RecognisingTests(Case):
         (game / "package.zip").rename(game / "package.nw")
         self.check_unpacked(game, title)  # also with the packed file still there
         shutil.rmtree(game / "package")
-        put(game, {"package.nw": packed[:-30]})
+        put(game, {"package.nw": packed[:-30], "package.json": {"main": "../other/index.html"}})
         self.assertIn("this file is damaged", self.told(game))
+        self.assertEqual(detect.identify(game)[0].facts["web"], "www")  # nothing outside of it is looked through
 
     def check_unpacked(self, folder, title):
         for chosen in (folder, folder / "package"):
@@ -263,7 +264,8 @@ class RecognisingTests(Case):
         self.assertIn("with Enigma Virtual Box", self.told(self.tmp / "box"))
 
     def test_other_nwjs_games_that_cant_be_converted(self):
-        put(self.tmp / "game", {"nw.dll": b"", "Game.exe": fixtures.exe(), "package.json": {"main": "http://example.com"}})
+        put(self.tmp / "game", {"nw.dll": b"", "Game.exe": fixtures.exe(),
+                                "package.json": {"main": "http://example.com"}})
         game, backend = detect.identify(self.tmp / "game")
         self.assertIsNone(backend)
         self.assertRegex(game.problems[0], "can't convert those yet. Only those can be converted whose package.json")
@@ -467,7 +469,7 @@ class AppTests(RuntimeCase):
 
     def test_names_that_nwjs_uses_as_well(self):
         """A game's own texts in "locales", beside those of NW.js, and its own page credits.html."""
-        own = {"locales/ja.json": "ja", "locales/en/ui.json": "en", "locales/en/x.pak": "own", "credits.html": "Thank you!"}
+        own = {"locales/ja.json": "ja", "locales/en/ui.json": "en", "locales/en/x.pak": "own", "credits.html": "Thanks!"}
         for number, make in enumerate((mz_game, nw_game)):
             game = self.game(make, name=str(number), **{"locales/fr.pak": b"MZ", **own})
             work = self.tmp / f"work {number}"
@@ -567,7 +569,8 @@ class AppTests(RuntimeCase):
                 (False, beside, (2, 1), inside, "Those in www/save were saved last, so the ones in save weren't"),
                 (False, beside, (1, 2), {"save": ["file1.rpgsave", "file2.rpgsave", "global.rpgsave"]},
                  "Those in save were saved last, so the ones in www/save weren't"),
-                (False, {"save/slots.json": "", "save/file1.rpgsave.bak": ""}, (2, 1), dict(inside, save=["slots.json"]),
+                (False, {"save/slots.json": "", "save/file1.rpgsave.bak": ""}, (2, 1),
+                 dict(inside, save=["slots.json"]),
                  "Those in www/save were saved last"),  # a plugin's file is no part of the engine's list
                 # the first versions of MV save beside www. What is in www is the author's, also when nobody has played
                 (True, beside, (2, 1), {"save": ["file1.rpgsave", "file2.rpgsave", "global.rpgsave"]},
