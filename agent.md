@@ -131,8 +131,8 @@ More in `docs/file-names.md`.
 - **Garbled file names are the normal case for old games from East Asia**, for every RPG Maker, and each program that
   unpacks garbles them in another way. Don't guess when it can be proven: the right names are in the game's data. Turn a
   name back into bytes in every code page and look which of them the data has.
-- **An encrypted game has nothing to compare with.** When the names alone aren't enough, give the files both names. A
-  clone takes no space, and a wrong name that nobody asks for does no harm.
+- **An encrypted game has nothing to compare with**, so its right names are a guess, however sure it looks. Never take a
+  name away then, but give the files both: a clone takes no space, and a wrong name that nobody asks for does no harm.
 - **On a Mac in Chinese the garbled names are plain ASCII**: `\203^\203C`. A rule that looks for odd letters misses them.
 - **A Mac in the game's own language garbles names, too.** Apple's code pages for East Asia aren't the ones of Windows:
   ～ becomes 〜, … becomes ⋯, and 戦 in a Chinese archive becomes numbers. One such name stops a game. Test with

@@ -9,7 +9,8 @@ What a backend puts into a game's facts:
     names_read_as   the one in which the unpacking program read them; on a Mac in the game's own language it is the same
     settled         {name: right name} of those that these two don't tell
     names_garbled   whether any name changes
-    names_unclear   the names that change, when they are too few to be sure: in the copy these files have both names
+    names_guessed   whether nothing but the names themselves speaks for that: in the copy these files have both names
+    names_unclear   the names that change, when they are too few to be sure
     names_left      the garbled names that can't be put right
     translated      whether the names are right, but not the ones that a translated game looks for
     halves          whether a name can have half a character that is a backslash, and the engine takes it for a folder
@@ -357,13 +358,14 @@ def wrong(facts):
 
 def put_right(folder, facts):
     """Rename what is in a copy of the game. When the right names are only a guess, the files get both: a clone takes no
-    space, and a wrong name that nobody asks for does no harm."""
+    space, and a wrong name that nobody asks for does no harm. A right one that is gone would stop the game."""
+    work = clone if facts.get("names_guessed") else os.rename
     for top, folders, names in os.walk(folder, topdown=False) if wrong(facts) else ():
         for name in folders + names:
             better = place(name, facts)
             target = os.path.join(top, better)
             if better != name and not os.path.lexists(target) and _made(top, better.split("/")[:-1]):
-                _either(os.rename if facts["names_garbled"] else clone, os.path.join(top, name), target)
+                _either(work, os.path.join(top, name), target)
 
 
 def _made(top, folders):
@@ -396,9 +398,11 @@ def look(folder, texts):
     known = {plain(text, "NFC") for text in said}
     fine = {name for name in files if plain(name, "NFC") in known}
     found, sure = _proven(files - fine, said, bool(fine)), True
-    if not found and not fine:
+    guessed = not found and not fine
+    if guessed:
         found, sure = _guessed(files)
-    facts = {"code_page": None, "names_read_as": None, "settled": {}, "names_garbled": False, "names_unclear": []}
+    facts = {"code_page": None, "names_read_as": None, "settled": {}, "names_garbled": False, "names_guessed": guessed,
+             "names_unclear": []}
     if found:
         facts["code_page"], facts["names_read_as"] = found
         facts["settled"] = {**settle(set(encoded(said, found[0])), files, facts), **{name: name for name in fine}}

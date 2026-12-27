@@ -141,11 +141,15 @@ class NameTests(Files):
             self.tmp.joinpath("game").rename(self.tmp / str(number))
 
     def test_names_alone(self):
-        """The data is encrypted. Many names tell enough by themselves; with a few, the files get both names."""
+        """The data is encrypted. A guess can be wrong, so it takes no name away: the files have both. The checklist has a
+        warning only when the names are too few to be sure."""
         for way in WAYS:
             facts = self.look([garbled(name, way) for name in self.NAMES])
             self.assertEqual((facts["code_page"], facts["names_garbled"], facts["names_unclear"]), ("cp932", True, []), way)
             self.assertEqual([filenames.right_name(garbled(name, way), facts) for name in self.NAMES], list(self.NAMES), way)
+            filenames.put_right(self.tmp / "game", facts)
+            self.assertEqual(self.names(self.tmp / "game/Pictures"),
+                             {f"{one}.png" for name in self.NAMES for one in (name, garbled(name, way))}, way)
             self.tmp.joinpath("game").rename(self.tmp / way)
         few = [garbled("霧"), garbled("カモメ")]
         facts = self.look([*few, "title"])

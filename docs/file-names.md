@@ -64,9 +64,10 @@ read the names. `look()` finds this pair for games whose data is in Unicode (RPG
    thirds of the names are enough, because games from China and Korea often have music with Japanese names. For the same
    reason kana say nothing against Chinese or Korean. And when more than a quarter of the names are all in kana or all
    in Russian letters (`PLAIN`), nobody has read them in a code page of East Asia: garbled names have such letters only
-   among Chinese characters. With 10 or more characters from East Asia (`SURE`) that is taken for certain. With fewer,
-   the files get **both names** in the app: a clone takes no space, and a wrong name that nobody asks for does no harm.
-   The checklist then has a warning (`need()`).
+   among Chinese characters. With 10 or more characters from East Asia (`SURE`) the checklist says that the names
+   are put right, with fewer it has a warning (`need()`). Either way the files have **both names** in the app
+   (`names_guessed`): a clone takes no space, a wrong name that nobody asks for does no harm, and a guess that is wrong
+   doesn't take a right name away.
 3. **What can't be put right** (`left()`) is named in the checklist, too.
 
 Everything happens in the copy (`put_right()`). The game's own folder is never changed; "Play without converting" makes a
@@ -82,9 +83,9 @@ so that the file has both; many of these are names with `—` or `·`, which may
 
 **Right names in two languages**, encrypted, are harder: 40 games for each of 6, 12 and 30 names, a fifth to 70 % of
 them in the second language. Korean or Chinese with kana, Taiwanese or Russian with Japanese, Russian with German: no
-name was replaced. In 480 games each, that happened in 3 Korean ones with other Japanese names, in 4 Chinese ones with
-Korean names and in 1 German one with Japanese names. (Without the rules about kana: in up to 32 of 40 Korean games with
-kana.)
+name was taken for a garbled one. In 480 games each, that happened in 3 Korean ones with other Japanese names, in 4
+Chinese ones with Korean names and in 1 German one with Japanese names. (Without the rules about kana: in up to 32 of 40
+Korean games with kana.) The game still finds these files, because they have both names, but the checklist is wrong.
 
 **Garbled ones**, unpacked in 17 ways with macOS's own decoder, 14 games for each number, a tenth of the names with signs.
 "Wrong" is the share of files that the game wouldn't find:
