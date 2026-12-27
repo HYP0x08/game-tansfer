@@ -219,8 +219,9 @@ Maker's editor can leave there; it is replaced in the same step. mkxp-z's `ruby_
 
 Games may leave out the pictures and music that came with RPG Maker and use the player's copy. That is a package for
 Windows which we don't download or pass on. The user copies the folder (`Standard`, `RPGVX`, `RPGVXAce`) to
-`<data folder>/rtp/`, or names another place in the settings: `{"rtp": {"RPGVXAce": "<folder>"}}`. It is put into the
-app. It is "missing" when `Game.ini` asks for it and the game has no window design of its own, else only a warning.
+`<data folder>/rtp/`, or names another place in the settings: `{"rtp": {"RPGVXAce": "<folder>"}}` (with `~`, too). It is
+also found with one or two folders around it, as in `rtp/Enterbrain/RGSS3/RPGVXAce`. It is put into the app. It is
+"missing" when `Game.ini` asks for it and the game has no window design of its own, else only a warning.
 
 ## Playing without converting
 

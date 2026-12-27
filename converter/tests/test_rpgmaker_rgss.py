@@ -387,6 +387,23 @@ class NeedsTests(Games):
                          "missing")
         self.assertEqual(list(self.needs(self.game(3, "none", ini(3, RTP="")))), ["mkxp-z"])
 
+    def test_where_a_standard_package_can_be(self):
+        """Often it was copied with the folders around it, as it comes out of a zip file or from Windows."""
+        game, name = self.identify(self.game(3, settings=ini(3, RTP="RPGVXAce"))), "RPGVXAce"
+        for place, chosen in ((self.data / f"rtp/{name}/{name}", None), (self.data / f"rtp/RGSS3/{name}", None),
+                              (self.data / f"rtp/Enterbrain/RGSS3/{name}", None), (self.home / "Mine", "~/Mine"),
+                              (self.home / f"Mine/{name}", "~/Mine"), (self.home / f"Mine/RGSS3/{name}", "~/Mine"),
+                              (self.temp / "x", str(self.temp / "x")), (self.data / f"rtp/{name}", "~/nowhere")):
+            (place / "Audio").mkdir(parents=True)
+            config = {"rtp": {name: chosen}} if chosen else {}
+            self.assertEqual(rgss.rtp_folder(name, config), place)
+            self.assertEqual({need.id: need.status for need in rgss.needs(game, config)}[f"rtp-{name}"], "ready")
+            shutil.rmtree(place)
+        (self.data / "rtp/Graphics").mkdir(parents=True)  # of which package?
+        for config in ({}, {"rtp": "~/Mine"}, {"rtp": {name: ""}}, {"rtp": {name: "~/nowhere"}}):
+            self.assertIsNone(rgss.rtp_folder(name, config))
+            self.assertIsNone(rgss.rtp_folder("/nowhere/*", config))
+
     def test_what_will_not_work(self):
         needs = self.needs(self.game(1, files={"Audio/BGM/a.wma": b"", "Audio/BGM/b.mp3": b"", "Movies/c.avi": b""},
                                      Main="Win32API.new('user32', 'Foo', 'l', 'l'); Win32API.new('my.dll', 'Bar', '', '')\n"

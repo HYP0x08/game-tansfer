@@ -371,12 +371,14 @@ def _rtp_names(game):
 
 
 def rtp_folder(name, config):
-    """Where a standard package (RTP) is on this Mac, or None. Its place is <data folder>/rtp/<name>."""
+    """Where a standard package (RTP) is on this Mac, or None. Its place is <data folder>/rtp/<name>, maybe with one or
+    two folders around it: it comes out of a zip file or from Windows that way (Enterbrain/RGSS3/<name>)."""
     chosen = (config or {}).get("rtp")
-    places = [chosen.get(name)] if isinstance(chosen, dict) else []
-    places.append(data_dir() / "rtp" / name)
-    found = [Path(p) for p in places if p and any((Path(p) / part).is_dir() for part in ("Graphics", "Audio"))]
-    return found[0] if found else None
+    chosen = chosen.get(name) if isinstance(chosen, dict) else None
+    folders = [paths.expand(chosen)] if chosen else []
+    for place in folders + [data_dir() / "rtp"]:
+        folders += [around / name for around in (place, *sorted(place.glob("*")), *sorted(place.glob("*/*")))]
+    return next((f for f in folders if any((f / part).is_dir() for part in ("Graphics", "Audio"))), None)
 
 
 def _rtp_need(game, name, config):
