@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import fixtures
 from gametransfer import convert, detect, paths, preflight, python, saves
 from gametransfer.engines import unity
 from gametransfer.language import translate
@@ -134,6 +135,57 @@ class UnityTests(unittest.TestCase):
         self.assertFalse(out["game"]["can_run"])
         added = preflight.install_package("steam", "/x/y")
         self.assertEqual(added["args"], ["--install-package", "steam", "/x/y", "--json"])
+
+    def test_its_helper_programs_are_missing(self):
+        """What game-porter says about them is meant for its own folder. And it would only look for them after it got a
+        player of up to 700 MB."""
+        def need(name, id_, hint):
+            action = dict(kind="tool", label="Build It", instructions=hint, url=None, install_dir=None,
+                          accept_extensions=[])
+            return dict(id=id_, name=name, kind="tool", status="missing", blocking=True, overridable=False, detail=None,
+                        summary=f"{name} isn't set up on this Mac.", version_needed=None, files=[], action=action)
+        needs = [need("Shader translator (HLSLcc)", "hlslcc", "The shader translator is not built. Run zsh setup.sh "
+                      "(or converter/helpers/build_hlslcc.sh) once."),
+                 need("IL2CPP code translator", "il2cpp_toolchain", "The IL2CPP code translator isn't set up. Run "
+                      "converter/helpers/setup_il2cpp.sh once.")]
+        missing = [one["summary"] for one in needs]
+        answer = {"ok": False, "can_override": False, "requirements": needs, "blockers": missing, "game": {},
+                  "missing_packages": [], "unsupported_packages": [], "warnings": []}
+        (self.tmp / "unity/converter/gameport/preflight.py").write_text(f"print({json.dumps(answer)!r})")
+        checked = preflight.preflight(self.data.parent)
+        step = checked["requirements"][0]["action"]["instructions"]
+        self.assertIn(f"In Terminal, run: zsh {self.tmp}/unity/setup.sh\n", step + "\n")
+        self.assertRegex(translate(step, "zh-Hans"), f"“终端”.*zsh {self.tmp}/unity/setup.sh$")
+        self.assertEqual(preflight.readable(checked).count("/unity/setup.sh"), 1)  # what helps with both is said once
+        report = self.convert(allow_missing=True)
+        self.assertEqual([e["event"] for e in self.events], ["stage", "stage", "done"])
+        done = self.events[-1]
+        self.assertEqual((report["result"], done["result"]), ("unsupported", "unsupported"))
+        self.assertEqual((done["message"], done["summary"]["next_steps"]), (" ".join(missing), [step]))
+        self.assertEqual(sorted(os.listdir(self.out)), ["MyGame-report.json", "MyGame-report.md"])
+
+    @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
+    def test_what_game_porter_says_about_its_helper_programs(self):
+        """The real one: its hints lead to scripts that aren't where it says."""
+        code = "import sys; from pathlib import Path; from tests.test_inspect import windows_game; " \
+               "windows_game(Path(sys.argv[1]), 22, '2021.3.5f1')"
+        subprocess.run([str(NEWER_PYTHON), "-c", code, self.tmp / "real"], check=True, capture_output=True,
+                       cwd=paths.ROOT / "engines/unity/converter", env={"PYTHONDONTWRITEBYTECODE": "1"})
+        folder = self.tmp / "real/Game"
+        settings = self.tmp / "data/unity/local.json"
+        settings.parent.mkdir(parents=True)
+        settings.write_text('{"unity_download": false}')  # it asks nobody then
+        with mock.patch.dict(os.environ, {"GAMETRANSFER_UNITY_DIR": str(paths.ROOT / "engines/unity"),
+                                          "GAMEPORT_HLSLCC": "/nowhere", "GAMEPORT_LIFT_PYTHON": "/nowhere"}), \
+                mock.patch("gametransfer.python.find", lambda *versions: NEWER_PYTHON):
+            for missing in ["hlslcc"], ["hlslcc", "il2cpp_toolchain"]:
+                if len(missing) == 2:
+                    (folder / "GameAssembly.dll").write_bytes(fixtures.exe(machine=0x8664))
+                needs = unity.needs(unity.inspect(Source(folder)), {})
+                self.assertEqual([need.id for need in needs], missing)
+                for need in needs:
+                    self.assertIn("engines/unity/setup.sh", need.action.instructions)
+                    self.assertNotIn("helpers/", need.action.instructions)
 
     def test_events_pass_through(self):
         said = []

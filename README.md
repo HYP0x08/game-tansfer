@@ -54,9 +54,10 @@ open app/build/GameTransfer.app
 
 第一次遇到某个引擎版本时，会从引擎的官方网站下载它的 Mac 版（几十到两百 MB，Unity 约 700 MB；只下载一次，放在 `tools/`）。
 
-只有 RPG Maker XP、VX、VX Ace 的运行时（mkxp-z）没有能用的官方成品，要先在自己的 Mac 上编译一次：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，约 6 分钟，结果放进 `tools/`）。
+有两种游戏要先在自己的 Mac 上准备一次，之后就不用管了（缺什么，`check` 会提醒）：
 
-不少 XP、VX、VX Ace 游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）。游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
+- **RPG Maker XP、VX、VX Ace**：运行时（mkxp-z）没有能用的官方成品，要自己编译：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，约 6 分钟，结果放进 `tools/`）。不少游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）；游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
+- **Unity**：`zsh engines/unity/setup.sh`（需要 Apple 的命令行工具和网络）。另外要有 Python 3.10 或更新的版本，用 IL2CPP 做的游戏要 3.11 或更新；macOS 自带的太旧，可以从 python.org 或用 Homebrew 安装。
 
 ## 原理
 

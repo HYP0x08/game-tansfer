@@ -68,7 +68,7 @@ def steps(needs):
         out.append(action["instructions"])
         if action["url"]:
             out.append(f"More about this: {action['url']}")
-    return out
+    return list(dict.fromkeys(out))  # one step can be right for several
 
 
 def preflight(path, config=None):
@@ -131,7 +131,7 @@ def readable(out):
         todo, action = steps([need]), need["action"]
         if todo and action["accept_extensions"]:  # in the app that is a button
             todo.append(f"To add the file: {command('check', '--install-package', action['kind'], 'FILE')}")
-        lines += ["      " + translate(text) for text in todo]
+        lines += [line for line in ("      " + translate(text) for text in todo) if line not in lines]
     now = game["saves"]
     if now:
         lines.append("  " + translate(saves.described(now)))

@@ -20,6 +20,11 @@ Everything about converting Unity games is documented there: start with `engines
 
 - game-porter needs Python 3.10 (3.11 for IL2CPP games); the rest of this project runs on 3.9. `python.py` finds a
   Python that works by trying it. `$GAMETRANSFER_UNITY_PYTHON` chooses one.
+- Before a conversion the bridge asks for game-porter's checklist (`unity.needs`), and when one of the helper programs
+  is missing, the conversion ends there as for every other engine: with a report that says what to do. game-porter
+  itself looks for them only after it got Unity's Mac player, which has up to 700 MB. Its hint names the script as seen
+  from its own folder; `unity.preflight` puts the whole path of `setup.sh` there. Whatever else is missing it says
+  itself.
 - Its events and exit codes are the protocol of the whole project ([app-protocol.md](app-protocol.md)), so they pass
   through unchanged; the bridge only adds `saves` to the `done` event.
 - Ctrl-C and SIGTERM are passed on as SIGINT. game-porter then removes what it made and sends its own `done`. It has a

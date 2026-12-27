@@ -147,6 +147,7 @@
 "The game's save folder is {} ({}).": "游戏的存档文件夹是 {}（{}）。",
 "no save files": "还没有存档文件",
 "The game's save folder is {} ({}, last saved {}).": "游戏的存档文件夹是 {}（{}，最后一次存档是 {}）。",
+"The helper programs for Unity games have to be set up once. That needs Apple's Command Line Tools and the internet, and for games made with IL2CPP also Python 3.11 or newer. In Terminal, run: zsh {}": "Unity 游戏用到的辅助程序需要先设置一次。这需要 Apple 的命令行工具和网络；用 IL2CPP 做的游戏还需要 Python 3.11 或更新的版本。请在“终端”里运行：zsh {}",
 "More about this: {}": "更多说明：{}",
 "To add the file: {}": "添加这个文件：{}",
 "{} can't be reached now: there is no disk called {}. Connect it, or check its name.": "现在访问不到 {}：没有名为“{}”的磁盘。请接上它，或检查名字有没有写对。",

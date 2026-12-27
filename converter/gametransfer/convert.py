@@ -57,14 +57,14 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
                 raise InputError(saves.UNKNOWN)
             saves.refuse_when_open(spec.folder, game.app_name)
             saves.check(spec.folder, saves_to, game.app_name, avoid=_game_folder(game))
-        if backend is not None and hasattr(backend, "convert"):
+        config = config if config is not None else load_config()
+        needs = preflight.checklist(game, backend, config)
+        if hasattr(backend, "convert") and not any(need.blocking for need in needs):
             return _delegated(game, backend, output, emit, log, test, allow_missing, saves_to)
         report["profile"] = dict(preflight.describe(game, backend), input=str(Path(path).absolute()), facts=game.facts)
         app, test_dir = output / f"{game.app_name}.app", output / f"{game.app_name}-test-mode"
         files = output / f"{game.app_name}-report.json", output / f"{game.app_name}-report.md"
         _nothing_in_the_way(app, test_dir, *files)
-        config = config if config is not None else load_config()
-        needs = preflight.checklist(game, backend, config)
         checked = report["preflight"] = preflight.result(game, needs)
         report["warnings"] += checked["warnings"]
         report["advice"] += preflight.steps(need for need in checked["requirements"] if need["blocking"])

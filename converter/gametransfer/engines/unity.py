@@ -8,16 +8,19 @@ import json
 import os
 import queue
 import re
+import shlex
 import signal
 import subprocess
 import threading
 from pathlib import Path
 
 from .. import boot, paths, python
-from ..model import Game, InputError, SaveSpec, ToolError
+from ..language import remember
+from ..model import Action, Game, InputError, Need, SaveSpec, ToolError
 
 ID, NAME = "unity", "Unity"
 PACKAGES = ("steam", "fmod", "unity_player")  # what install_package() takes
+HELPERS = ("hlslcc", "il2cpp_toolchain")  # the programs of game-porter's own in its checklist; setup.sh makes them
 VERSION = re.compile(rb"\d{1,4}\.\d+\.\d+[abcfpx]\d+")
 OF_UNITY = re.compile(r"UnityCrashHandler(32|64)?\.exe|UnityPlayer\.dll|GameAssembly\.dll", re.I)  # beside every game
 SUPPORT = "~/Library/Application Support"
@@ -161,11 +164,28 @@ def _answer(command, folder, timeout=600):
 
 
 def preflight(game):
-    """game-porter's own check: the object of `preflight --json`, without this converter's additions."""
+    """game-porter's own check: the object of `preflight --json`, without this converter's additions. It names the
+    scripts for its helper programs as if somebody were in its folder."""
     out = _answer(*_command("preflight", game.facts["data"], "--json", il2cpp=game.facts["backend"] == "il2cpp"))
     if "error" in out:
         raise InputError(out["error"])
+    script = shlex.quote(str(paths.unity_dir() / "setup.sh"))
+    remember(script)
+    for action in [need["action"] for need in out["requirements"] if need["action"]]:
+        if re.search(r"\bsetup\w*\.sh\b", action["instructions"]):
+            action["instructions"] = (
+                "The helper programs for Unity games have to be set up once. That needs Apple's Command Line Tools and "
+                "the internet, and for games made with IL2CPP also Python 3.11 or newer. In Terminal, run: "
+                f"zsh {script}")
     return out
+
+
+def needs(game, config):
+    """Only the helper programs that are missing: a conversion would notice that after it got Unity's Mac player, which
+    has up to 700 MB. Everything else game-porter says itself."""
+    return [Need(need["id"], need["name"], need["kind"], need["status"], need["summary"],
+                 action=need["action"] and Action(**need["action"]))
+            for need in preflight(game)["requirements"] if need["id"] in HELPERS and need["blocking"]]
 
 
 def install_package(kind, path):
