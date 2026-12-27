@@ -251,6 +251,13 @@ module GameTransfer
       true
     end
 
+    # A variable's name as Windows knows it, which takes any case. When it names a folder, that is there afterwards.
+    def variable(name)
+      known = name.to_s.upcase
+      windows(PLACES[known]) if PLACES.key?(known)
+      PLACES.key?(known) || known == "USERNAME" ? known : name
+    end
+
     # A folder that stands for one of Windows. It and those that games expect in it are made when a game asks for it.
     def windows(name)
       ["Documents", "My Documents", "Saved Games", "Desktop", "Windows/Fonts", name].each do |folder|
@@ -580,17 +587,35 @@ end
 
 # Windows tells programs who the user is and where to keep files. These games join the texts without looking, so without
 # them they would stop with an error; with them such files get into the save folder, too.
+# The variables are really set, so every function of ENV knows them.
+GameTransfer::PLACES.each { |name, place| ENV[name] = File.join(GameTransfer::SAVES, "Windows", place).chomp("/") }
+ENV["USERNAME"] = "Player"  # not that of the Mac's user: it gets into pictures and videos of the game
+
 class << ENV
-  %w[[] fetch].each do |name|
-    before = "game_transfer_#{name}"
-    alias_method before, name
+  %w[[] fetch has_key? key? include? member? values_at to_h to_hash].each do |name|
+    alias_method "game_transfer_#{name}", name
+  end
+
+  %w[[] fetch has_key? key? include? member?].each do |name|
     define_method(name) do |variable, *rest, &block|
-      known = variable.to_s.upcase  # any case is right in Windows
-      place = GameTransfer::PLACES[known]
-      next GameTransfer.windows(place) if place
-      next "Player" if known == "USERNAME"  # not that of the Mac's user: it gets into pictures and videos of the game
-      value = __send__(before, variable, *rest, &block)
+      value = __send__("game_transfer_#{name}", GameTransfer.variable(variable), *rest, &block)
       String === value ? GameTransfer.utf8(value) : value
     end
+  end
+
+  def values_at(*names)
+    names = names.map { |name| GameTransfer.variable(name) }
+    game_transfer_values_at(*names).map { |value| value && GameTransfer.utf8(value) }
+  end
+
+  def to_hash
+    GameTransfer::PLACES.each_key { |name| GameTransfer.variable(name) }
+    game_transfer_to_hash.transform_values { |value| GameTransfer.utf8(value) }
+  end
+
+  def to_h(&block)
+    GameTransfer::PLACES.each_key { |name| GameTransfer.variable(name) }
+    all = game_transfer_to_h.transform_values { |value| GameTransfer.utf8(value) }
+    block ? all.to_h(&block) : all
   end
 end

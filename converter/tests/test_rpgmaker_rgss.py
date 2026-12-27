@@ -926,6 +926,20 @@ check("the user's folders in Windows") do
 end
 check("the user's name is nobody's") { "Hello " + ENV["USERNAME"] == "Hello Player" }
 check("Windows' names in any case") { [ENV["AppData"], ENV.fetch("UserName")] == [ENV["APPDATA"], "Player"] }
+check("Windows' folders, asked for in other ways") do
+  place, names = GameTransfer::SAVES + "/Windows/AppData/Roaming", %w[APPDATA AppData]
+  File.delete(ENV["APPDATA"] + "/\u5192.dat")
+  Dir.rmdir(place)
+  found = [ENV.values_at("AppData", "none", "USERNAME"), SAVED["Windows/AppData/Roaming"]]
+  Dir.rmdir(place)
+  %w[has_key? key? include? member?].all? { |ask| names.all? { |name| ENV.send(ask, name) } && !ENV.send(ask, "none") } &&
+    found == [[place, nil, "Player"], true] && [ENV.to_h, ENV.to_hash].all? { |all| all["APPDATA"] + "/\u5192" } &&
+    ENV.to_h { |name, value| [name, value + "\u5192"] }["APPDATA"] == place + "\u5192" && File.directory?(place)
+end
+check("a variable that the game sets itself") do
+  ENV["USERNAME"] = "Hero"
+  [ENV["UserName"], ENV.fetch("USERNAME"), ENV["USERNAME"] = "Player"] == %w[Hero Hero Player]
+end
 check("other folders of Windows") do
   folders = %w[LOCALAPPDATA TEMP Tmp SystemRoot windir].map { |name| ENV[name] }
   folders.all? { |folder| File.directory?(folder) && folder.start_with?(ENV["USERPROFILE"] + "/") } &&
@@ -1055,7 +1069,8 @@ ANY = %w[read binread readlines foreach write binwrite copy_stream sysopen]
   Zlib::GzipReader.singleton_class => %w[open], Zlib::GzipWriter.singleton_class => %w[open],
   Dir => %w[initialize each read children each_child rewind tell pos seek pos=],
   Dir.singleton_class => %w[open new glob [] entries children foreach each_child exist? empty? mkdir chdir rmdir],
-  ENV.singleton_class => %w[[] fetch], Kernel => %w[load_data save_data load require] }.each do |place, names|
+  ENV.singleton_class => %w[[] fetch has_key? key? include? member? values_at to_h to_hash],
+  Kernel => %w[load_data save_data load require] }.each do |place, names|
   names = names.select { |name| place.method_defined?(name) || place.private_method_defined?(name) }
   NAMES.concat(names)
   names.product(%w[one another]) do |name, script|
