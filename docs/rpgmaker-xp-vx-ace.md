@@ -193,7 +193,9 @@ alpha; mkxp-z the highest line first and red, green, blue, alpha. So pictures in
 
 **Old Ruby.** XP and VX had Ruby 1.8, which allowed `when 1: ...` and `if x: ...`. Today that is a syntax error, and one
 such line stops the whole game. Scripts that don't compile get `then` instead, if they compile with it
-(`GameTransfer::OldRuby`). mkxp-z's `ruby_classic_wrap.rb` brings back `Hash#index`, `TRUE`, `Object#type` and others.
+(`GameTransfer::OldRuby`). Nor did Ruby 1.8 mind a character in another encoding in a text, which other tools than RPG
+Maker's editor can leave there; it is replaced in the same step. mkxp-z's `ruby_classic_wrap.rb` brings back
+`Hash#index`, `TRUE`, `Object#type` and others.
 
 ## Fonts, music, videos
 
@@ -288,6 +290,9 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
   was changed there, not `Call`, which Ruby on Windows has, too. `compat.rb` replaces all three.
 - **Errors in our first scripts are only noticed later.** An exception or `exit` there is ignored at that moment, the
   remaining ones still run, and then the engine stops before the game's scripts.
+- **One character in another encoding, even in a comment**, and Ruby refuses to search in that script (`invalid byte
+  sequence in UTF-8`). Our search for `APPDATA` failed, and by the point before, nothing of the game ran. Search in the
+  bytes (`script.b =~ /.../n`), or `scrub` the text first.
 - **The engine lists all files at the start.** What a game writes and then loads as a picture isn't found:
   `System.reload_cache`, which `Bitmap.new` does when it is needed.
 - **In encrypted archives `a` and `A` differ** for `load_data`. `System.desensitize` gives the right spelling.

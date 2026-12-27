@@ -15,7 +15,7 @@ if ENV["GAME_TRANSFER_TEST"]
 
       class << self
         def say(text)
-          $stderr.puts("[game-transfer] #{text.to_s.gsub(/\s+/, ' ')[0, 500]}")
+          $stderr.puts("[game-transfer] #{text.to_s.scrub.gsub(/\s+/, ' ')[0, 500]}")
           $stderr.flush
         end
 

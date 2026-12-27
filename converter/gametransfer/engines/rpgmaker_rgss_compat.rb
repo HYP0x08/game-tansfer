@@ -352,7 +352,7 @@ module GameTransfer
       scripts.each do |script|
         code = script[3]
         next if !code.is_a?(String) || readable?(code)
-        changed = code.gsub(HEAD, '\1 then')
+        changed = code.scrub.gsub(HEAD, '\1 then')  # scrub: Ruby 1.8 didn't mind characters in another encoding
         script[3] = changed if readable?(changed)
         result = script[3].equal?(changed) ? "changed for" : "not readable by"
         System.puts("[game-transfer] script #{script[1]}: #{result} Ruby #{RUBY_VERSION}")

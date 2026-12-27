@@ -484,7 +484,8 @@ class << ENV
     end
   end
 end
-if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s =~ /APPDATA|USERPROFILE/ }
+# (Looking at bytes: a script can have a character in another encoding, and then Ruby refuses to search in the text.)
+if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s.b =~ /APPDATA|USERPROFILE/n }
   home = File.join(GameTransfer::SAVES, "Windows")
   { "USERPROFILE" => home, "APPDATA" => home + "/AppData/Roaming", "LOCALAPPDATA" => home + "/AppData/Local" }
     .each do |name, folder|

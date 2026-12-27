@@ -52,8 +52,9 @@ def dump(value):
 
 
 def scripts(**codes):
-    """A Scripts file."""
-    return dump([[1000 + i, name, zlib.compress(code.encode())] for i, (name, code) in enumerate(codes.items())])
+    """A Scripts file. codes: {name: text or bytes}"""
+    packed = {name: zlib.compress(code if isinstance(code, bytes) else code.encode()) for name, code in codes.items()}
+    return dump([[1000 + i, name, code] for i, (name, code) in enumerate(packed.items())])
 
 
 def archive(version, files):
@@ -964,10 +965,15 @@ end
 3.times { Graphics.update }
 puts "#{Graphics.frames} frames, #{$calls} calls"
 '''
+A_MESSAGE = r'''
+print("caf\xE9 is in", "another encoding\n")
+puts "the game goes on"
+'''
 OLD_RUBY = r'''
-def script(code) [1, "name", "", code] end
+def script(code) [1, "name", "", code && code.dup.force_encoding("UTF-8")] end  # as the engine does
 $RGSS_SCRIPTS = [script("case 1\nwhen 1: 'one'\nwhen 2..4 : 'few'\nend\nif x.y(:a): z = {:b => 'c: d'} end"),
-                 script("a = b ? c : d # when 1: this is fine"), script("def broken("), script(nil)]
+                 script("a = b ? c : d # when 1: this is fine"), script("def broken("), script(nil),
+                 script("if 1: 'caf\xE9' end # another encoding"), script("# caf\xE9")]
 System = $stdout
 load ENV["COMPAT"]
 puts $RGSS_SCRIPTS.map { |s| s[3].inspect }
@@ -997,7 +1003,8 @@ class ScriptTests(Games):
                     "gameTransfer": {"saves": saves, "hidden": ["Save09.rvdata2"], "unreachable": "Not there: {}",
                                      "encoding": "GBK"}}
         (self.temp / "checks.rb").write_text(CHECK + checks, encoding="utf-8")
-        start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"ENV['APPDATA']\"]]\n" + STAND_INS
+        start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"# caf\\xE9, in another encoding\"], " \
+                "[2, 'y', '', \"ENV['APPDATA']\"]]\n" + STAND_INS
         lines = self.ruby(folder, start, self.part("compat"), self.part("saves"), self.temp / "checks.rb",
                           CFG_TEXT=json.dumps(settings))
         self.assertEqual(self.contents(folder), before)  # the game's folder is only read
@@ -1027,6 +1034,11 @@ class ScriptTests(Games):
         known = {**rgss.ANSWERED, "user32": rgss.ANSWERED["user32"] - theirs}  # those are in win32_wrap.rb
         self.assertEqual(self.answered(), known)
 
+    def test_messages_in_a_test_start(self):
+        (self.temp / "game.rb").write_text(A_MESSAGE)
+        lines = self.ruby(self.temp, SCREEN, self.part("test"), self.temp / "game.rb", GAME_TRANSFER_TEST="1")
+        self.assertEqual(lines, ["[game-transfer] message: caf\ufffd is in another encoding ", "the game goes on"])
+
     def test_save_folder_that_is_a_link(self):
         place = self.home / "Library/Application Support/Game Transfer/Saves/T"
         place.parent.mkdir(parents=True)
@@ -1053,9 +1065,11 @@ class ScriptTests(Games):
         lines = self.ruby(self.temp, OLD_RUBY, COMPAT=str(self.part("compat")))
         self.assertRegex(lines[0], r"^\[game-transfer\] script name: changed for Ruby")
         self.assertRegex(lines[1], r"^\[game-transfer\] script name: not readable by Ruby")
-        self.assertEqual(lines[2:], [
+        self.assertRegex(lines[2], r"^\[game-transfer\] script name: changed for Ruby")
+        self.assertEqual(lines[3:], [
             json.dumps("case 1\nwhen 1 then 'one'\nwhen 2..4 then 'few'\nend\nif x.y(:a) then z = {:b => 'c: d'} end"),
-            json.dumps("a = b ? c : d # when 1: this is fine"), json.dumps("def broken("), "nil"])
+            json.dumps("a = b ? c : d # when 1: this is fine"), json.dumps("def broken("), "nil",
+            '"if 1 then \'caf\uFFFD\' end # another encoding"', r'"# caf\xE9"'])
 
 
 # ---- the real engine ---------------------------------------------------------------------------------------------------
@@ -1159,7 +1173,8 @@ check("what was written") { load_data("Data/Mine.rvdata2") == { 1 => 2 } && File
 check("a picture that was written") { Bitmap.new("Graphics/shot").width == 8 }
 check("the player's own settings") { CFG["smoothScaling"] == 3 && CFG["windowTitle"].size == 4 }
 '''
-MAIN = {1: "case 1\nwhen 1: play\nend", 2: "play", 3: "rgss_main { play }"}
+# One character in another encoding does no harm, neither on Windows nor here
+MAIN = {1: b"# caf\xe9\ncase 1\nwhen 1: play\nend", 2: b"play  # caf\xe9", 3: b"# caf\xe9\nrgss_main { play }"}
 MIDI = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 96) + b"MTrk" + struct.pack(">I", 12) + b"\0\x90\x3c\x40\x60\x80\x3c\0\0\xff\x2f\0"
 
 
