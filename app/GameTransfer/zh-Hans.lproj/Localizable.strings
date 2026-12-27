@@ -58,19 +58,19 @@
 "Game saves" = "游戏存档";
 "Saves:" = "存档：";
 "Choose Folder…" = "选择文件夹…";
-"Move Saves…" = "移动存档…";
 "Open Folder" = "打开文件夹";
-"Use Default" = "改回默认";
-"Will be used from the next time you play or convert." = "下次玩或转换时开始使用。";
+"Import Saves…" = "导入存档…";
+"Use the Normal Place" = "改回默认位置";
+"Use the Other Saves Instead" = "改用另一份存档";
+"More about the saves" = "更多存档操作";
 "The normal place for this game. There are no saves yet." = "这个游戏的默认位置，还没有存档。";
 "The normal place for this game. 1 file is there." = "这个游戏的默认位置，里面有 1 个文件。";
 "The normal place for this game. %lld files are there." = "这个游戏的默认位置，里面有 %lld 个文件。";
 "The folder you chose. There are no saves yet." = "你选择的文件夹，还没有存档。";
 "The folder you chose. 1 file is there." = "你选择的文件夹，里面有 1 个文件。";
 "The folder you chose. %lld files are there." = "你选择的文件夹，里面有 %lld 个文件。";
-"This folder can't be reached now. Connect its disk, or choose another place." = "现在访问不到这个文件夹。请接上它所在的磁盘，或换一个位置。";
 "Choose where to keep the saves of “%@”. The game gets a folder of its own in there." = "选择《%@》的存档放在哪里。会在里面给这个游戏单独建一个文件夹。";
-"Nothing can be written into “%@”. Choose another folder." = "无法写入“%@”。请换一个文件夹。";
+"Choose the folder with the saves, for example from the Windows game or a backup. “%@” goes on with a copy of them, and its present saves are kept." = "选择存档所在的文件夹，比如 Windows 游戏里的存档或备份。《%@》会使用它们的副本，现有的存档会保留。";
 "The folder isn't there yet. The game makes it when it saves for the first time." = "这个文件夹还不存在。游戏第一次存档时会创建它。";
 "The save folder couldn't be read or changed" = "无法读取或更改存档文件夹";
 

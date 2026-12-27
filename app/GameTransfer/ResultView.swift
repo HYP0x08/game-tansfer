@@ -34,11 +34,7 @@ struct ResultView: View {
                             .background(tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
                     }
                     if let saves = result.saves {
-                        SavesRow(place: SavesPlace(kind: saves.custom ? .chosen : .normal, path: saves.location,
-                                                   files: saves.files, reachable: saves.reachable),
-                                 message: model.savesMessage ?? saves.message, error: model.savesError,
-                                 isBusy: model.isChangingSaves, open: { model.openSavesFolder(saves.location) },
-                                 choose: ("Move Saves…", model.moveSaves), useNormal: model.bringSavesBack)
+                        SavesRow(model: model, saves: saves)
                             .padding(12)
                             .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
                     }

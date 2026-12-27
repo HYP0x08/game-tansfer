@@ -20,7 +20,7 @@ enum TestStart: String, Sendable {
 struct ConverterJob: Sendable {
     var game: URL  // a file (.exe, .pck) or a folder, passed on as it was chosen
     var output: URL?  // where the Mac app goes; nil: play
-    var saves: URL?  // keep the game's saves in this folder (--saves)
+    var saves: URL?  // keep the game's saves in this folder (--saves). Only without a window: that changes them right away
     var testStart = TestStart.auto
     var allowMissingPackages = false  // convert without the parts that have no Mac version (--allow-missing-packages)
 

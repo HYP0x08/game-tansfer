@@ -63,16 +63,15 @@ It shows what the converter answers, so a new backend needs no change here.
 
 ## Saves
 
-The setup screen only **plans**: a chosen folder is remembered for this game (settings key `savesFolders`, by
-`game.saves.folder`, so a game's .exe and its folder are the same game) and passed as `--saves` with the next
-conversion or game. Once the converter has used it, the plan is forgotten and the converter's own answers tell the
-place. Without that, a later move would be undone by the next conversion (`ui-saves-later-move-stays`).
+The row "Game saves" is the same on the setup and the result screen: **Choose Folder…**, and in its menu **Open Folder**,
+**Import Saves…** (`--use`) and **Use the Normal Place**. Every choice counts right away: `gametransfer.saves` runs, for the
+Windows game before the conversion and for the app after it, and its `message` says what happened. The app remembers no
+folder and repeats no rule of `saves.py`: an earlier version only planned a change on the setup screen and passed
+`--saves` later, which needed both, and a plan that was forgotten too late undid a later move.
 
-On the result screen, and for **Use Default** when the saves are elsewhere already, `gametransfer.saves` runs at once
-and its `message` says what happened to the saves.
-
-`SavesInfo.folder(for:in:)` repeats one rule of `saves.py` (`own_folder`), only to show a plan: in the chosen folder
-every game gets a folder of its own.
+- `problem` (the disk isn't connected, ...) stands in place of the number of files.
+- `other_saves` adds the button **Use the Other Saves Instead**. Its answer names the ones that gave way, so the same
+  button leads back.
 
 ## Running the converter
 

@@ -13,16 +13,6 @@ enum PreflightState: Equatable {
     case noPython(String)  // nothing works before the user has installed one
 }
 
-/// Where the chosen game's saves are kept, as the setup screen shows it.
-struct SavesPlace: Equatable {
-    enum Kind { case normal, chosen, planned }
-
-    var kind: Kind  // planned: chosen, but not used by a conversion or a game yet
-    var path: String
-    var files: Int
-    var reachable: Bool
-}
-
 /// State of the window: the chosen game, the running conversion or game, and the result.
 @MainActor
 final class AppModel: ObservableObject {
@@ -56,12 +46,8 @@ final class AppModel: ObservableObject {
     @Published private(set) var packageError: String?  // a package could not be added
     @Published private(set) var isImportingPackage = false
 
-    /// Folders the user chose for saves that no conversion or game has used yet (`--saves`), by the place where the
-    /// game's engine looks for them: the same for a game's .exe and its folder. Once the converter has used one, its own
-    /// answers tell where the saves are.
-    @Published private var plannedSaves: [String: String] = [:] { didSet { defaults.set(plannedSaves, forKey: "savesFolders") } }
-    @Published private(set) var savesMessage: String?  // what the last change of the save folder did, in the converter's words
-    @Published private(set) var savesError: String?
+    @Published private(set) var savesMessage: String?
+    @Published private(set) var savesError: String?  // the last change of the save folder wasn't possible
     @Published private(set) var isChangingSaves = false
 
     /// The language chosen for this app; nil: the system's. The window speaks it from the next start on.
@@ -101,7 +87,6 @@ final class AppModel: ObservableObject {
         testStart = defaults.string(forKey: "testStart").flatMap(TestStart.init)
             ?? (defaults.object(forKey: "bootTest") as? Bool == false ? .off : .auto)  // it was only on or off at first
         showDetails = defaults.bool(forKey: "showDetails")
-        plannedSaves = defaults.dictionary(forKey: "savesFolders") as? [String: String] ?? [:]
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                queue: nil) { [converter] _ in converter.stopNow() }
         refreshPreflight()
@@ -148,15 +133,8 @@ final class AppModel: ObservableObject {
     var offersPlay: Bool { preflight?.canPlay ?? false }
     var canPlay: Bool { offersPlay && !isImportingPackage && !isChangingSaves && !isBusy }
 
-    var savesPlace: SavesPlace? {
-        guard let game = preflight?.game, let saves = game.saves else { return nil }
-        if let planned = plannedSaves[saves.folder] {
-            return SavesPlace(kind: .planned, path: SavesInfo.folder(for: game.appName, in: planned.fileURL).path,
-                              files: 0, reachable: true)
-        }
-        return SavesPlace(kind: saves.custom ? .chosen : .normal, path: saves.location, files: saves.files,
-                          reachable: saves.reachable)
-    }
+    /// Where the game on the screen keeps its saves: the chosen one, or the app that was made of it.
+    var saves: SavesInfo? { screen == .result ? result?.saves : preflight?.game.saves }
 
     // MARK: Choosing the game and the output folder
 
@@ -226,7 +204,6 @@ final class AppModel: ObservableObject {
             }
             guard !Task.isCancelled, let self else { return }
             self.preflightState = state
-            self.dropUsedSavesPlan()
             // The choice goes away with its checkbox, so it can't come back unseen.
             if self.preflight.map({ $0.ok || !$0.canOverride }) ?? true { self.allowMissingPackages = false }
         }
@@ -279,55 +256,30 @@ final class AppModel: ObservableObject {
 
     // MARK: Where the saves are kept
 
-    /// Setup screen: asks for a folder, which the next conversion or game then uses.
+    /// Asks for a folder and keeps the saves there from now on.
     func chooseSavesFolder() {
-        let near = savesPlace.flatMap { $0.kind == .normal ? nil : $0.path.fileURL }
-        if let url = Self.pickFolder(savesPanelMessage, near: near) { planSaves(in: url) }
+        let near = saves.flatMap { $0.custom ? $0.location.fileURL : nil }
+        let message = String(localized: "Choose where to keep the saves of “\(title)”. The game gets a folder of its own in there.")
+        if let url = Self.pickFolder(message, near: near) { changeSaves(.move(to: url)) }
     }
 
-    func planSaves(in folder: URL) {
-        guard let key = preflight?.game.saves?.folder else { return }
-        (savesMessage, savesError) = (nil, nil)
-        guard FileManager.default.isWritableFile(atPath: folder.path) else {
-            savesError = String(localized: "Nothing can be written into “\(folder.lastPathComponent)”. Choose another folder.")
-            return
-        }
-        plannedSaves[key] = folder.path
-        dropUsedSavesPlan()  // chosen again where the saves already are
+    /// Asks for a folder with other saves. Those that were kept earlier are beside the present ones.
+    func importSaves() {
+        let message = String(localized: "Choose the folder with the saves, for example from the Windows game or a backup. “\(title)” goes on with a copy of them, and its present saves are kept.")
+        if let url = Self.pickFolder(message, near: saves?.location.fileURL) { changeSaves(.use(url)) }
     }
 
-    /// Setup screen: forgets a folder that wasn't used yet; saves that are in one are brought back right away.
-    func useNormalSaves() {
-        guard let game, let saves = preflight?.game.saves else { return }
-        (savesMessage, savesError) = (nil, nil)
-        plannedSaves[saves.folder] = nil
-        if saves.custom { changeSaves(of: game, .useDefault) }
-    }
-
-    /// Result screen: asks for a folder and moves the saves there right away.
-    func moveSaves() {
-        guard let app = result?.app else { return }
-        let near = result?.saves.flatMap { $0.custom ? $0.location.fileURL : nil }
-        if let url = Self.pickFolder(savesPanelMessage, near: near) { changeSaves(of: app, .move(to: url)) }
-    }
-
-    /// Result screen: brings the saves back to the normal place right away.
-    func bringSavesBack() {
-        if let app = result?.app { changeSaves(of: app, .useDefault) }
-    }
-
-    /// Changes the place with `gametransfer.saves` and shows what it answers.
-    func changeSaves(of target: URL, _ change: SavesChange) {
-        guard !isChangingSaves else { return }
+    /// Changes the saves of the game on the screen with `gametransfer.saves`, right away, and shows what it answers.
+    func changeSaves(_ change: SavesChange) {
+        let isResult = screen == .result
+        guard !isChangingSaves, !isBusy, let target = isResult ? result?.app : game else { return }
         isChangingSaves = true
         (savesMessage, savesError) = (nil, nil)
         Task {
             defer { isChangingSaves = false }
             do {
                 let saves = try await converter.saves(of: target, change)
-                savesMessage = saves.message
-                plannedSaves[saves.folder] = nil  // the latest choice counts
-                if screen == .result {
+                if isResult {
                     result?.saves = saves
                 } else if case .loaded(var preflight) = preflightState, preflight.game.saves?.folder == saves.folder {
                     preflight.game.saves = saves
@@ -339,8 +291,8 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func openSavesFolder(_ path: String) {
-        let folder = path.fileURL
+    func openSavesFolder() {
+        guard let folder = saves?.location.fileURL else { return }
         if FileManager.default.fileExists(atPath: folder.path) {
             NSWorkspace.shared.open(folder)
         } else {
@@ -348,35 +300,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private var savesPanelMessage: String {
-        String(localized: "Choose where to keep the saves of “\(title)”. The game gets a folder of its own in there.")
-    }
-
-    /// A planned folder that the converter has used in the meantime isn't a plan any more. Keeping it would undo a later
-    /// change of the place. `now`: the converter's latest answer (default: the check's).
-    private func dropUsedSavesPlan(_ now: SavesInfo? = nil) {
-        guard let game = preflight?.game, let saves = now ?? game.saves, let planned = plannedSaves[saves.folder] else { return }
-        let real = { (url: URL) in url.resolvingSymlinksInPath().standardizedFileURL.path }
-        let same = real(SavesInfo.folder(for: game.appName, in: planned.fileURL)) == real(saves.location.fileURL)
-        if same { plannedSaves[saves.folder] = nil }
-    }
-
     // MARK: Converting and playing
 
     func convert() {
         guard canConvert, let game else { return }
-        start(ConverterJob(game: game, output: outputFolder, saves: savesOption, testStart: testStart,
+        start(ConverterJob(game: game, output: outputFolder, testStart: testStart,
                            allowMissingPackages: isConvertingWithOverride))
     }
 
     /// Plays the Windows game as it is, with its engine's Mac version.
     func play() {
         guard canPlay, let game else { return }
-        start(ConverterJob(game: game, saves: savesOption))
-    }
-
-    private var savesOption: URL? {
-        (preflight?.game.saves?.folder).flatMap { plannedSaves[$0] }.map { URL(fileURLWithPath: $0) }
+        start(ConverterJob(game: game))
     }
 
     private func start(_ job: ConverterJob) {
@@ -464,7 +399,6 @@ final class AppModel: ObservableObject {
         case .built, .unsupported, .failed:
             self.result = result
             self.result?.gameTitle = title
-            dropUsedSavesPlan(result.saves)
         }
         screen = self.result == nil ? .setup : .result
         (isStopping, gameIsRunning) = (false, false)

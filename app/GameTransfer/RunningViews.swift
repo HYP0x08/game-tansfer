@@ -63,10 +63,10 @@ struct PlayingView: View {
                 Text("“\(model.title)” is running").font(.title2.bold()).lineLimit(3)
                 Text("It has its own window. You can close this one; the game keeps running.")
                     .foregroundStyle(.secondary)
-                if let place = model.savesPlace {
+                if let saves = model.saves {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text("Saves:").font(.caption).foregroundStyle(.secondary)
-                        PathText(path: place.path)
+                        PathText(path: saves.location)
                     }
                 }
                 HStack(alignment: .firstTextBaseline, spacing: 12) {

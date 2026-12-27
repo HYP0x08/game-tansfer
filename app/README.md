@@ -46,9 +46,10 @@ macOS 13 or newer.
    started once, protected, to see whether it works. That happens in the background, without a window or sound; only
    when it finds a problem, or the engine can't do it that way, a window opens for a few seconds. **Test-start the Mac
    app** can also be set to always use the window, which checks the first screen too, or turned off.
-5. **Game saves** shows where the saves are kept. **Choose Folder…** picks another place, such as another disk or a
-   synced folder. The same is possible after converting, with **Move Saves…**, at any time. Existing saves are never
-   deleted.
+5. **Game saves** shows where the saves are kept, before and after converting. **Choose Folder…** moves them to another
+   place, such as another disk or a synced folder. The menu beside it opens the folder, brings the saves back to the
+   normal place, and with **Import Saves…** the game goes on with others: those of the Windows game, a backup, or ones
+   that were kept earlier. Existing saves are never deleted.
 
 Closing the window doesn't stop a game or a conversion; quitting asks first.
 

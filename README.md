@@ -34,7 +34,7 @@ open app/build/GameTransfer.app
 1. 把游戏的 `.exe` 或整个游戏文件夹拖进窗口。
 2. App 会认出它是用什么引擎做的，并列出还缺什么。
 3. 点“直接玩”马上开始；或点“转换成 Mac App”，得到一个以后双击就能打开的 `.app`（默认放在 `~/Applications/Games`）。
-4. 想把存档放到别的地方（移动硬盘、iCloud 云盘……）？在“存档”那一行选一个文件夹就行，转换前后都可以改，原来的存档会一起搬过去。
+4. 想把存档放到别的地方（移动硬盘、iCloud 云盘……）？在“游戏存档”那一行选一个文件夹就行，转换前后都可以改，原来的存档会一起搬过去。同一行的菜单里可以“导入存档”：接着玩 Windows 上的进度或备份。
 
 界面有中文和英文，跟随系统语言，也可以在菜单里切换。
 
@@ -47,6 +47,7 @@ open app/build/GameTransfer.app
 ./game-transfer saves   "游戏.app"                               # 存档在哪里？
 ./game-transfer saves   "游戏.app" --move-to "/Volumes/我的硬盘/存档"   # 换个地方放存档
 ./game-transfer saves   "游戏.app" --default                     # 放回默认位置
+./game-transfer saves   "游戏.app" --use "存档文件夹"            # 接着玩别处的存档：Windows 上的、备份……
 ```
 
 转换时加 `--saves "文件夹"` 可以一开始就指定存档位置。

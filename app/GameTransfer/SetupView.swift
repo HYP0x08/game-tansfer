@@ -231,10 +231,7 @@ struct PlacesSection: View {
             } buttons: {
                 Button("Choose…", action: model.chooseOutputFolder)
             }
-            if let place = model.savesPlace {
-                SavesRow(place: place, message: model.savesMessage, error: model.savesError, isBusy: model.isChangingSaves,
-                         choose: ("Choose Folder…", model.chooseSavesFolder), useNormal: model.useNormalSaves)
-            }
+            if let saves = model.saves { SavesRow(model: model, saves: saves) }
             PlaceRow(symbol: "checkmark.shield", title: "Test-start the Mac app") {
                 aboutTestStart.font(.caption).foregroundStyle(.secondary)
             } buttons: {
@@ -285,50 +282,65 @@ struct PlaceRow<Details: View, Buttons: View>: View {
     }
 }
 
-/// Where the game's saves are kept, with the way to change it. Used before converting and on the result screen.
+/// Where the game's saves are kept, with the ways to change it. On the setup screen and on the result screen.
 struct SavesRow: View {
-    let place: SavesPlace
-    let message: String?
-    let error: String?
-    let isBusy: Bool
-    var open: (() -> Void)?
-    let choose: (title: LocalizedStringKey, action: () -> Void)
-    let useNormal: () -> Void
+    @ObservedObject var model: AppModel
+    let saves: SavesInfo
 
     var body: some View {
         PlaceRow(symbol: "internaldrive", title: "Game saves") {
-            PathText(path: place.path)
-            if place.reachable { state.font(.caption).foregroundStyle(.secondary) } else {
-                problem(.orange) { Text("This folder can't be reached now. Connect its disk, or choose another place.") }
+            PathText(path: saves.location)
+            if let text = saves.problem { problem(text, .orange) } else {
+                state.font(.caption).foregroundStyle(.secondary)
             }
-            if let message { Text(verbatim: message).font(.caption).textSelection(.enabled).padding(.top, 2) }
-            if let error { problem(.red) { Text(verbatim: error) } }
+            if let message = model.savesMessage ?? saves.message {
+                Text(verbatim: message).font(.caption).textSelection(.enabled).padding(.top, 2)
+            }
+            if let others = saves.otherSaves {
+                Button("Use the Other Saves Instead") { model.changeSaves(.use(others.fileURL)) }
+                    .controlSize(.small)
+                    .disabled(model.isChangingSaves)
+                    .help(Text(verbatim: others.withTilde))
+                    .padding(.top, 2)
+            }
+            if let error = model.savesError { problem(error, .red) }
         } buttons: {
-            if isBusy { ProgressView().controlSize(.small) }
-            if let open { Button("Open Folder", action: open) }
-            if place.kind != .normal { Button("Use Default", action: useNormal).disabled(isBusy) }
-            Button(choose.title, action: choose.action).disabled(isBusy)
+            if model.isChangingSaves { ProgressView().controlSize(.small) }
+            Button("Choose Folder…", action: model.chooseSavesFolder).disabled(model.isChangingSaves)
+            Menu {
+                Button("Open Folder", action: model.openSavesFolder)
+                Button("Import Saves…", action: model.importSaves)
+                if saves.custom {
+                    Divider()
+                    Button("Use the Normal Place") { model.changeSaves(.useDefault) }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More about the saves"))
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(model.isChangingSaves)
         }
     }
 
-    private func problem(_ tint: Color, _ text: () -> Text) -> some View {
+    private func problem(_ text: String, _ tint: Color) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(tint).accessibilityHidden(true)
-            text().textSelection(.enabled)
+            Text(verbatim: text).textSelection(.enabled)
         }
         .font(.caption)
         .padding(.top, 2)
     }
 
     private var state: Text {
-        switch (place.kind, place.files) {
-        case (.planned, _): return Text("Will be used from the next time you play or convert.")
-        case (.normal, 0): return Text("The normal place for this game. There are no saves yet.")
-        case (.normal, 1): return Text("The normal place for this game. 1 file is there.")
-        case (.normal, let files): return Text("The normal place for this game. \(files) files are there.")
-        case (.chosen, 0): return Text("The folder you chose. There are no saves yet.")
-        case (.chosen, 1): return Text("The folder you chose. 1 file is there.")
-        case (.chosen, let files): return Text("The folder you chose. \(files) files are there.")
+        switch (saves.custom, saves.files) {
+        case (false, 0): return Text("The normal place for this game. There are no saves yet.")
+        case (false, 1): return Text("The normal place for this game. 1 file is there.")
+        case (false, let files): return Text("The normal place for this game. \(files) files are there.")
+        case (true, 0): return Text("The folder you chose. There are no saves yet.")
+        case (true, 1): return Text("The folder you chose. 1 file is there.")
+        case (true, let files): return Text("The folder you chose. \(files) files are there.")
         }
     }
 }

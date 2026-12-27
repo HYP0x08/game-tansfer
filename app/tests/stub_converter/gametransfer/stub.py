@@ -61,9 +61,17 @@ def _state():
 def look():
     """The `saves` object, as gametransfer.saves.look() makes it."""
     state = _state()
-    gone = bool(state["custom"]) and "Not Connected" in state["custom"]
-    return {"folder": NORMAL, "location": state["custom"] or os.path.expanduser(NORMAL), "custom": bool(state["custom"]),
-            "exists": not gone, "reachable": not gone, "files": 0 if gone else state["files"]}
+    where = state["custom"] or os.path.expanduser(NORMAL)
+    gone = "Not Connected" in where
+    return {"folder": NORMAL, "location": where, "custom": bool(state["custom"]), "exists": not gone, "reachable": not gone,
+            "readable": True, "files": 0 if gone else state["files"],
+            "problem": f"The saves are in {where}, which can't be reached now. Connect that disk, or go back to the normal "
+                       "place." if gone else None}
+
+
+def answer(message, moved=0, kept_aside=None, other_saves=None):
+    """What gametransfer.saves says after a change."""
+    return dict(look(), moved=moved, kept_aside=kept_aside, other_saves=other_saves, message=message)
 
 
 def move(chosen):
@@ -72,16 +80,22 @@ def move(chosen):
     if chosen is not None and Path(chosen).name != APP_NAME:
         chosen = str(Path(chosen) / APP_NAME)  # like the real one: every game gets a folder of its own
     if chosen == state["custom"]:
-        return dict(before, moved=0, kept_aside=None, message=f"The saves already are in {before['location']}.")
-    has_saves = chosen is not None and "Has Saves" in chosen
-    state["custom"] = chosen
+        return answer(f"The saves already are in {before['location']}.")
     if folder():
-        (folder() / "saves.json").write_text(json.dumps(state), encoding="utf-8")
-    now, count = look(), before["files"]
-    if has_saves:
-        message = f"The game now uses the 3 save files already in {now['location']}. Its saves until now were kept in " \
-                  f"{before['location']}."
-    else:
-        message = f"The game now keeps its saves in {now['location']}. {count} save files moved there; the old copy is " \
-                  f"still in {before['location']}."
-    return dict(now, moved=0 if has_saves else count, kept_aside=before["location"], message=message)
+        (folder() / "saves.json").write_text(json.dumps(dict(state, custom=chosen)), encoding="utf-8")
+    now, old, count = look()["location"], before["location"], before["files"]
+    if chosen is None:
+        return answer(f"The game keeps its saves in the normal place again, {NORMAL}. {count} save files copied back; the "
+                      f"folder {old} is still there.", count, old)
+    if "Has Saves" in chosen:
+        return answer(f"The game now uses the 3 save files already in {now}, last saved 2026-12-24 19:04. Its saves until "
+                      f"now, last saved 2026-12-26 21:30, were kept in {old}.", 0, old, old)
+    return answer(f"The game now keeps its saves in {now}. {count} save files moved there; the old copy is still in {old}.",
+                  count, old)
+
+
+def use(source):
+    """Go on with a copy of the saves in `source`."""
+    kept = f"{look()['location']} (kept 2026-12-26 21.45.10)"
+    return answer(f"The game now uses the 3 save files from {source}, last saved 2026-12-26 21:30. Its saves until now, last "
+                  f"saved 2026-12-24 19:04, were kept in {kept}.", 3, kept, kept)

@@ -299,90 +299,67 @@ enum UISnapshots {
     // MARK: - Saves
 
     @MainActor static func checkSaves(_ model: AppModel, _ game: URL) {
-        let place = { model.savesPlace }
         let folder = { (name: String) -> URL in
             let url = URL(fileURLWithPath: "\(work)/\(name)")
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return url
         }
+        let change = { (change: SavesChange) in
+            model.changeSaves(change)
+            wait { !model.isChangingSaves }
+        }
+        let said = { model.savesError ?? model.saves?.message ?? "nothing" }
         forgetSaves()
         mode(preflight: "ready", convert: "boot-tested", play: "played")
         model.setGame(game)
         settle(model)
-        check("ui-saves-normal", place()?.kind == .normal && place()?.files == 3, place()?.path ?? "none")
+        check("ui-saves-normal", model.saves?.custom == false && model.saves?.files == 3 && model.saves?.message == nil,
+              model.saves?.location ?? "none")
 
-        model.planSaves(in: folder("My Saves"))
-        check("ui-saves-planned", place()?.kind == .planned && place()?.path == "\(work)/My Saves/Stub Game" && calls("saves").isEmpty,
-              "shown with the game's own folder, nothing is moved yet: \(place()?.path ?? "none")")
-        render(SetupView(model: model), "2-setup-saves-planned", height: 640)
+        // Before converting.
+        model.changeSaves(.move(to: folder("My Saves")))
+        let busy = model.isChangingSaves && !model.canConvert && !model.canPlay
+        render(SetupView(model: model), "2-setup-saves-moving", height: 640)
+        wait { !model.isChangingSaves }
+        check("ui-saves-chosen", busy && calls("saves").last == [game.path, "--move-to", "\(work)/My Saves", "--json"]
+                  && model.saves?.location == "\(work)/My Saves/Stub Game" && model.saves?.custom == true && model.canConvert,
+              "right away, and nothing else can be started meanwhile: \(said())")
+        render(SetupView(model: model), "2-setup-saves-chosen", height: 660)
         let reopened = newModel()
         settle(reopened)
-        check("ui-saves-remembered", reopened.savesPlace == place(), "a new window still has the folder for this game")
-        reopened.setGame(game.deletingLastPathComponent())
-        settle(reopened)
-        check("ui-saves-same-game", reopened.savesPlace == place(), "the game's folder means the same game as its .exe")
-        model.useNormalSaves()
-        check("ui-saves-plan-dropped", place()?.kind == .normal && calls("saves").isEmpty, "a plan is just forgotten")
-
-        model.planSaves(in: folder("My Saves"))
+        check("ui-saves-remembered", reopened.saves?.location == model.saves?.location, "the converter knows the place, not the window")
         model.play()
         wait { model.screen == .setup }
         settle(model)
-        check("ui-saves-play", calls("run").last == [game.path, "--saves", "\(work)/My Saves", "--progress-json"] && place()?.kind == .chosen,
-              "\(calls("run").last?.joined(separator: " ") ?? "no call"), then \(place().map { "\($0.kind)" } ?? "none")")
-        render(SetupView(model: model), "2-setup-saves-chosen", height: 640)
+        check("ui-saves-play", calls("run").last == [game.path, "--progress-json"] && model.saves?.location == "\(work)/My Saves/Stub Game",
+              calls("run").last?.joined(separator: " ") ?? "no call")
 
-        var result = convert(model, "boot-tested")
-        check("ui-saves-used-once", calls("convert").last?.contains("--saves") == false && result?.saves?.custom == true,
-              "after that the converter knows the place by itself")
-        model.changeSaves(of: result!.app!, .move(to: folder("Has Saves")))
-        let busy = model.isChangingSaves
-        wait { !model.isChangingSaves }
-        check("ui-saves-move", busy && calls("saves").last == [result!.app!.path, "--move-to", "\(work)/Has Saves", "--json"]
-                  && model.result?.saves?.location == "\(work)/Has Saves/Stub Game" && model.savesMessage?.contains("kept in") == true,
-              model.savesMessage ?? model.savesError ?? "nothing")
-        render(ResultView(model: model, result: model.result!), "4-result-saves-moved", height: 820)
-        render(ResultView(model: model, result: model.result!), "4-result-saves-moved-narrow", width: 560, height: 820)
-        model.changeSaves(of: result!.app!, .move(to: folder("Not Allowed")))
-        wait { !model.isChangingSaves }
-        check("ui-saves-refused", model.savesError?.contains("Permission denied") == true && model.result?.saves?.location == "\(work)/Has Saves/Stub Game",
-              model.savesError ?? "no error")
+        // On the result screen: the place of the app's saves.
+        guard let app = convert(model, "boot-tested")?.app else { return check("ui-saves-converted", false, "no app") }
+        check("ui-saves-converted", calls("convert").last?.contains("--saves") == false && model.saves?.custom == true, app.path)
+        change(.move(to: folder("Has Saves")))
+        check("ui-saves-others-there", calls("saves").last == [app.path, "--move-to", "\(work)/Has Saves", "--json"]
+                  && model.saves?.location == "\(work)/Has Saves/Stub Game" && model.saves?.otherSaves == "\(work)/My Saves/Stub Game", said())
+        render(ResultView(model: model, result: model.result!), "4-result-saves-others", height: 820)
+        render(ResultView(model: model, result: model.result!), "4-result-saves-others-narrow", width: 560, height: 820)
+        change(.use(model.saves!.otherSaves!.fileURL))
+        check("ui-saves-use-others", calls("saves").last == [app.path, "--use", "\(work)/My Saves/Stub Game", "--json"]
+                  && model.saves?.location == "\(work)/Has Saves/Stub Game" && model.saves?.otherSaves?.contains("(kept ") == true,
+              "and there is a way back: \(said())")
+        change(.move(to: folder("Not Allowed")))
+        check("ui-saves-refused", model.savesError?.contains("Permission denied") == true
+                  && model.saves?.location == "\(work)/Has Saves/Stub Game", said())
         render(ResultView(model: model, result: model.result!), "4-result-saves-refused", height: 820)
-        model.bringSavesBack()
-        wait { !model.isChangingSaves }
-        check("ui-saves-back", calls("saves").last?.contains("--default") == true && model.result?.saves?.custom == false && model.savesError == nil,
-              model.savesMessage ?? "nothing")
-
-        // A folder used by a conversion is not a plan any more: a later move must not be undone by the next conversion.
+        change(.useDefault)
+        check("ui-saves-back", calls("saves").last == [app.path, "--default", "--json"] && model.saves?.custom == false
+                  && model.savesError == nil, said())
         goBack(model, game)
-        model.planSaves(in: folder("My Saves"))
-        result = convert(model, "boot-tested")
-        let passed = calls("convert").last?.contains("\(work)/My Saves") == true
-        model.changeSaves(of: result!.app!, .move(to: folder("Later")))
-        wait { !model.isChangingSaves }
-        goBack(model, game)
-        let kept = place()?.path == "\(work)/Later/Stub Game"
-        _ = convert(model, "boot-tested")
-        check("ui-saves-later-move-stays", passed && kept && calls("convert").last?.contains("--saves") == false, "still in \(place()?.path ?? "?")")
+        check("ui-saves-same-place", model.saves?.custom == false && model.saves?.message == nil, "the setup screen asks again")
 
-        goBack(model, game)
-        model.useNormalSaves()
-        wait { !model.isChangingSaves }
-        check("ui-saves-setup-default", calls("saves").last == [game.path, "--default", "--json"] && place()?.kind == .normal
-                  && model.savesMessage != nil, model.savesMessage ?? "nothing")
-        render(SetupView(model: model), "2-setup-saves-back", height: 660)
-
-        let locked = folder("Locked")
-        chmod(locked.path, 0o500)
-        model.planSaves(in: locked)
-        check("ui-saves-read-only", place()?.kind == .normal && model.savesError?.contains("Locked") == true, model.savesError ?? "no error")
-        chmod(locked.path, 0o700)
-
-        model.planSaves(in: folder("Not Connected"))
-        model.play()
-        wait { model.screen == .setup }
+        change(.move(to: folder("Not Connected")))
+        model.recheck()
         settle(model)
-        check("ui-saves-unreachable", place()?.kind == .chosen && place()?.reachable == false, "a folder on a disk that is gone")
+        check("ui-saves-unreachable", model.saves?.problem?.contains("Connect that disk") == true, model.saves?.problem ?? "no problem")
         render(SetupView(model: model), "2-setup-saves-unreachable", height: 660)
         forgetSaves()
     }
@@ -397,11 +374,11 @@ enum UISnapshots {
 
         let runtime = choose(model, game, "missing-runtime")
         check("ui-missing-runtime", model.mayBeConverted && !model.canConvert && !model.offersPlay && runtime?.canOverride == false
-                  && model.savesPlace != nil, "it can be converted once that is there: \(runtime?.checklist.first?.summary ?? "no result")")
+                  && model.saves != nil, "it can be converted once that is there: \(runtime?.checklist.first?.summary ?? "no result")")
         render(SetupView(model: model), "2-setup-missing-runtime", height: 780)
 
         choose(model, game, "recognized")
-        check("ui-recognized", !model.mayBeConverted && !model.canConvert && !model.offersPlay && model.savesPlace == nil
+        check("ui-recognized", !model.mayBeConverted && !model.canConvert && !model.offersPlay && model.saves == nil
                   && model.preflight?.checklist.map(\.summary) == ["This is a game made with GameMaker. Game Transfer can't convert those yet."],
               model.preflight?.checklist.first?.summary ?? "no message")
         render(SetupView(model: model), "2-setup-recognized")
@@ -603,7 +580,7 @@ enum UISnapshots {
         mode(preflight: "ready", play: "long")
         model.setGame(game)
         settle(model)
-        model.changeSaves(of: game, .useDefault)
+        model.changeSaves(.useDefault)
         let whileMoving = model.isChangingSaves && !model.canRestart
         wait { !model.isChangingSaves }
         let before = restarts, free = model.canRestart
@@ -624,34 +601,51 @@ enum UISnapshots {
     @MainActor static func checkRealConverter(_ model: AppModel, _ game: URL, app: URL) {
         model.setGame(game)
         settle(model)
-        let place = { model.savesPlace }
         let normal = "\(NSHomeDirectory())/Library/Application Support/Game Transfer/Saves/Made-Up Quest"
         check("real-preflight", model.title == "Made-Up Quest" && model.preflight?.game.engine == "RPG Maker MV 1.6.1"
                   && model.canConvert && model.preflight?.requirements.isEmpty == false,
               "\(model.title) · \(model.preflight?.game.engine ?? "\(model.preflightState)"), Play Now: \(model.offersPlay)")
-        check("real-saves", place() == SavesPlace(kind: .normal, path: normal, files: 0, reachable: true), "\(place().map { "\($0)" } ?? "none")")
+        check("real-saves", model.saves?.location == normal && model.saves?.custom == false && model.saves?.files == 0
+                  && model.saves?.problem == nil, "\(model.saves.map { "\($0)" } ?? "none")")
 
         let save = URL(fileURLWithPath: "\(normal)/file1.rpgsave"), chosen = URL(fileURLWithPath: "\(work)/My Saves")
         try? FileManager.default.createDirectory(at: save.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: chosen, withIntermediateDirectories: true)
         try? Data("saved".utf8).write(to: save)
         let moved = chosen.appendingPathComponent("Made-Up Quest/file1.rpgsave")
-        model.changeSaves(of: app, .move(to: chosen))
-        wait { !model.isChangingSaves }
+        let change = { (change: SavesChange) in
+            model.changeSaves(change)
+            wait { !model.isChangingSaves }
+        }
+        let said = { model.savesError ?? model.saves?.message ?? "nothing" }
+        change(.move(to: chosen))
         let link = (try? FileManager.default.destinationOfSymbolicLink(atPath: save.deletingLastPathComponent().path)) ?? "no link"
-        check("real-saves-move", place()?.kind == .chosen && place()?.path == moved.deletingLastPathComponent().path && place()?.files == 1
-                  && exists(moved) && exists(save) && link == moved.deletingLastPathComponent().path,
-              model.savesMessage ?? model.savesError ?? "nothing said")
+        check("real-saves-move", model.saves?.custom == true && model.saves?.location == moved.deletingLastPathComponent().path
+                  && model.saves?.files == 1 && exists(moved) && exists(save) && link == moved.deletingLastPathComponent().path, said())
         model.recheck()
         settle(model)
-        check("real-saves-stay", place()?.kind == .chosen && place()?.files == 1, "the next check of the game knows the place: \(place()?.path ?? "none")")
-        model.changeSaves(of: app, .move(to: app))
-        wait { !model.isChangingSaves }
-        check("real-saves-refused", model.savesError != nil && place()?.kind == .chosen, model.savesError ?? "no error")
-        model.useNormalSaves()
-        wait { !model.isChangingSaves }
-        check("real-saves-back", place() == SavesPlace(kind: .normal, path: normal, files: 1, reachable: true) && exists(save),
-              model.savesMessage ?? model.savesError ?? "nothing said")
+        check("real-saves-stay", model.saves?.custom == true && model.saves?.files == 1,
+              "the next check of the game knows the place: \(model.saves?.location ?? "none")")
+        change(.move(to: app))
+        check("real-saves-refused", model.savesError != nil && model.saves?.custom == true, said())
+        let backup = URL(fileURLWithPath: "\(work)/Backup")
+        try? FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        try? Data("another".utf8).write(to: backup.appendingPathComponent("file1.rpgsave"))
+        change(.use(backup))
+        let others = model.saves?.otherSaves
+        check("real-saves-import", (try? String(contentsOf: save, encoding: .utf8)) == "another" && others != nil, said())
+        change(.use((others ?? "/nowhere").fileURL))
+        check("real-saves-import-undone", (try? String(contentsOf: save, encoding: .utf8)) == "saved", said())
+        change(.useDefault)
+        check("real-saves-back", model.saves?.location == normal && model.saves?.custom == false && model.saves?.files == 1 && exists(save),
+              said())
+        change(.move(to: chosen))
+        try? FileManager.default.moveItem(at: chosen, to: URL(fileURLWithPath: "\(work)/Unplugged"))
+        model.recheck()
+        settle(model)
+        check("real-saves-unreachable", model.saves?.problem != nil, model.saves?.problem ?? "no problem")
+        try? FileManager.default.moveItem(at: URL(fileURLWithPath: "\(work)/Unplugged"), to: chosen)
+        change(.useDefault)
 
         model.setGame(chosen)  // a folder without a game
         settle(model)
@@ -673,9 +667,10 @@ enum UISnapshots {
         }
         model.testStart = .auto
         choose(model, game, "experimental")
-        model.planSaves(in: URL(fileURLWithPath: work))
+        model.changeSaves(.move(to: URL(fileURLWithPath: "\(work)/Has Saves")))
+        wait { !model.isChangingSaves }
         render(SetupView(model: model), "2-setup-experimental", width: 560, height: 760)
-        model.useNormalSaves()
+        forgetSaves()
         choose(model, game, "missing-runtime")
         render(SetupView(model: model), "2-setup-missing-runtime", height: 780)
         choose(model, game, "missing-packages")
