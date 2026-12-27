@@ -341,15 +341,17 @@ log was read afterwards. Nothing was shown, nothing was played, and macOS checke
   then called everything that could be noticed: show, focus, attention, full screen, maximize, kiosk mode, Dock entry,
   menu bar icon, notification, global key, message boxes, second windows;
 - the other NW.js game: passed; its data is written, a video plays to its end;
-- the test with the real engine (`RealEngineTests`).
+- the test with the real engine (`RealEngineTests`), whose game has a start script and an icon that doesn't exist;
+- a page beside `www` that leads to the one in it, in MV's layout: passed, and the save was in the save folder.
 
 **Only recognised, not started**: `ShrLeeKNsword/strange_sea_before` (MZ 1.0.0, encrypted) and `unacro/rpgmaker-mz-demo`
 (MZ 1.8.0), both from GitHub. Of all three projects only `package.json` and the saves would be left out. Their licenses
 may not cover RPG Maker's own files.
 
-**Not tested**: a real game played by a person; a test start without a window of a real game; MZ's engine; MV before
-1.6.1 (its save path and speed were only imitated); full screen; gamepads; a real keyboard; Steam games; an app sent to
-another Mac; macOS versions before 26.
+**Not tested**: opening `package.zip` in Finder (`ditto` did it in the test); a script as `main`; old plugins of real
+games (their habits were imitated); a real game played by a person; a test start without a window of a real game; MZ's
+engine; MV before 1.6.1 (its save path and speed were only imitated); full screen; gamepads; a real keyboard; Steam
+games; an app sent to another Mac; macOS versions before 26.
 
 ### The MV sample, to make it again
 

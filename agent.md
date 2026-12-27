@@ -61,6 +61,16 @@ More in `docs/rpgmaker-mv-mz.md`, "Pitfalls".
   count the steps.
 - **`node-main` breaks the folder for the saves**, because both engines derive it from `process.mainModule`. Use
   `inject_js_start`.
+- **Never mix the saves of two folders.** `global.rpgsave` lists the others: with the author's one among the player's
+  files, the game shows the author's. The first MV versions save in `save` beside `www`, not in `www/save`.
+- **Plugins were written for Windows and for Node.js 1 to 9**: paths with backslashes, `%USERPROFILE%`, `fs.writeFile`
+  without a callback. Each of these fails on a Mac, some without an error.
+- **`eval` isn't a script of its own**: `const` and `class` of the evaluated code stay inside. To run a game's file as
+  its page would, make a `<script>` of its content (`runTheGamesOwn` in `page.js`).
+- **`locales` and `credits.html` lie beside NW.js, but a game may use these names as well.** Look into a file before
+  leaving it out because of its name.
+- **`ditto` can't read a .zip file with a program in front of it**, `/usr/bin/unzip` can. NW.js games are published that
+  way.
 
 ## RPG Maker XP, VX, VX Ace
 
