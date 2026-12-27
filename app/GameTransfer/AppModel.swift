@@ -61,6 +61,24 @@ final class AppModel: ObservableObject {
     var restart: () -> Void = {}
     /// Shows a message or a question and waits for the answer. The tests answer it themselves: it would open a window.
     var ask: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+    /// Shows an open panel, prepared by what it is given, and waits for the choice. nil: cancelled. The tests answer
+    /// this, too.
+    var pick: ((NSOpenPanel) -> Void) -> URL? = { prepare in
+        let panel = NSOpenPanel()
+        prepare(panel)
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+    /// Opens an app, a folder, a page or a report, and shows a file in Finder. The tests only note what that would be.
+    var open: (URL) -> Void = { url in
+        // A report; not every Mac has an app that claims those.
+        if url.pathExtension == "md" && NSWorkspace.shared.urlForApplication(toOpen: url) == nil {
+            NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                                    configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
+    var showFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     private let defaults: UserDefaults
     private let languageSetting: LanguageSetting
@@ -147,14 +165,15 @@ final class AppModel: ObservableObject {
     }
 
     func chooseGame() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowedContentTypes = Self.contentTypes(for: ["exe", "pck"])
-        panel.message = String(localized: "Choose the Windows game: its .exe file or the folder it is in.")
-        panel.prompt = String(localized: "Choose")
-        panel.directoryURL = game?.deletingLastPathComponent()
-        if panel.runModal() == .OK, let url = panel.url { setGame(url) }
+        let chosen = pick { panel in
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = true
+            panel.allowedContentTypes = Self.contentTypes(for: ["exe", "pck"])
+            panel.message = String(localized: "Choose the Windows game: its .exe file or the folder it is in.")
+            panel.prompt = String(localized: "Choose")
+            panel.directoryURL = game?.deletingLastPathComponent()
+        }
+        if let chosen { setGame(chosen) }
     }
 
     /// The user's own Applications folder needs no password, and Spotlight finds the games there. No space in the name:
@@ -170,7 +189,7 @@ final class AppModel: ObservableObject {
     }
 
     func chooseOutputFolder() {
-        if let url = Self.pickFolder(String(localized: "Choose where to put the Mac app."), near: outputFolder) {
+        if let url = pickFolder(String(localized: "Choose where to put the Mac app."), near: outputFolder) {
             setOutputFolder(url)
         }
     }
@@ -211,17 +230,18 @@ final class AppModel: ObservableObject {
 
     /// Asks for the downloaded package and adds it.
     func importPackage(for action: PreflightAction) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.treatsFilePackagesAsDirectories = false  // a .bundle is chosen as one item
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = Self.contentTypes(for: action.acceptExtensions)
-        let kinds = action.acceptExtensions.map { ".\($0)" }.joined(separator: ", ")
-        panel.message = String(localized: "Choose the package you downloaded (\(kinds)).")
-        panel.prompt = String(localized: "Add")
-        panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        if panel.runModal() == .OK, let url = panel.url { importPackage(kind: action.kind, from: url) }
+        let chosen = pick { panel in
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.treatsFilePackagesAsDirectories = false  // a .bundle is chosen as one item
+            panel.allowsMultipleSelection = false
+            panel.allowedContentTypes = Self.contentTypes(for: action.acceptExtensions)
+            let kinds = action.acceptExtensions.map { ".\($0)" }.joined(separator: ", ")
+            panel.message = String(localized: "Choose the package you downloaded (\(kinds)).")
+            panel.prompt = String(localized: "Add")
+            panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        }
+        if let chosen { importPackage(kind: action.kind, from: chosen) }
     }
 
     func importPackage(kind: String, from url: URL) {
@@ -251,7 +271,7 @@ final class AppModel: ObservableObject {
     }
 
     func openURL(_ address: String) {
-        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+        if let url = URL(string: address) { open(url) }
     }
 
     // MARK: Where the saves are kept
@@ -260,13 +280,13 @@ final class AppModel: ObservableObject {
     func chooseSavesFolder() {
         let near = saves.flatMap { $0.custom ? $0.location.fileURL : nil }
         let message = String(localized: "Choose where to keep the saves of “\(title)”. The game gets a folder of its own in there.")
-        if let url = Self.pickFolder(message, near: near) { changeSaves(.move(to: url)) }
+        if let url = pickFolder(message, near: near) { changeSaves(.move(to: url)) }
     }
 
     /// Asks for a folder with other saves. Those that were kept earlier are beside the present ones.
     func importSaves() {
         let message = String(localized: "Choose the folder with the saves, for example from the Windows game or a backup. “\(title)” goes on with a copy of them, and its present saves are kept.")
-        if let url = Self.pickFolder(message, near: saves?.location.fileURL) { changeSaves(.use(url)) }
+        if let url = pickFolder(message, near: saves?.location.fileURL) { changeSaves(.use(url)) }
     }
 
     /// Changes the saves of the game on the screen with `gametransfer.saves`, right away, and shows what it answers.
@@ -294,7 +314,7 @@ final class AppModel: ObservableObject {
     func openSavesFolder() {
         guard let folder = saves?.location.fileURL else { return }
         if FileManager.default.fileExists(atPath: folder.path) {
-            NSWorkspace.shared.open(folder)
+            open(folder)
         } else {
             savesMessage = String(localized: "The folder isn't there yet. The game makes it when it saves for the first time.")
         }
@@ -427,7 +447,7 @@ final class AppModel: ObservableObject {
     func openGame() {
         guard let result, let app = result.app else { return }
         guard case .askAboutSaves(let testMode)? = result.openGamePlan else {
-            NSWorkspace.shared.open(app)
+            open(app)
             return
         }
         let response = ask(Self.savesAlert(for: result))
@@ -435,7 +455,7 @@ final class AppModel: ObservableObject {
         case (_?, .alertFirstButtonReturn):
             playInTestMode()
         case (_?, .alertSecondButtonReturn), (nil, .alertFirstButtonReturn):
-            NSWorkspace.shared.open(app)
+            open(app)
         default:  // Cancel
             break
         }
@@ -463,17 +483,11 @@ final class AppModel: ObservableObject {
     }
 
     func showReport() {
-        guard let report = result?.reportMD else { return }
-        if NSWorkspace.shared.urlForApplication(toOpen: report) != nil {
-            NSWorkspace.shared.open(report)
-        } else {  // no app claims .md files on this Mac
-            NSWorkspace.shared.open([report], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
-                                    configuration: NSWorkspace.OpenConfiguration())
-        }
+        if let report = result?.reportMD { open(report) }
     }
 
     func showInFinder() {
-        if let app = result?.app { NSWorkspace.shared.activateFileViewerSelecting([app]) }
+        if let app = result?.app { showFile(app) }
     }
 
     // MARK: Quitting, and the language
@@ -525,16 +539,16 @@ final class AppModel: ObservableObject {
 
     // MARK: Helpers
 
-    private static func pickFolder(_ message: String, near folder: URL?) -> URL? {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.message = message
-        panel.prompt = String(localized: "Choose")
-        panel.directoryURL = folder?.deletingLastPathComponent()
-        return panel.runModal() == .OK ? panel.url : nil
+    private func pickFolder(_ message: String, near folder: URL?) -> URL? {
+        pick { panel in
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.message = message
+            panel.prompt = String(localized: "Choose")
+            panel.directoryURL = folder?.deletingLastPathComponent()
+        }
     }
 
     private static func recall(_ key: String, in defaults: UserDefaults) -> URL? {

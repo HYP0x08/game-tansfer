@@ -159,7 +159,8 @@ The user's rule for every test: nothing may show up on the screen, and nothing m
 this, and new tests have to:
 
 - Views and alerts are drawn into pictures and never put on the screen. The bundle that does it is `LSBackgroundOnly`.
-- The app asks every question through `AppModel.ask`. The tests answer it, and one they don't expect fails the test.
+- The app asks every question through `AppModel.ask`, shows every open panel through `pick`, and opens things only
+  through `open` and `showFile`. The tests replace all four (`newModel`), and what they don't expect fails the test.
 - The stand-in's game is `/bin/sleep`, and its test mode launcher only writes a line into a file.
 - Every program gets `GAMETRANSFER_TEST=quiet`, and real conversions get `--no-boot-test` on top of that.
 - Dmgs are attached with `-nobrowse`.

@@ -45,14 +45,20 @@ enum UISnapshots {
         exit(failures == 0 ? 0 : 1)
     }
 
-    /// A model with a settings file of its own; the user's settings are never touched. A question that nobody expected fails
-    /// the test: the real one would open a window.
+    /// A model with a settings file of its own; the user's settings are never touched. A question or a panel that
+    /// nobody expected fails the test, and so does opening something: the real ones would show a window.
     @MainActor static func newModel(_ settings: String = "main") -> AppModel {
         let model = AppModel(settings: "\(work)/settings-\(settings)")
         model.ask = { alert in
             check("ui-unexpected-question", false, alert.messageText)
             return .abort
         }
+        model.pick = { _ in
+            check("ui-unexpected-panel", false, "an open panel")
+            return nil
+        }
+        model.open = { check("ui-unexpected-open", false, $0.absoluteString) }
+        model.showFile = { check("ui-unexpected-in-finder", false, $0.path) }
         return model
     }
 
