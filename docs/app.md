@@ -52,6 +52,8 @@ It shows what the converter answers, so a new backend needs no change here.
   (`canChooseGame`): the screen, and what is said at the end, would name the wrong one. The menu item, the buttons (also
   **Convert Another Game**) and a dropped file ask that. `setGame` doesn't: starting over goes through it as well. A
   game chosen on the result screen leads to its own setup screen.
+- **Adding a package and changing the saves** wait for each other (`isChangingSetup`), and **Check Again** for both: a
+  check follows every new package, and its answer would replace the converter's `message` about the saves.
 - **Test-start the Mac app** is the converter's `--test`: in the background (`auto`, the default), with the game's
   window (`window`), or `off`. The default isn't passed on as an option, because an option beats `$GAMETRANSFER_TEST`,
   and the tests need `quiet` in there to count. Settings key: `testStart`; where that is missing, an older `bootTest`

@@ -39,6 +39,7 @@ enum UISnapshots {
             checkPlaying(model, game)
             checkSaves(model, game)
             checkRequirements(model, game)
+            checkOneAtATime(model, game)
             checkOtherGame(model, game)
             checkQuestions(model)
             checkQuitting(model, game)
@@ -605,6 +606,39 @@ enum UISnapshots {
     }
 
     // MARK: - Choosing another game
+
+    /// A new package is followed by a check of the game. Its answer would replace what is said about the saves, so only
+    /// one of the two can be changed at a time.
+    @MainActor static func checkOneAtATime(_ model: AppModel, _ game: URL) {
+        let package = URL(fileURLWithPath: "\(work)/fmodstudio20220.unitypackage")
+        let slow = SavesChange.move(to: URL(fileURLWithPath: "\(work)/Slow Saves"))
+        choose(model, game, "missing-packages")
+        let buttons = { () -> [Bool] in
+            let screen = Reading(SetupView(model: model))
+            return ["Add FMOD Package…", "Choose Folder…"].flatMap(screen.buttons)
+        }
+        let free = buttons(), checks = calls("preflight").count
+
+        mode(preflight: "slow")  // a check that began now would still run when the saves are moved
+        model.changeSaves(slow)
+        let whileMoving = buttons()
+        model.importPackage(kind: "fmod", from: package)
+        wait { !model.isChangingSaves }
+        check("ui-package-while-moving", free == [true, true] && whileMoving == [false, false] && calls("preflight").count == checks
+                  && model.saves?.message?.contains("now keeps its saves in") == true,
+              "\(free) then \(whileMoving): \(model.saves?.message ?? "nothing said about the saves")")
+
+        mode(preflight: "missing-packages")
+        let changes = calls("saves").count
+        model.importPackage(kind: "fmod", from: package)
+        let whileAdding = buttons()
+        model.changeSaves(slow)
+        wait { !model.isImportingPackage }
+        settle(model)
+        check("ui-saves-while-adding", whileAdding == [false, false] && !model.isChangingSaves && calls("saves").count == changes
+                  && model.packageNotice != nil && buttons() == [true, true], "\(whileAdding), \(model.packageNotice ?? "no notice")")
+        forgetSaves()
+    }
 
     /// Everything on the screen has to belong to one game: no other can be chosen while this one is being converted or
     /// played, or its saves are being changed.

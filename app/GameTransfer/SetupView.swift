@@ -305,21 +305,21 @@ struct SavesRow: View {
             if let others = saves.otherSaves, saves.problem == nil {  // with a problem the converter refuses that
                 Button("Use the Other Saves Instead") { model.changeSaves(.use(others.fileURL)) }
                     .controlSize(.small)
-                    .disabled(model.isChangingSaves)
+                    .disabled(model.isChangingSetup)
                     .help(Text(verbatim: others.withTilde))
                     .padding(.top, 2)
             }
             if let error = model.savesError { problem(error, .red) }
         } buttons: {
             if model.isChangingSaves { ProgressView().controlSize(.small) }
-            Button("Choose Folder…", action: model.chooseSavesFolder).disabled(model.isChangingSaves)
+            Button("Choose Folder…", action: model.chooseSavesFolder).disabled(model.isChangingSetup)
             Menu { SavesMenu(model: model, saves: saves) } label: {
                 Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More about the saves"))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .fixedSize()
-            .disabled(model.isChangingSaves)
+            .disabled(model.isChangingSetup)
         }
     }
 
@@ -395,9 +395,9 @@ struct RequirementsSection: View {
                     if model.mayBeConverted { Text("What this game needs") } else { Text("This game can't be converted") }
                 }
                 Spacer()
-                Button("Check Again", action: model.recheck)  // its answer would replace that of a change of the saves
+                Button("Check Again", action: model.recheck)
                     .controlSize(.small)
-                    .disabled(model.preflightState == .checking || model.isImportingPackage || model.isChangingSaves)
+                    .disabled(model.preflightState == .checking || model.isChangingSetup)
             }
         }
     }
@@ -497,7 +497,7 @@ struct RequirementRow: View {
                 if let url = action.url { Button(page) { model.openURL(url) } }
                 if action.canImport {
                     Button { model.importPackage(for: action) } label: { Text(verbatim: action.label) }
-                        .disabled(model.isImportingPackage)
+                        .disabled(model.isChangingSetup)
                 }
             }
             .controlSize(.small)

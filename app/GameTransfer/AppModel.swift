@@ -125,6 +125,10 @@ final class AppModel: ObservableObject {
 
     var isBusy: Bool { screen == .converting || screen == .playing }
 
+    /// A package is being added, or the saves are being changed. Never both, and no Check Again meanwhile: a check
+    /// follows every new package, and its answer would replace what the converter says about the saves.
+    var isChangingSetup: Bool { isImportingPackage || isChangingSaves }
+
     /// No other game while this one is being converted or played, or its saves are being changed: everything on the
     /// screen, and what is said at the end, would name the wrong one.
     var canChooseGame: Bool { !isBusy && !isChangingSaves }
@@ -141,7 +145,7 @@ final class AppModel: ObservableObject {
     }
 
     var canConvert: Bool {
-        guard let preflight, !isImportingPackage, !isChangingSaves, !isBusy else { return false }
+        guard let preflight, !isChangingSetup, !isBusy else { return false }
         return preflight.ok || isConvertingWithOverride
     }
 
@@ -153,7 +157,7 @@ final class AppModel: ObservableObject {
 
     /// The converter can play this game without converting it.
     var offersPlay: Bool { preflight?.canPlay ?? false }
-    var canPlay: Bool { offersPlay && !isImportingPackage && !isChangingSaves && !isBusy }
+    var canPlay: Bool { offersPlay && !isChangingSetup && !isBusy }
 
     /// Where the game on the screen keeps its saves: the chosen one, or the app that was made of it.
     var saves: SavesInfo? { screen == .result ? result?.saves : preflight?.game.saves }
@@ -259,7 +263,7 @@ final class AppModel: ObservableObject {
     }
 
     func importPackage(kind: String, from url: URL) {
-        guard !isImportingPackage else { return }
+        guard !isChangingSetup else { return }
         isImportingPackage = true
         packageNotice = nil
         packageError = nil
@@ -307,7 +311,7 @@ final class AppModel: ObservableObject {
     /// nil: only looks again whether they can be reached. What the last change or the check has said stays then.
     func changeSaves(_ change: SavesChange?) {
         let isResult = screen == .result
-        guard !isChangingSaves, !isBusy, let target = isResult ? result?.app : game else { return }
+        guard !isChangingSetup, !isBusy, let target = isResult ? result?.app : game else { return }
         isChangingSaves = true
         (savesMessage, savesError) = (nil, nil)
         Task {
@@ -562,7 +566,7 @@ final class AppModel: ObservableObject {
     }
 
     /// Nothing is going on that a restart would break off.
-    var canRestart: Bool { !isBusy && !isChangingSaves && !isImportingPackage }
+    var canRestart: Bool { !isBusy && !isChangingSetup }
 
     /// What is said after a change, in the language that was chosen: whoever chose it can read that. nil when the window
     /// speaks it already.
