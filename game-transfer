@@ -13,6 +13,8 @@ for python in $candidates; do
   if works "$python"; then
     # -I: code comes only from Python and from the converter, never from the folder this is started in (a game's)
     export PYTHONDONTWRITEBYTECODE=1
+    # how this was called: it prints commands to be pasted. ("zsh game-transfer" has no path)
+    [[ $0 == */* ]] && export GAMETRANSFER_COMMAND=$0 || export GAMETRANSFER_COMMAND=$root/game-transfer
     exec "$python" -I -B -c 'import sys
 sys.path.insert(0, sys.argv.pop(1))
 from gametransfer.cli import main

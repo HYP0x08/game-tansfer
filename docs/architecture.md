@@ -103,6 +103,13 @@ for what game-porter says). Write a new message as one plain English sentence, a
 `tests/run.py language`: it collects the texts from the source and names those without an entry. The JSON report stays
 English, for bug reports.
 
+## The command line
+
+`game-transfer` (zsh) finds a Python that works and starts `cli.py`, which hands over to the same modules that the app
+calls. What only makes sense in a terminal is printed by their `main()`, never sent in an event:
+
+- Commands to be pasted (`saves.command`). The launcher says in `$GAMETRANSFER_COMMAND` how it was called.
+
 ## Events and exit codes
 
 `convert --progress-json` and `preflight --json` speak the protocol of game-porter (docs/unity.md), so one app window

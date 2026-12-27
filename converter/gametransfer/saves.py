@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import traceback
@@ -657,12 +658,14 @@ def _advice(out, args):
         for path in others:
             yield translate(f"Kept: {shown(path)} ({amount(len(saved(path)))}, last saved {saved_at(path) or '-'}).")
     if others:
-        yield translate("To go on with other saves:") + f" game-transfer saves {_quoted(args.target)} --use " + \
-            _quoted(others[0])
+        yield translate("To go on with other saves:") + f" {command(args.target, others[0])}"
 
 
-def _quoted(path):
-    return "'" + str(path).replace("'", "'\\''") + "'"
+def command(target, source):
+    """What to type to go on with other saves, for somebody in the folder where this program was started. The launcher
+    says how that was done."""
+    words = os.environ.get("GAMETRANSFER_COMMAND") or "./game-transfer", "saves", str(target), "--use", str(source)
+    return " ".join(map(shlex.quote, words))
 
 
 if __name__ == "__main__":
