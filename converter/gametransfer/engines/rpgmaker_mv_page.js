@@ -42,7 +42,10 @@
     }
 
     // ---- what Windows has and a Mac doesn't -----------------------------------------------------------------------
-    var env = {APPDATA: saves, LOCALAPPDATA: saves, USERNAME: process.env.USER};
+    var env = {
+        APPDATA: saves, LOCALAPPDATA: saves, PROGRAMDATA: saves, USERNAME: process.env.USER, USERPROFILE: os.homedir(),
+        TEMP: os.tmpdir(), TMP: os.tmpdir()
+    };
     Object.keys(env).forEach(function (name) {  // plugins put saves there, or greet the player by name
         process.env[name] = process.env[name] || env[name];
     });

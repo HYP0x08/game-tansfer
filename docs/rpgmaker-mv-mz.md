@@ -102,7 +102,8 @@ That test shows no window. But read again how the new version's headless mode hi
 ## Saves
 
 They go to `~/Library/Application Support/Game Transfer/Saves/<title>/`, or wherever the link there leads
-([saves.md](saves.md), which also says what becomes of the title's version number). The file names stay, so saves can be carried to and from Windows. Two layers do it:
+([saves.md](saves.md), which also says what becomes of the title's version number). The file names stay, so saves can be
+carried to and from Windows. Two layers do it:
 
 1. **`page.js`** wraps `StorageManager.localFileDirectoryPath` (MV) and `fileDirectoryPath` (MZ) as soon as the script
    that makes them has run, and again after each later script, because plugins replace them. A folder that a plugin puts
@@ -112,10 +113,12 @@ They go to `~/Library/Application Support/Game Transfer/Saves/<title>/`, or wher
 
 | What the game asks for | Where it goes |
 |---|---|
-| `www/save/...`, `save/...`, `/save/...` (old MV versions) | the save folder |
+| `www/save/...`, `save/...` | the save folder |
 | anything else inside the game's folder | `<save folder>/Other files/<same path>`. Reading looks there first, then in the game. A shipped file is copied there before it is changed; "deleted" files stay in the game. |
-| `%APPDATA%`, `%LOCALAPPDATA%` | the save folder |
-| any other path | unchanged |
+| `/save/...`, `/www/data/...`: a first folder that this Mac doesn't have | as if it were inside the game's folder. Old MV versions make such paths of the page's address, and so do plugins of that time. |
+| `%APPDATA%`, `%LOCALAPPDATA%`, `%PROGRAMDATA%` | the save folder |
+| `%USERPROFILE%`; `%TEMP%`, `%TMP%` | the home folder; macOS's folder for temporary files |
+| any other path | unchanged, but backslashes separate folders everywhere: `%APPDATA%\Studio\1.dat` |
 
 - The app is signed, so this is not a nicety: one changed file and the app is damaged.
 - **RPG Maker's browser data** (window place, `localStorage`) is in `Game Transfer/Profiles/<app>`, not with the saves.
@@ -137,8 +140,20 @@ They go to `~/Library/Application Support/Game Transfer/Saves/<title>/`, or wher
 Same save folder, nothing copied. Node resolves links, so a plugin that uses its own folder (`__dirname`) ends up in the
 real game; `files.js` therefore knows that folder too (`original`).
 
-Not covered: files written by a `main` that is a script, before it opens the first window; Node in worker threads; other
-programs that a game starts. RPG Maker does none of these.
+Old games came with Node.js 1 to 9, and newer versions have become stricter. `files.js` lets two habits of that time
+work: writing, renaming or deleting without a callback, and writing a number or a list as if it were text.
+
+Not covered:
+
+- Files written by a `main` that is a script, before it opens the first window; Node in worker threads; other programs
+  that a game starts. RPG Maker does none of these.
+- **Files that the page loads by their address** after a plugin has written them, such as a picture for each save slot
+  (`save/slot1.png` as `src`). Node's `fs` finds them in the save folder, the page looks in the app, and RPG Maker stops
+  with "Loading Error". No plugin that does this is known.
+- **Folders that a plugin works out from the save folder** (`StorageManager.localFileDirectoryPath() + "../data"`): the
+  answer is the real save folder, and the game isn't beside it.
+- **A file of the game that the game itself has changed** stays the changed one in the game's next version, too.
+- Other things that Node.js has dropped since then, such as `crypto.createCipher`.
 
 ## Speed
 

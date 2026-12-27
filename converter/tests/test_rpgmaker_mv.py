@@ -558,6 +558,34 @@ const web = path.join(game, 'www'), text = f => fs.readFileSync(f, 'utf8');
     fs.appendFileSync('www/data/Map3.json', ' changed');
     try { fs.writeFileSync('nowhere/x.txt', ''); r.nowhere = 'written'; } catch (e) { r.nowhere = e.code; }
 
+    // as with the old Node.js: no callback, and anything can be written
+    const quietly = done => new Promise(next => { done(); setTimeout(next, 200); });
+    await quietly(() => {
+        fs.mkdir('www/save/old');
+        fs.writeFile('www/save/number.txt', 5);
+        fs.appendFile('www/save/list.txt', [1, 'two'], undefined);
+        fs.appendFile('www/save/bytes.txt', '');
+        fs.unlink('www/save/a.txt', null);
+        fs.unlink('www/data/Items.json');  // the copy that was changed
+    });
+    await quietly(() => { fs.rename('www/save/list.txt', 'www/save/renamed.txt'); });
+    fs.writeFileSync('www/save/nothing.txt');
+    fs.writeFileSync('www/save/bytes.txt', new Uint8Array([111, 107]));
+    await fs.promises.writeFile('www/save/parts.txt', ['a', 'b']);  // a newer way: one part after the other
+    r.old = [fs.statSync('www/save/old').isDirectory(), fs.existsSync('www/save/a.txt'), text('www/data/Items.json')];
+
+    // from the page's address, as old MV versions and their plugins do it
+    r.address = [text('/www/data/Map.json'), fs.existsSync('/save/d.txt')];
+    fs.mkdirSync('/captures/');
+    fs.writeFileSync('/captures/1.txt', 'capture');
+
+    // Windows' folders, put together with backslashes
+    fs.mkdirSync(saves + '\\Studio');
+    fs.writeFileSync(saves + '\\Studio\\deep.txt', 'env');
+    fs.writeFileSync(path.join(saves, 'Studio\\joined.txt'), 'env and join');
+    fs.writeFileSync(path.dirname(saves) + '\\beside.txt', 'home folder');
+    r.windows = [text(saves + '/Studio/deep.txt'), text(path.join(path.dirname(saves), 'beside.txt'))];
+
     // paths outside of the game
     const outside = path.join(path.dirname(saves), 'outside.txt');
     fs.writeFileSync(outside, 'x');
@@ -592,12 +620,16 @@ class FileScriptTests(Case):
                          (["Items.json", "Map.json", "Notes.json"], True, [None, 3]))
         self.assertEqual((answers["deleted"], answers["moved"]), (True, ["map", True]))
         self.assertEqual(answers["nowhere"], "ENOENT")
+        self.assertEqual(answers["old"], [True, False, "items"])
+        self.assertEqual((answers["address"], answers["windows"]), (["map", True], ["env", "home folder"]))
         self.assertEqual(answers["outside"], ["x", None, str(self.tmp / "saves")])
         self.assertEqual({k: v for k, v in written.items() if not k.startswith("Other files/")}, dict({
-            "a.txt": "engine", "b.txt": "windows", "c.txt": "beside www", "d.txt": "old version", "e.txt": "address",
-            "f.txt": "bytes", "ゲ.txt": "two forms", "i.bin": "abc", "j.txt": "stream"}, **dict(more)))
+            "b.txt": "windows", "c.txt": "beside www", "d.txt": "old version", "e.txt": "address",
+            "f.txt": "bytes", "ゲ.txt": "two forms", "i.bin": "abc", "j.txt": "stream",
+            "number.txt": "5", "renamed.txt": "1,two", "nothing.txt": "undefined", "bytes.txt": "ok", "parts.txt": "ab",
+            "Studio/deep.txt": "env", "Studio/joined.txt": "env and join"}, **dict(more)))
         self.assertEqual({k: v for k, v in written.items() if k.startswith("Other files/")}, {
-            "Other files/www/data/Items.json": "items more", "Other files/www/data/Notes.json": "new",
+            "Other files/www/data/Notes.json": "new", "Other files/captures/1.txt": "capture",
             "Other files/www/data/Map2.json": "map", "Other files/www/data/Map3.json": "map changed",
             "Other files/shots/1.txt": "shot"})
 
@@ -624,7 +656,7 @@ class FileScriptTests(Case):
         game = put(self.tmp / "game", {"www/data/Items.json": "items", "www/data/Map.json": "map"})
         self.check(*self.play(game))
         self.assertTrue((self.tmp / "saves").is_symlink())
-        self.assertEqual((self.tmp / "other disk/a.txt").read_text(), "engine")
+        self.assertEqual((self.tmp / "other disk/b.txt").read_text(), "windows")
 
 
 PAGE_TEST = r"""
@@ -660,6 +692,24 @@ const tick = ms => timers.filter(t => t.on && t.ms === ms).forEach(t => t.f());
 process.mainModule = {filename: path.join(app, 'www/index.html')};
 vm.runInThisContext(fs.readFileSync(script, 'utf8'), {filename: 'page.js'});
 
+function play(perSecond) {
+    for (let i = 0; i < perSecond; i++) { Input.update(); TouchInput.update(); }  // both in each step
+    now += 1000;
+    tick(1000);
+}
+
+function replaced(name) {  // by a plugin that doesn't call the old one
+    global.Input = {update() {}};
+    global.TouchInput = {update() {}};
+    scriptRan();
+    global[name].update = () => {};
+    scriptRan();
+    play(60); play(60);
+    r.normal = requestAnimationFrame === originalFrame;
+    play(120); play(120);
+    r.limited = requestAnimationFrame !== originalFrame;
+}
+
 const scenarios = {
     saves() {
         global.StorageManager = {
@@ -682,7 +732,11 @@ const scenarios = {
         StorageManager.localFileDirectoryPath = () => '/Library/Preferences/My Game/';
         scriptRan();
         r.elsewhere = StorageManager.localFileDirectoryPath();
-        r.env = [process.env.APPDATA, process.env.LOCALAPPDATA, process.env.USERNAME];
+        StorageManager.localFileDirectoryPath = () => process.env.APPDATA + '\\Studio\\';
+        scriptRan();
+        r.backslashes = StorageManager.localFileDirectoryPath();
+        r.env = 'APPDATA LOCALAPPDATA PROGRAMDATA USERNAME USERPROFILE TEMP TMP'.split(' ').map(n => process.env[n]);
+        r.places = [require('os').homedir(), require('os').tmpdir()];
     },
     randomized() {
         vm.runInThisContext("class Main { isPathRandomized() { return true; } }; const main = new Main();");
@@ -691,24 +745,7 @@ const scenarios = {
     },
     speed() {
         let updates = 0;
-function play(perSecond) {
-    for (let i = 0; i < perSecond; i++) { Input.update(); TouchInput.update(); }  // both in each step
-    now += 1000;
-    tick(1000);
-}
-
-function replaced(name) {  // by a plugin that doesn't call the old one
-    global.Input = {update() {}};
-    global.TouchInput = {update() {}};
-    scriptRan();
-    global[name].update = () => {};
-    scriptRan();
-    play(60); play(60);
-    r.normal = requestAnimationFrame === originalFrame;
-    play(120); play(120);
-    r.limited = requestAnimationFrame !== originalFrame;
-}
-
+        global.TouchInput = {update() {}};
         global.Input = {update: () => { updates++; }};
         scriptRan();
         play(60); play(75); play(61);  // once too fast can be a hiccup
@@ -730,6 +767,8 @@ function replaced(name) {  // by a plugin that doesn't call the old one
         }
         r.perSecond = [Math.round(calls / 10), Math.round(others / 10)];
     },
+    noInput() { replaced('Input'); },
+    noTouchInput() { replaced('TouchInput'); },
     lost() { fire('load'); r.link = fs.lstatSync(manifest['game-transfer'].saves).isSymbolicLink(); },
     test() {
         global.SceneManager = {_scene: null, _sceneStarted: false};
@@ -745,7 +784,6 @@ function replaced(name) {  // by a plugin that doesn't call the old one
         SceneManager._scene = new Scene_Map(); tick(100);
         global.box = {ErrorPrinter: {innerText: 'Loading Error\n\nFailed to load: img/x.png'}}; tick(100); tick(100);
         fire('error', {message: 'Uncaught x', filename: 'a.js', lineno: 3});
-        global.TouchInput = {update() {}};
     },
     window() { fire('load'); tick(100); tick(1000); },  // one without the engine
     noisy() {  // a game that tries everything
@@ -767,8 +805,6 @@ console.log(JSON.stringify(r));
 """
 
 
-    noInput() { replaced('Input'); },
-    noTouchInput() { replaced('TouchInput'); },
 @unittest.skipUnless(NODE, "Node.js isn't on this Mac")
 class PageScriptTests(Case):
     """rpgmaker_mv_page.js, in a page made of stand-ins."""
@@ -780,7 +816,8 @@ class PageScriptTests(Case):
                                                               "engine": engine, "lost": "Lost saves."}},
             **{f"game-transfer/{name}": text for name, text in mv._scripts()}})
         (self.tmp / "test.js").write_text(PAGE_TEST, encoding="utf-8")
-        env = {k: v for k, v in os.environ.items() if k not in ("APPDATA", "LOCALAPPDATA", "USERNAME")}
+        env = {k: v for k, v in os.environ.items() if k not in (
+            "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "USERNAME", "USERPROFILE", "TEMP", "TMP")}
         env.update({"GAME_TRANSFER_TEST": testing} if testing else {}, USER="sakura")
         done = subprocess.run([NODE, str(self.tmp / "test.js"), str(app / "game-transfer/page.js"), str(app), scenario],
                               capture_output=True, text=True, timeout=60, env=env)
@@ -793,7 +830,9 @@ class PageScriptTests(Case):
         saves = str(self.tmp / "saves")
         self.assertEqual((r["engine"], r["once"], r["can"]), ([saves + "/"] * 2, True, True))
         self.assertEqual((r["plugin"], r["windows"], r["elsewhere"]), (saves + "/player2/", saves + "/", saves + "/"))
-        self.assertEqual(r["env"], [saves, saves, "sakura"])
+        self.assertEqual(r["backslashes"], saves + "/Studio/")
+        home, temporary = r["places"]
+        self.assertEqual(r["env"], [saves, saves, saves, "sakura", home, temporary, temporary])
         self.assertEqual((r["menu"], r["alerts"], messages), ("My Game", [], []))  # silent in a normal start
         self.assertTrue((self.tmp / "saves").is_dir())
 
@@ -809,6 +848,11 @@ class PageScriptTests(Case):
         r, messages = self.page("speed")
         self.assertEqual((r["normal"], r["limited"], r["updates"]), (True, True, 60 + 75 + 61 + 165 + 165))
         self.assertEqual((r["perSecond"], r.get("cancelled"), messages), ([60, 60], None, []))
+
+    def test_the_speed_with_plugins(self):
+        for scenario in ("noInput", "noTouchInput"):
+            r, _messages = self.page(scenario)
+            self.assertEqual((r["normal"], r["limited"]), (True, True), scenario)
 
     def test_what_the_test_start_reports(self):
         r, messages = self.page("test", testing="1")
@@ -849,11 +893,6 @@ document.title = "Small game";
 document.body.innerHTML = '<canvas id="c" width="816" height="624"></canvas>';
 const g = document.getElementById("c").getContext("2d");
 ["#204060", "#fc0", "#4f8", "#f48", "#fff"].forEach((c, i) => { g.fillStyle = c; g.fillRect(i * 100, i * 90, 300, 200); });
-    def test_the_speed_with_plugins(self):
-        for scenario in ("noInput", "noTouchInput"):
-            r, _messages = self.page(scenario)
-            self.assertEqual((r["normal"], r["limited"]), (True, True), scenario)
-
 function Utils() {}
 Utils.RPGMAKER_VERSION = "1.8.0";
 function Input() {}

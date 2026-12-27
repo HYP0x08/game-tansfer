@@ -6,10 +6,10 @@
 //   <game>/www/save/file1.rpgsave, <game>/save/...   ->  <save folder>/file1.rpgsave
 //   anything else the game writes into its folder    ->  <save folder>/Other files/<same path>
 //
-// Reading looks there first and then in the game itself. Paths outside of the game stay as they are. This holds for
-// the engine and for its plugins, however they put the path together (process.mainModule.filename, the current folder,
-// the program's folder, a module's own folder, backslashes). It runs in Node's context, once per process. See
-// docs/rpgmaker-mv-mz.md.
+// Reading looks there first and then in the game itself. Paths outside of the game stay as they are, only backslashes
+// become slashes. This holds for the engine and for its plugins, however they put the path together
+// (process.mainModule.filename, the page's address, the current folder, the program's folder, a module's own folder,
+// backslashes). It runs in Node's context, once per process. See docs/rpgmaker-mv-mz.md.
 'use strict';
 var fs = require('fs'), path = require('path');
 
@@ -24,6 +24,8 @@ var PLANS = {
     appendFile: 'k', chmod: 'k', chown: 'k', lchown: 'k', lutimes: 'k', truncate: 'k', utimes: 'k', open: 'k',
     rename: 'dw', rm: 'd', rmdir: 'd', unlink: 'd'
 };
+// Without a callback these did their work in the Node.js of old games. Today they throw an error and do nothing.
+var CALLBACK = /^(mkdir|writeFile|appendFile|copyFile|rename|rmdir|unlink|chmod|truncate|utimes)$/;
 var plain = {
     exists: fs.existsSync, mkdir: fs.mkdirSync, copy: fs.copyFileSync, chmod: fs.chmodSync, stat: fs.statSync,
     list: fs.readdirSync
@@ -62,16 +64,20 @@ function makeFinder(game, page, saves, original) {
         if (typeof place !== 'string') {
             return null;
         }
-        var full = plainPath(place), part = null;
-        if (below(plainPath(saves), full) !== null) {
-            return null;
+        var full = plainPath(place), saved = below(plainPath(saves), full), part = null;
+        // %APPDATA% + "\\Game\\1.dat": without a change, a Mac makes one file of it that has this whole name
+        var windows = place.indexOf('\\') >= 0;
+        if (saved !== null) {
+            return windows ? {own: path.join(saves, saved), shipped: null} : null;
         }
         for (var i = 0; i < places.length && part === null; i++) {
             part = below(places[i], full);
         }
         if (part === null) {
-            return full === '/save' || full.indexOf('/save/') === 0 ?  // old MV versions make this of the page's address
-                {own: path.join(saves, full.slice(5)), shipped: null} : null;
+            if (plain.exists('/' + full.split('/')[1])) {
+                return windows ? {own: full, shipped: null} : null;
+            }
+            part = full.slice(1);  // "/save/", "/www/data/": old MV versions make these of the page's address
         }
         for (var j = 0; j < saveFolders.length; j++) {
             if (below(saveFolders[j], part.toLowerCase()) !== null) {
@@ -127,6 +133,15 @@ function listBoth(found, options) {
     }));
 }
 
+// Old versions of Node.js wrote numbers, lists and all the rest as text; today only text and bytes are allowed.
+function asWritten(data) {
+    return typeof data === 'string' || ArrayBuffer.isView(data) ? data : String(data);
+}
+
+function isFunction(thing) {
+    return typeof thing === 'function';
+}
+
 function wrap(home, name, style, find) {
     var suffix = style === 'sync' ? 'Sync' : '', original = home[name + suffix], plan = PLANS[name];
     if (typeof original !== 'function') {
@@ -134,6 +149,15 @@ function wrap(home, name, style, find) {
     }
     function changed() {
         var args = Array.prototype.slice.call(arguments), call = original;
+        if (style !== 'promise' && (name === 'writeFile' || name === 'appendFile')) {
+            args[1] = asWritten(args[1]);
+        }
+        if (style === 'callback' && CALLBACK.test(name) && !args.some(isFunction)) {
+            while (args[args.length - 1] === undefined || args[args.length - 1] === null) {
+                args.pop();
+            }
+            args.push(function () {});
+        }
         for (var i = 0; i < plan.length; i++) {
             var how = plan[i], found = how === '-' ? null : find(args[i]);
             if (!found) {
