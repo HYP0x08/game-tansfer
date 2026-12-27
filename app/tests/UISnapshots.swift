@@ -452,7 +452,7 @@ enum UISnapshots {
 
         choose(model, game, "unity")
         check("ui-unity", model.canConvert && !model.offersPlay && model.preflight?.game.engine == "Unity 2022.3.38f1 · Mono"
-                  && model.preflight?.optionalHelpers.count == 1, "no Play Now: \(model.preflight?.game.engine ?? "?")")
+                  && model.preflight?.noteItems.count == 1, "no Play Now: \(model.preflight?.game.engine ?? "?")")
         render(SetupView(model: model), "2-setup-unity", height: 860)
 
         choose(model, game, "can-run-blocked")
@@ -507,10 +507,27 @@ enum UISnapshots {
         wait(8) { model.screen == .setup }
         settle(model)
 
+        checkHints(model, game)
         checkPackages(model, game)
         checkGameChange(model, game)
         checkNoPython(model, game)
         choose(model, game, "ready")
+    }
+
+    /// Warnings and notes: one or two are shown as they are, more behind a line that counts them. What they are about
+    /// is for the converter to say, so nothing else is in that line.
+    @MainActor static func checkHints(_ model: AppModel, _ game: URL) {
+        let shown = { (mode: String) -> [String] in
+            choose(model, game, mode)
+            render(SetupView(model: model), "2-setup-\(mode)", height: 760)
+            return Reading(SetupView(model: model)).texts
+        }
+        let (few, many) = (shown("few-hints"), shown("hints"))
+        let names = ["Windows functions", "Windows Media", "Scripts", "Other files"], counted = ["3 warnings", "3 notes"]
+        check("ui-few-hints", names.allSatisfy(few.contains) && few.filter { $0 == "Warning" }.count == 2
+                  && few.filter { $0 == "Note" }.count == 2, few.joined(separator: " | "))
+        check("ui-many-hints", counted.allSatisfy(many.contains) && !many.contains(where: names.contains)
+                  && !many.contains { $0.contains("plug-in") || $0.contains("helper") }, many.joined(separator: " | "))
     }
 
     @MainActor static func checkPackages(_ model: AppModel, _ game: URL) {
@@ -836,6 +853,10 @@ enum UISnapshots {
         render(SetupView(model: model), "2-setup-missing", height: 1300)
         choose(model, game, "long-names")
         render(SetupView(model: model), "2-setup-long-names", width: 560, height: 760)
+        for mode in ["few-hints", "hints"] {
+            choose(model, game, mode)
+            render(SetupView(model: model), "2-setup-\(mode)", height: 760)
+        }
         choose(model, game, "invalid")
         render(SetupView(model: model), "2-setup-no-game")
         choose(model, game, "ready")

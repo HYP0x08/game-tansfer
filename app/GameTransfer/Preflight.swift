@@ -27,7 +27,7 @@ struct PreflightResult: Sendable, Equatable {
     /// Requirements that stop the conversion unless overridden (or at all).
     var blockingItems: [PreflightRequirement] { requirements.filter(\.blocking) }
 
-    /// Non-blocking warnings (e.g. unknown Windows-only plug-ins).
+    /// What may be missing or different in the Mac app, although nothing stops the conversion.
     var warningItems: [PreflightRequirement] {
         requirements.filter { !$0.blocking && $0.status != .ready && $0.status != .optional }
     }
@@ -38,8 +38,8 @@ struct PreflightResult: Sendable, Equatable {
     /// The rows to show: what blocks the conversion first, then warnings, then what is ready.
     var checklist: [PreflightRequirement] { blockingItems + warningItems + readyItems }
 
-    /// Windows helpers that a Mac app doesn't need.
-    var optionalHelpers: [PreflightRequirement] { requirements.filter { !$0.blocking && $0.status == .optional } }
+    /// What is only good to know. The rows after all others.
+    var noteItems: [PreflightRequirement] { requirements.filter { !$0.blocking && $0.status == .optional } }
 
     /// `run` plays this game without converting it. It refuses one with a blocker that can't be overridden.
     var canPlay: Bool { game.canRun && blockers.isEmpty }

@@ -27,11 +27,9 @@
 "Missing" = "缺少";
 "Not possible" = "做不到";
 "Warning" = "提醒";
-"Not needed" = "不需要";
-"%lld unknown Windows plug-ins (features that need them may not work)" = "%lld 个未知的 Windows 插件（需要它们的功能可能不能用）";
+"Note" = "提示";
 "%lld warnings" = "%lld 条提醒";
-"1 Windows helper that a Mac doesn't need" = "1 个 Mac 上用不到的 Windows 组件";
-"%lld Windows helpers that a Mac doesn't need" = "%lld 个 Mac 上用不到的 Windows 组件";
+"%lld notes" = "%lld 条提示";
 "Convert anyway, without the missing parts" = "仍然转换，不包含缺少的部分";
 "What needs them, such as sound or Steam, won't work in the Mac app." = "需要它们的功能（例如声音或 Steam）在 Mac App 里不能用。";
 "Download…" = "下载…";

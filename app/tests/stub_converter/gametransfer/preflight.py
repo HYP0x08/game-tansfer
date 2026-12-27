@@ -10,6 +10,8 @@
   engine-blocker      a Unity game that is too old: nothing can be done
   can-run-blocked     a runnable engine, but this game has something that can't be overridden
   long-names          long Japanese and Chinese names, and many warnings
+  hints               three warnings and three notes, about all kinds of things
+  few-hints           the same with two of each
   newer               a newer converter: unknown values, and fields of another type
   invalid             no game there (exit code 2)
   crash               stops with a traceback and no JSON, as a broken Python setup would
@@ -105,6 +107,21 @@ RTP = need("rtp-RPGVXAce", "RTP RPGVXAce", "package", "warning",
                                    "(x86)\\Common Files\\Enterbrain, and copy it to /stub/rtp. RPG Maker's makers offer "
                                    "the package (RTP) as a free download for Windows.",
                    "install_dir": "/stub/rtp/RPGVXAce", "accept_extensions": []})
+HINTS = [
+    need("windows", "Windows functions", "plugin", "warning", "The game uses functions of Windows that have no Mac "
+         "version. It is told that they did nothing, so small extras (window handling, for example) may be missing."),
+    need("wma", "Windows Media", "plugin", "warning", "Some of the game's music is in the format Windows Media (WMA) "
+         "and stays silent on the Mac."),
+    need("videos", "Videos", "plugin", "warning", "Some of the game's videos are in a format that can't be played on "
+         "the Mac and are skipped.")]
+NOTES = [
+    need("scripts", "Scripts", "plugin", "optional", "The game's scripts are in its encrypted archive, so they weren't "
+         "checked for parts that only work on Windows."),
+    need("files", "Other files", "package", "optional", "There are other files next to the game. They aren't put into "
+         "the app, because they may have nothing to do with it. If the game needs them, give the folder the game's "
+         "name and check it again."),
+    need("names", "File names", "package", "optional", "The program that unpacked the game has garbled some of its "
+         "file names. They are put right in the app; the game's own folder stays as it is.")]
 LONG = "魔法少女と終わらない夏休みの物語 ～星降る丘の約束と忘れられた図書館～ 完全版 Deluxe Edition 特別付録つき"
 
 
@@ -125,6 +142,8 @@ def answer(mode):
         "long-names": (dict(ace, product=LONG), [RUNTIME] + [
             need(f"plugin:{i}", f"とても長い名前のプラグイン{i}_VeryLongWindowsOnlyPluginName_v{i}.dll", "plugin", "warning",
                  f"第{i}个插件只能在 Windows 上运行，没有对应的 Mac 版本；需要它的功能可能无法使用。") for i in range(1, 5)]),
+        "hints": (ace, [RUNTIME] + HINTS + NOTES),
+        "few-hints": (ace, [RUNTIME] + HINTS[:2] + NOTES[:2]),
         "newer": (dict(game("bevy", "Bevy", None, "beta"), engine_version=0.18, saves="ask again later", company=7),
                   [dict(RUNTIME, status="from-the-future", files=None, action="none"), "not an object"]),
     }[mode]

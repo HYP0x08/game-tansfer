@@ -404,37 +404,12 @@ struct RequirementsSection: View {
     }
 
     @ViewBuilder private func checklist(_ preflight: PreflightResult) -> some View {
+        let warnings = preflight.warningItems, notes = preflight.noteItems
         ForEach(preflight.blockingItems) { RequirementRow(model: model, requirement: $0) }
-        let warnings = preflight.warningItems
-        if warnings.count >= 3 {
-            let allPlugins = warnings.allSatisfy { $0.kind == "plugin" }
-            DisclosureGroup {
-                ForEach(warnings) { RequirementRow(model: model, requirement: $0) }
-            } label: {
-                SymbolRow(symbol: "exclamationmark.triangle.fill", tint: .yellow, label: "Warning") {
-                    if allPlugins {
-                        Text("\(warnings.count) unknown Windows plug-ins (features that need them may not work)")
-                    } else {
-                        Text("\(warnings.count) warnings")
-                    }
-                }
-            }
-        } else {
-            ForEach(warnings) { RequirementRow(model: model, requirement: $0) }
-        }
+        hints(warnings, .warning, "\(warnings.count) warnings")
         ForEach(preflight.readyItems) { RequirementRow(model: model, requirement: $0) }
-        let helpers = preflight.optionalHelpers
-        if !helpers.isEmpty {
-            DisclosureGroup {
-                ForEach(helpers) { RequirementRow(model: model, requirement: $0) }
-            } label: {
-                if helpers.count == 1 { Text("1 Windows helper that a Mac doesn't need") } else {
-                    Text("\(helpers.count) Windows helpers that a Mac doesn't need")
-                }
-            }
-            .foregroundStyle(.secondary)
-        }
-        if preflight.checklist.isEmpty && helpers.isEmpty {
+        hints(notes, .optional, "\(notes.count) notes")
+        if preflight.checklist.isEmpty && notes.isEmpty {
             Text("Nothing else is needed.").foregroundStyle(.secondary)
         }
         if !preflight.ok && preflight.canOverride {
@@ -443,6 +418,22 @@ struct RequirementsSection: View {
                 Text("What needs them, such as sound or Steam, won't work in the Mac app.")
             }
             .toggleStyle(.checkbox)
+        }
+    }
+
+    /// One or two are shown as they are, more behind a line that counts them. It says nothing else: every engine has
+    /// hints of its own, and only the converter knows what they are about.
+    @ViewBuilder private func hints(_ items: [PreflightRequirement], _ status: PreflightRequirement.Status,
+                                    _ count: LocalizedStringKey) -> some View {
+        if items.count < 3 {
+            ForEach(items) { RequirementRow(model: model, requirement: $0) }
+        } else {
+            let icon = RequirementRow.icon(for: status)
+            DisclosureGroup {
+                ForEach(items) { RequirementRow(model: model, requirement: $0) }
+            } label: {
+                SymbolRow(symbol: icon.symbol, tint: icon.tint) { Text(count) }
+            }
         }
     }
 
@@ -471,7 +462,7 @@ struct RequirementRow: View {
         case .missing: return ("arrow.down.circle.fill", .orange, "Missing")
         case .unsupported: return ("xmark.octagon.fill", .red, "Not possible")
         case .warning: return ("exclamationmark.triangle.fill", .yellow, "Warning")
-        case .optional: return ("minus.circle", .secondary, "Not needed")
+        case .optional: return ("minus.circle", .secondary, "Note")
         }
     }
 

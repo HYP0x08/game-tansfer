@@ -44,6 +44,10 @@ It shows what the converter answers, so a new backend needs no change here.
 | `can_run: true` and no `blockers` | **Play Now** |
 | `requirements[].action` | its instructions, a button for `url` ("Learn More…" for `kind: tool`, else "Download…"), and one to add the downloaded file when it has `accept_extensions`. `label` is the name of that second one, so it says "use" or "add", not "get" |
 
+- **The checklist**: what blocks first, then the warnings, what is ready, and the notes (`status: optional`). One or two
+  warnings or notes are shown as they are; three and more fold behind "3 warnings" or "3 notes". Those lines only count:
+  they once spoke of Unity's plug-ins and of helpers that a Mac doesn't need, and stood over the silent music and the
+  skipped videos of an RPG Maker game. Nobody opens a line that says "not needed".
 - **Another game** can't be chosen while one is being converted or played, or its saves are being changed
   (`canChooseGame`): the screen, and what is said at the end, would name the wrong one. The menu item, the buttons (also
   **Convert Another Game**) and a dropped file ask that. `setGame` doesn't: starting over goes through it as well. A
