@@ -33,6 +33,9 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 - **Encryption** (`hasEncryptedImages`/`hasEncryptedAudio` in `System.json`): 16 bytes `RPGMV` 00 00 00 00 03 01 00 00
   00 00 00, then the file with its first 16 bytes XORed with `encryptionKey`. Only a note for us, there is nothing to
   do.
+- **Garbled file names** (a .zip from Windows): the names are in `data/*.json` and in the settings of plugins, where
+  texts with quotes are inside texts with quotes (`_texts`). They are put right in the copy:
+  [file-names.md](file-names.md).
 - A copy deployed for web browsers has only the page, with `package.json` inside `www/`. It is converted like the
   others.
 - A `package.json` that people edited may have a byte order mark or a comma too many. `_json` accepts both.

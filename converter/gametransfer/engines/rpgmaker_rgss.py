@@ -13,9 +13,10 @@ import struct
 import subprocess
 import zlib
 from dataclasses import replace
+from functools import lru_cache
 from pathlib import Path
 
-from .. import paths
+from .. import filenames, paths
 from .. import saves as save_folders
 from ..language import translate
 from ..macapp import clone
@@ -42,8 +43,9 @@ RGSS_DLL = re.compile(r"rgss\d+\w*\.dll", re.I)
 FONTS = (".ttf", ".otf", ".ttc")
 SAVE_NAME = re.compile(r".*(save|セーブ|存档|存檔).*\.(rxdata|rvdata2?|sav|save|dat)", re.I)
 
-# Ruby's names for the encodings of Windows' languages
-COUNTRIES = {"cp932": "Windows-31J", "gbk": "GBK", "big5": "Big5", "cp949": "CP949", "cp1252": "Windows-1252"}
+# Ruby's names for the code pages of Windows' languages
+COUNTRIES = {"cp932": "Windows-31J", "gbk": "GBK", "cp950": "CP950", "cp949": "CP949", "cp874": "Windows-874",
+             **{f"cp125{n}": f"Windows-125{n}" for n in range(9)}}
 
 # Settings that a game made for mkxp-z may bring in its own mkxp.json. Paths and the like are ours.
 OWN_SETTINGS = {
@@ -76,6 +78,10 @@ def inspect(source):
         return None
     engine, name, ending, _archive = KINDS[version]
     scripts = scripts or f"Data/Scripts{ending}"
+    code = source.find(scripts)
+    said = lru_cache(None)(lambda: _texts(code) if code else set())
+    encoding = _encoding_of(_start_of(ini), said) if ini else None
+    texts = dict(_sections(_read_ini(ini, encoding))).get("game", {}) if ini else {}
     programs = [p for p in source.programs() if p.stem.lower() == stem.lower()] or source.programs()
     exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else programs[0] if programs else None
     title = texts.get("title", "").strip().strip('"') or None
@@ -85,11 +91,13 @@ def inspect(source):
                 engine_version=library.group(0).upper() if library else None, exe=exe, support="experimental",
                 evidence=evidence)
     game.facts = {"rgss": version, "name": stem, "ini": ini.name if ini else None, "scripts": scripts,
-                  "encoding": COUNTRIES.get(_raw_ini(ini)[1]) if ini else None,
+                  "ini_encoding": encoding,
                   "archive": archive.name if archive else None,
                   "rtp": [texts[key] for key in ("rtp", "rtp1", "rtp2", "rtp3") if texts.get(key)],
                   "for_mkxpz": "mkxp.json" in listed}
-    code = source.find(scripts)
+    game.facts.update(filenames.look(source.folder, said))
+    game.facts["name"] = filenames.right_name(stem, game.facts)  # the engine looks for an archive with this name
+    game.facts["encoding"] = COUNTRIES.get(encoding) or COUNTRIES.get(game.facts["code_page"])
     if code is None and not archive:
         game.problems.append(f"The game's scripts ({scripts}) are missing, and there is no encrypted archive that "
                              "could have them. Choose the complete game folder.")
@@ -110,19 +118,17 @@ def _settings(source, listed):
     return None
 
 
-def _read_ini(path):
-    data, encoding = _raw_ini(path)
-    return data.decode(encoding, "replace")
+def _read_ini(path, encoding=None):
+    data = _start_of(path)
+    return data.decode(encoding or _encoding_of(data), "replace")
 
 
-def _raw_ini(path):
+def _start_of(path):
     try:
         with open(path, "rb") as f:
-            data = f.read(1 << 18)
+            return f.read(1 << 18)
     except OSError:
-        return b"", "utf-8"
-    language = re.search(rb"RGSS\d+([A-Za-z])", data)
-    return data, encoding_of(data, language.group(1).decode().upper() if language else "")
+        return b""
 
 
 def _sections(text):
@@ -138,46 +144,20 @@ def _sections(text):
     return out
 
 
-def encoding_of(data, letter=""):
-    """The encoding of a text file made on some Windows: UTF-8, or the code page of its language, which nothing in the
-    file names. letter: the one at the end of the library's name (RGSS104J: Japanese), when there is one."""
+def _encoding_of(data, said=set):
+    """The encoding of an .ini file: UTF-8, or the code page of the language of its Windows, which nothing in the file
+    names. said(): the texts in the game's data, which are in Unicode; none when they are encrypted."""
     for mark, encoding in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
         if data.startswith(mark):
             return encoding
-    try:
-        data.decode("utf-8")
+    values = [line.split(b"=", 1)[-1].strip() for line in data.splitlines() if not line.isascii()]
+    if filenames.as_utf8(b" ".join(values)) is not None:
         return "utf-8"
-    except UnicodeDecodeError:
-        pass
-    if not re.search(rb"[\x80-\xff]{2}", data):  # single letters with accents between plain ones
-        return "cp1252"
-    if letter == "K":
+    # The last letter of the library's name (RGSS104J) says for which language RPG Maker was made. Only the Korean one
+    # is a proof: many Chinese games were made with the Japanese one, and others with the English one.
+    if re.search(rb"RGSS\d+K", data, re.I):
         return "cp949"
-    best = (0, "cp1252")
-    for encoding, usual in (("gbk", "gb2312"), ("cp932", "shift_jis"), ("big5", "big5")):
-        try:
-            text = data.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-        points = 1 if letter == "J" and encoding == "cp932" else 0
-        for char in filter(lambda c: ord(c) > 127, text):
-            if "\u3041" <= char <= "\u30fe":
-                points += 3 if encoding == "cp932" else 0  # Chinese titles have no kana
-            elif "\uff61" <= char <= "\uff9f":
-                points -= 3  # half-width kana: what Chinese text looks like when it is read as Japanese
-            else:
-                points += 2 if _has(usual, char) else -1
-        if points > best[0]:
-            best = (points, encoding)
-    return best[1]
-
-
-def _has(encoding, char):
-    try:
-        char.encode(encoding)
-        return True
-    except UnicodeEncodeError:
-        return False
+    return filenames.code_page_like(b"\n".join(values), said()) or filenames.likely_code_page(values) or "cp1252"
 
 
 # ---- reading the scripts (only to look for what won't work) ----------------------------------------------------------
@@ -264,6 +244,28 @@ def read_scripts(path):
     return out
 
 
+TEXT = re.compile(rb'"([\x06-\x7f])')  # how Ruby's Marshal writes a text of up to 122 bytes: its length, plus 5
+
+
+def _texts(code):
+    """The texts in the game's data and scripts that have more than a to z. The names of its files are among them.
+    code: the path of its scripts"""
+    out = set()
+    for path in _listing(code.parent):
+        if path.suffix.lower() == code.suffix.lower() and path.is_file():
+            data = path.read_bytes()
+            for found in TEXT.finditer(data):
+                text = data[found.end():found.end() + found[1][0] - 5]
+                if not text.isascii():
+                    out.add(text.decode("utf-8", "ignore"))
+    try:
+        for _name, text in read_scripts(code):
+            out.update(re.findall(r"""["']([^"'\n]*[^\x00-\x7f][^"'\n]*)["']""", text))
+    except (NotReadable, OSError, RecursionError):
+        pass
+    return out
+
+
 CALL = re.compile(r"""Win32API\s*\.\s*new\s*\(?\s*(["'])(.+?)\1\s*,\s*(["'])(\w+)\3""")
 SYSTEM = {"user32", "kernel32", "gdi32", "winmm", "shell32", "advapi32", "msvcrt", "comdlg32", "comctl32", "ole32",
           "wininet", "winhttp", "ws2_32", "wsock32", "ntdll", "imm32", "gdiplus", "msimg32", "dinput8", "xinput1_3",
@@ -329,7 +331,7 @@ def needs(game, config):
         out.append(Need("videos", "Videos", "plugin", "warning",
                         "Some of the game's videos are in a format that can't be played on the Mac and are skipped.",
                         files=media["videos"][:20]))
-    return out
+    return out + filenames.need(facts)
 
 
 def _runtime_need():
@@ -437,6 +439,7 @@ def build(game, runtime, app, ctx):
         app.copy(src, f"Game/{name}")
     for font in _fonts(game):
         app.copy(font, f"Game/Fonts/{font.name}")
+    filenames.put_right(app.contents / "Game", game.facts)
     packages = []
     for name in _rtp_names(game):
         folder = rtp_folder(name, ctx.config)
@@ -552,7 +555,7 @@ def _ini(game):
     lines = ["[Game]", f"Title={game.title}", f"Scripts={game.facts['scripts']}"]
     inside = False
     rest = []
-    for line in _read_ini(path).splitlines() if path else []:
+    for line in _read_ini(path, game.facts["ini_encoding"]).splitlines() if path else []:
         if line.strip().startswith("["):
             inside = line.strip().strip("[]").strip().lower() == "game"
             if inside:
@@ -579,7 +582,10 @@ def boot(game):
         env={"GAME_TRANSFER_TEST": "1"},
         markers=[("running", r"\[game-transfer\] running", "its scripts run and draw the first screen")],
         failures=[  # "Message:": what mkxp-z shows in a window when it has to stop
-            (r"\[game-transfer\] message: Unable to find file|No such file or directory - (Graphics|Audio|Data|Fonts)/",
+            # All names in the standard packages are plain a to z
+            (r" - (Graphics|Audio|Data|Fonts)/.*[^\x00-\x7f]",
+             "it can't find one of its files; the program that unpacked the game may have garbled its name"),
+            (r"\[game-transfer\] message: Unable to find file|No such file .* - (Graphics|Audio|Data|Fonts)/[\x00-\x7f]*$",
              "it can't find one of its files; it may need RPG Maker's standard package (RTP)"),
             (r"^Message: Script '", "one of its scripts stopped with an error"),
             (r"\[game-transfer\] error", "its save folder can't be used"),
@@ -604,12 +610,19 @@ def run(game, runtime, saves_folder, work):
         (ours / name).write_bytes(data)
     for font in _fonts(game):
         clone(font, start / "Fonts" / font.name)
-    places = [str(game.folder / game.facts["archive"])] if game.facts["archive"] else []
-    places.append(str(game.folder))
+    folder = game.folder
+    if filenames.wrong(game.facts):
+        folder = Path(work) / "game"
+        for src, name in _own_files(game):
+            clone(src, folder / name)
+        filenames.put_right(folder, game.facts)
+    archive = game.facts["archive"]
+    places = [str(folder / filenames.right_name(archive, game.facts))] if archive else []
+    places.append(str(folder))
     places += [str(folder) for folder in (rtp_folder(name, load_config()) for name in _rtp_names(game)) if folder]
     own = [str(game.folder / name) for name in _own_preloads(game)]
     (start / "mkxp.json").write_text(
-        _config(game, saves_folder, str(ours), own, str(Path(runtime).parent / "stdlib"), places, game.folder),
+        _config(game, saves_folder, str(ours), own, str(Path(runtime).parent / "stdlib"), places, folder),
         encoding="utf-8")
     (start / f"{game.facts['name']}.ini").write_text(_ini(game), encoding="utf-8")
     # When Game Transfer was downloaded, its files have macOS's mark for that, the copy has it too, and macOS may refuse

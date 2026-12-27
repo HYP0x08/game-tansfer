@@ -16,8 +16,10 @@ import tempfile
 from dataclasses import replace
 from pathlib import Path
 
+from .. import filenames
 from .. import saves as save_folders
 from ..language import translate
+from ..macapp import clone
 from ..model import BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError
 from ..paths import runtimes_dir
 from ..pe import opened
@@ -156,11 +158,24 @@ def _game(source, root, manifest, page, core, system):
     game.facts = {"page": page, "window": [window.get("width"), window.get("height")],
                   "encrypted": bool(system.get("hasEncryptedImages") or system.get("hasEncryptedAudio")),
                   "runtime_here": any(_has(root, name) for name in RUNTIME_SIGNS),
-                  "windows_switches": manifest.get("chromium-args")}
+                  "windows_switches": manifest.get("chromium-args"),
+                  **filenames.look(root, lambda: _texts(root / web))}
     if any("evalNWBin" in _text(root / web / name, 1 << 18) for name in (posixpath.basename(page), "js/main.js")):
         game.problems.append("The game's program code was compiled for one exact Windows version of NW.js. No Mac version "
                              "can run it.")
     return game
+
+
+def _texts(web):
+    """The texts in the game's data, settings and scripts that have more than a to z. The names of its files are among
+    them. (Plugins keep texts with quotes in texts with quotes: "[\\"...\\"]".)"""
+    for top, _folders, names in os.walk(web):
+        for name in names:
+            if name.lower().endswith((".json", ".js", ".html", ".css")):
+                for quote in (b'"', b"'") if not name.lower().endswith(".json") else (b'"',):
+                    for text in Path(top, name).read_bytes().split(quote):
+                        if not text.isascii() and len(text) < 500:
+                            yield text.rstrip(b"\\").decode("utf-8", "ignore")
 
 
 def _program(source, root):
@@ -217,7 +232,7 @@ def needs(game, config):
         out.append(Need("aac", "MP4 files", "plugin", "warning",
                         "The game has MP4 videos or sounds. Most of these have AAC sound, which NW.js can't play: they "
                         "will be skipped.", files=skipped[:20]))
-    return out
+    return out + filenames.need(game.facts)
 
 
 def _mp4_only(game):
@@ -315,6 +330,7 @@ def build(game, runtime, app, ctx):
     for i, (src, name) in enumerate(files):
         ctx.stage("Copying the game", i / len(files))
         app.copy(src, target / name)
+    filenames.put_right(target, game.facts)
     app.write(target / "package.json", _manifest(game, _profile(game), save_folders.default_folder(game)))
     for name, script in _scripts():
         app.write(target / OURS / name, script)
@@ -426,11 +442,13 @@ def _quiet(game, spec):
 
 
 def run(game, runtime, saves_folder, work):
-    """A folder with links to the game's files and our package.json: nothing is copied, nothing written to the game."""
+    """A folder with links to the game's files and our package.json: nothing is written to the game, and nothing copied
+    unless its files need other names."""
     work = Path(work)
     for src, name in _own_files(game):
         (work / name).parent.mkdir(parents=True, exist_ok=True)
-        (work / name).symlink_to(src)
+        (clone if filenames.wrong(game.facts) else os.symlink)(src, work / name)
+    filenames.put_right(work, game.facts)
     (work / OURS).mkdir()
     for name, script in _scripts():
         (work / OURS / name).write_text(script, encoding="utf-8")

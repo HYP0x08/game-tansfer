@@ -369,6 +369,32 @@ class AppTests(RuntimeCase):
         shutil.rmtree(work)  # as the pipeline does afterwards
         self.assertEqual(snapshot(folder), before)
 
+    def test_garbled_names(self):
+        """A program for unpacking has read the file names in a wrong code page. A map names the picture, a plugin's
+        settings the music, and a script the face."""
+        files = {"www/img/pictures/霧.rpgmvp": "fog", "www/audio/bgm/カモメ.rpgmvo": "gulls", "www/img/faces/灯台守.rpgmvp": "face"}
+        for name, change in (("garbled", lambda name: name.encode("cp932").decode("mac_roman")), ("right", str)):
+            folder = mv_game(self.tmp / name, **{
+                "www/data/Map001.json": {"events": [{"code": 231, "parameters": [1, "霧", 0]}]},
+                "www/js/plugins.js": r'var $plugins = [{"parameters": {"List": "[\"{\\\"Name\\\":\\\"カモメ\\\"}\"]"}}];',
+                "www/js/plugins/a.js": "load('img/faces/灯台守.png');",
+                **{"/".join(map(change, path.split("/"))): data for path, data in files.items()}})
+            before, work = snapshot(folder), self.tmp / f"work {name}"
+            work.mkdir()
+            self.assertLessEqual({"霧", "カモメ", "img/faces/灯台守.png"}, set(mv._texts(folder / "www")))
+            game = detect.identify(folder)[0]
+            self.assertEqual("names" in [need.id for need in mv.needs(game, {})], name == "garbled")
+            app = self.build(game)
+            mv.run(game, self.tmp / "nwjs.app", self.tmp / "my saves", work)
+            for place in (app / "Resources/app.nw", work):
+                self.assertEqual({path: (place / path).read_text() for path in files}, files, name)
+            self.assertEqual(snapshot(folder), before)
+            shutil.rmtree(self.tmp / "out")
+        folder = put(self.tmp / "紙の船".encode("cp932").decode("mac_roman"), {  # a game without a title
+            "index.html": "", "js/rpg_core.js": "", "data/Map001.json": ["霧"],
+            f"img/pictures/{'霧'.encode('cp932').decode('mac_roman')}.png": ""})
+        self.assertEqual(detect.identify(folder)[0].title, "紙の船")
+
     def test_saves_that_came_with_the_game(self):
         game = self.game(**{"save/file1.rpgsave": "the other one", "save/file7.rpgsave": "seven", "www/save/sub/x": ""})
         spec = mv.saves(game)

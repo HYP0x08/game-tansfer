@@ -33,8 +33,9 @@ is a free rebuild of that library for other systems, with a Ruby of its own (3.1
 
 - **`Game.ini`** has the section `[Game]` with `Library`, `Scripts`, `Title`, `RTP`. It is named like the program, so a
   renamed `Hero.exe` has a `Hero.ini` and a `Hero.rgss3a`. The text is in the code page of the maker's Windows, and
-  nothing says which: `encoding_of()` takes UTF-8 when it is valid, then looks at the letter of the library (`RGSS104J`:
-  Japanese), then counts which code page gives common characters. UTF-16 and byte order marks occur.
+  nothing says which: `_encoding_of()` takes UTF-8 when it is valid, then the code page in which the title has the same
+  letters as the game's own texts, and for encrypted games the likeliest one ([file-names.md](file-names.md)). UTF-16
+  and byte order marks occur.
 - **`Data/Scripts.*`** is Ruby's Marshal format 4.8: an array of `[number, name, source code packed with zlib]`.
   `marshal()` reads only arrays, numbers and texts and refuses all else. Nothing from a game is ever evaluated by us.
 - **Encrypted archives** hold `Data` and `Graphics`. mkxp-z opens them itself, as RGSS does, so they stay as they are

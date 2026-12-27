@@ -40,6 +40,9 @@ The program's name, else the title, else the folder's name: the first one that s
 ([saves.md](saves.md)) uses the same rule, but begins with the title. So two games whose makers never gave them a title
 don't share a save folder.
 
+A program that unpacked the game may have garbled these names. Then the right one counts, or none, if that can't be
+found out: [file-names.md](file-names.md).
+
 ## Recognised, but there is no backend yet
 
 `detect.SIGNS`: GameMaker, Ren'Py, KiriKiri, Wolf RPG Editor, SRPG Studio, NScripter, Unreal, LÖVE, XNA/MonoGame/FNA,

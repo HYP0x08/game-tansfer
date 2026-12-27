@@ -19,7 +19,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures
-from gametransfer import boot, convert, detect, macapp, pipeline, saves
+from gametransfer import boot, convert, detect, filenames, macapp, pipeline, saves
 from gametransfer.engines import rpgmaker_2k as rm
 from gametransfer.language import translate
 from gametransfer.model import InputError, Source, ToolError, TransferError
@@ -418,7 +418,7 @@ class FileNameTests(Base):
         def finder(name):
             raw = name.encode("cp950")
             try:
-                return rm._lossy(raw).decode("gb2312")
+                return filenames.lossy(raw).decode("gb2312")
             except UnicodeDecodeError:
                 return numbers(raw)
         self.assertEqual([finder(name) for name in ("標題", "開場", "系統")], ["夹媚", "洱初", "\\250t\\262\\316"])
@@ -455,7 +455,7 @@ class FileNameTests(Base):
     def test_a_name_leads_to_no_other_folder(self):
         """Finder writes numbers only for bytes from 128 up. A crafted archive could have them for a slash."""
         for name in (r"\212\212\057..\057..\057evil", r"\212\212\000evil"):
-            right = rm._right_name(name, {"code_page": "cp932", "names_read_as": "cp932", "settled": {}})
+            right = filenames.right_name(name, {"code_page": "cp932", "names_read_as": "cp932", "settled": {}})
             self.assertNotRegex(right, "[/\0]")
 
     def test_translated_games(self):

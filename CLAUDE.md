@@ -36,6 +36,7 @@ Godot, RPG Maker, Unity. Requirements and goals: [README.md](README.md) (Chinese
 | touch the pipeline or write a backend | [docs/architecture.md](docs/architecture.md): the contract every engine follows |
 | touch commands, events, JSON or the app's calls | [docs/app-protocol.md](docs/app-protocol.md) |
 | touch recognition | [docs/engine-detection.md](docs/engine-detection.md) |
+| touch file names or texts in other code pages | [docs/file-names.md](docs/file-names.md) |
 | touch bundles, signing or the test start | [docs/mac-app.md](docs/mac-app.md) |
 | touch saves | [docs/saves.md](docs/saves.md) |
 | work on RPG Maker MV/MZ | [docs/rpgmaker-mv-mz.md](docs/rpgmaker-mv-mz.md) |

@@ -11,6 +11,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import unicodedata
 import unittest
 import zlib
 from pathlib import Path
@@ -160,6 +161,21 @@ class Games(unittest.TestCase):
     def contents(self, folder):
         return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
+    def garbled(self, name, packed=False, change=lambda name: name.encode("cp932").decode("mac_roman"), code="",
+                picture=b"fog", music=b"gulls"):
+        """A game whose file names a program for unpacking has read in a wrong code page. Its data names the picture, a
+        script the music, and the program has the title as its name."""
+        folder = self.game(3, name, b"", packed=packed, Main=code + "\nMUSIC = 'Audio/BGM/カモメ'", files={} if packed else {
+            "Data/Map001.rvdata2": dump(["霧", 5, [b"title", "もう誰もいない。"]])})
+        for path, data in (("Graphics/Pictures/霧.png", picture), ("Audio/BGM/カモメ.mid", music)):
+            path = folder / "/".join(map(change, path.split("/")))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (folder / "Game.ini").write_bytes(ini(3, "Game").encode())
+        for path in folder.glob("Game.*"):  # the archive has to be called like the program
+            path.rename(folder / f"{change('灯台守')}{path.suffix}")
+        return folder
+
 
 # ---- recognising -------------------------------------------------------------------------------------------------------
 class RecogniseTests(Games):
@@ -176,12 +192,30 @@ class RecogniseTests(Games):
     def test_title_in_every_encoding(self):
         for title, encoding, letter in (("勇者の試験", "utf-8", ""), ("勇者の試験", "utf-8-sig", ""),
                                         ("勇者の試験", "cp932", "J"), ("冒険の書", "cp932", ""), ("女王の塔", "cp932", ""),
-                                        ("冒险与剑", "gbk", "E"), ("女王的游戏", "gbk", ""), ("勇者鬥惡龍", "big5", ""),
+                                        ("冒险与剑", "gbk", "E"), ("女王的游戏", "gbk", ""), ("靈界郵差", "big5", ""),
                                         ("Überraschung", "cp1252", ""), ("용사의 모험", "cp949", "K"),
-                                        ("勇者の試験", "utf-16", "")):
+                                        ("勇者の試験", "utf-16", ""),
+                                        # The letter says for which language RPG Maker was made, not the game: many
+                                        # Chinese ones were made with the Japanese one
+                                        ("カモメ", "cp932", "E"), ("霧", "cp932", "J"), ("紙の船", "cp932", ""),
+                                        ("纸船", "gbk", "J"), ("学校", "gbk", "J"), ("學校", "cp950", "J"),
+                                        ("안개 등대", "cp949", ""), ("찔레꽃", "cp949", "K"),
+                                        ("A Canção", "cp1252", "E"), ("Süße Nüsse", "cp1252", ""),
+                                        ("Синий маяк", "cp1251", "E"), ("Тень", "cp1251", "")):
             text = ini(1, title).replace("104E", "104" + letter)
             path = self.game(1, f"{title} {encoding}", text.encode(encoding))
             self.assertEqual(self.identify(path).title, title, encoding)
+
+    def test_the_games_own_texts_tell_its_language(self):
+        for title, encoding, text in (("Żółty latawiec", "cp1250", "Dokąd lecą żółte ptaki?"),
+                                      ("Küçük ışık", "cp1254", "Çok küçük bir ışık."), ("側邊", "cp950", "從側邊進去。")):
+            for version in KINDS:
+                folder = self.game(version, f"{title} {version}", ini(version, title).encode(encoding),
+                                   {f"Data/Map001.{KINDS[version][1]}": dump([1, ["x", text]])})
+                self.assertEqual(self.identify(folder).title, title)
+                self.assertEqual((self.identify(folder).facts["encoding"] or "")[-4:], encoding[-4:].replace("p", "P"))
+            folder = self.game(1, title, ini(1, title).encode(encoding), Main=f"# {text}\nprint '{text}'")
+            self.assertEqual(self.identify(folder).title, title)
 
     def test_odd_settings_files(self):
         for name, text in (("no line at the end", "[Game]\nLibrary=RGSS301.dll\nTitle=A Game"),
@@ -393,6 +427,44 @@ class BuildTests(Games):
             settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
             self.assertEqual((settings["windowTitle"], settings["gameTransfer"]["encoding"]), (title, name))
 
+    def names(self, folder):
+        return {unicodedata.normalize("NFC", name) for name in self.contents(folder)}
+
+    def test_garbled_names(self):
+        folder = self.garbled("game")
+        before = self.contents(folder)
+        game = self.identify(folder)
+        self.assertEqual((game.app_name, game.facts["encoding"]), ("灯台守", "Windows-31J"))
+        self.assertEqual({need.id: need.status for need in rgss.needs(game, {})}.get("names"), "optional")
+        app = self.convert(folder)
+        self.assertEqual(self.names(app / "Contents/Game"), {
+            "Audio/BGM/カモメ.mid", "Graphics/Pictures/霧.png", "Data/Map001.rvdata2", "Data/Scripts.rvdata2", "mkxp.json",
+            "灯台守.ini"})
+        self.assertEqual(self.contents(folder), before)
+
+    def test_garbled_names_in_an_encrypted_game(self):
+        """There is nothing to compare them with. These are too few to be sure, so the app has both names."""
+        folder = self.garbled("game", packed=True)
+        self.assertEqual({need.id: need.status for need in rgss.needs(self.identify(folder), {})}["names"], "warning")
+        names = self.names(self.convert(folder) / "Contents/Game")
+        self.assertLessEqual({"Audio/BGM/カモメ.mid", "Graphics/Pictures/霧.png", "灯台守.rgss3a", "灯台守.ini"}, names)
+        self.assertLessEqual({name for name in self.names(folder) if name.startswith(("Audio", "Graphics"))}, names)
+
+    def test_playing_with_garbled_names(self):
+        for name, options in (("open", {}), ("encrypted", {"packed": True}), ("right", {"change": str})):
+            folder, work = self.garbled(name, **options), self.temp / f"work {name}"
+            work.mkdir()
+            before = self.contents(folder)
+            started = rgss.run(self.identify(folder), self.engine, self.temp / "saves", work)
+            settings = json.loads((Path(started.argv[0]).parents[1] / "Game/mkxp.json").read_text(encoding="utf-8"))
+            place = Path(settings["gameTransfer"]["game"])
+            self.assertEqual(place == folder, name == "right")  # clones are only needed for other names
+            self.assertEqual((settings["RTP"], settings["execName"]), (
+                [str(place / "灯台守.rgss3a")] * (name == "encrypted") + [str(place)], "灯台守"))
+            self.assertTrue((place / "灯台守.rgss3a").is_file() or name != "encrypted")
+            self.assertLessEqual({"Audio/BGM/カモメ.mid", "Graphics/Pictures/霧.png"}, self.names(place))
+            self.assertEqual(self.contents(folder), before)
+
     def test_one_folder_for_the_saves(self):
         """The app, our scripts, the engine and playing without an app: all have the same one, whatever the title is."""
         for title, name in (("Quest Ver1.02", "Hero"), ("Game", "Start"), ("a/b: c?", "Game")):
@@ -476,6 +548,7 @@ class BuildTests(Games):
                              ("fluidsynth: error: Not a SoundFont file", None),
                              ("[game-transfer] message: Unable to find file Graphics/Titles/001.", "standard package"),
                              ("{0003}:9:in `new': No such file or directory - Graphics/x (Errno::ENOENT)", "standard package"),
+                             ("in `play': No such file or directory - Audio/BGM/霧 (Errno::ENOENT)", "garbled its name"),
                              ("Message: Script 'Main' line 3: NameError occurred.", "stopped with an error"),
                              ("Message: Unable to load scripts from 'Data/Scripts.rxdata'", "can't be read")):
             watcher.failed.clear()
@@ -975,6 +1048,21 @@ class EngineTests(Games):
                 (self.home / f"Library/Application Support/Game Transfer/Saves/{title}/mkxp.json").write_text(
                     '{"smoothScaling": 3}', encoding="utf-8")
             self.assertEqual(self.contents(folder), before)
+
+    def test_garbled_names(self):
+        code = '''Audio.bgm_play("Audio/BGM/カモメ", 80, 100)
+fog = Sprite.new
+fog.bitmap = Bitmap.new("Graphics/Pictures/霧")
+$stderr.puts "game: #{fog.bitmap.width}"
+rgss_main { (ENV["FRAMES"] || 99999).to_i.times { Graphics.update } }'''
+        for packed in (False, True):
+            folder = self.garbled(f"packed {packed}", packed, code=code, picture=png(64), music=MIDI)
+            check = convert.convert(folder, self.temp / f"out {packed}", test="quiet")["checks"]["boot"]
+            self.assertEqual(check["state"], "passed", check)
+            self.assertIn("game: 64", Path(check["console"]).read_text(encoding="utf-8", errors="replace"))
+            with mock.patch.dict(os.environ, FRAMES="30"), mock.patch.object(rgss, "run", self.unseen):
+                _code, lines, _seconds = run.play(folder, limit=30)
+            self.assertIn("game: 64", [line.strip() for line in lines])
 
     def test_a_script_with_an_error(self):
         report = convert.convert(self.game(3, Main="rgss_main { nothing_like_this }"), self.temp / "out", test="quiet")

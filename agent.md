@@ -70,8 +70,6 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   at the start of every game, because its libiconv doesn't know `utf-8-mac`. We build a pinned commit.
 - **Build options can vanish without an error.** ANGLE was missing from a build that had "succeeded"; one line of the
   summary said so. The script now checks the finished program.
-- **`Game.ini` has no fixed code page.** The same bytes are a Japanese or a Chinese title. The library's name, then the
-  frequency of characters decide.
 - **One line of Ruby 1.8 (`when 1:`) stops the whole game** in today's Ruby. Only scripts that don't compile are
   changed, and only in memory.
 
@@ -79,22 +77,36 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
 
 More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
 
-- **Garbled file names are the normal case for old games from East Asia**, and each program that unpacks garbles them in
-  another way. Don't guess: the right names are in the game's data. Turn a name back into bytes in every code page and
-  look which of them the data has.
-- **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
 - **EasyRPG takes a game with an English menu for a Western one**, although everybody in it speaks Japanese: it looks
   only at the menu's words and at file names. Then all dialogue is unreadable. Read what people say, and pass
   `--encoding`.
-- **Dots and quotes don't tell the language.** `……` and `「` have the same bytes in the Chinese and the Korean code page,
-  and in Russian texts dashes and quotes aren't letters. Counting them made most Korean and Russian dialogues Chinese.
-  Test such rules with real sentences, not with lists of words.
 - **EasyRPG saves its command-line options as the player's settings.** Pass nothing about window, sound or keys.
 - **EasyRPG writes to `~/.config/EasyRPG` even for `--help`.** Never call it without an isolated home folder.
 - **After showing an error EasyRPG ignores SIGTERM.** Only SIGKILL ends it.
 - **Games name hundreds of files of the standard package that they never use.** A missing file is no proof that a game
   needs the package.
 - **MIDI music goes past SDL**, straight to macOS. Silence needs both SDL's dummy driver and `--no-audio`.
+
+## File names and code pages
+
+More in `docs/file-names.md`.
+
+- **Garbled file names are the normal case for old games from East Asia**, for every RPG Maker, and each program that
+  unpacks garbles them in another way. Don't guess when it can be proven: the right names are in the game's data. Turn a
+  name back into bytes in every code page and look which of them the data has.
+- **An encrypted game has nothing to compare with.** When the names alone aren't enough, give the files both names. A
+  clone takes no space, and a wrong name that nobody asks for does no harm.
+- **On a Mac in Chinese the garbled names are plain ASCII**: `\203^\203C`. A rule that looks for odd letters misses them.
+- **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
+- **The same bytes are a title in several languages.** The letter in the library's name (`RGSS104J.dll`) is no proof:
+  most Chinese games for RPG Maker XP were made with the Japanese one. Everyday characters tell the languages apart,
+  and better still the letters in the game's own texts.
+- **Korean looks like everyday Chinese**: the same bytes. Only a list of common syllables tells them apart.
+- **Dots and quotes don't tell the language.** `……` and `「` have the same bytes in the Chinese and the Korean code page,
+  and in Russian texts dashes and quotes aren't letters. Counting them made most Korean and Russian dialogues Chinese.
+- **Test such rules with thousands of real words and sentences in every language**, also those that are fine as they
+  are. macOS's own `.strings` files have them. Every rule that was made up while looking at ten examples was wrong
+  somewhere else.
 
 ## Mac apps
 

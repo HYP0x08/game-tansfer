@@ -12,7 +12,7 @@ from fnmatch import fnmatchcase
 from itertools import islice
 from pathlib import Path
 
-from . import engines
+from . import engines, filenames
 from .language import remember
 from .model import Game, InputError, Source, plain_name, plain_text
 from .pe import is_old, opened
@@ -45,8 +45,10 @@ def generic(name):
 
 
 def app_name(game):
-    """The .app's name: the program's own name when it says something, else the title, else the folder's."""
-    for name in (game.exe.stem if game.exe else "", game.title, game.folder.name):
+    """The .app's name: the program's own name when it says something, else the title, else the folder's. When the
+    program that unpacked the game has garbled a name, the right one counts, or nothing when that can't be found out."""
+    own, folder = (filenames.readable(name, game.facts) for name in (game.exe.stem if game.exe else "", game.folder.name))
+    for name in (own, game.title, folder):
         if not generic(name):
             return plain_name(name)
     return plain_name(game.title or game.folder.name)
@@ -83,7 +85,9 @@ def identify(path):
             raise InputError("This folder has too many folders to look through. Choose the game's own "
                              "folder.") from None
     game, backend = found
-    game.title = plain_text(game.title) or game.folder.name
+    game.title = plain_text(game.title)
+    if game.title in ("", game.folder.name):
+        game.title = filenames.readable(game.folder.name, game.facts) or game.folder.name
     game.app_name = plain_name(game.app_name) if game.app_name else app_name(game)
     remember(game.title, game.app_name, game.folder, game.exe)
     return game, backend

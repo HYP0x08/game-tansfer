@@ -5,10 +5,8 @@ Player.app with the game in Contents/Resources/game. Its program is a small shel
 player learns the folder for the saves only from its command line, and an app that is opened in Finder gets no
 arguments. docs/rpgmaker-2000-2003.md has the details, the evidence and the pitfalls.
 """
-import codecs
 import glob
 import lzma
-import os
 import posixpath
 import re
 import shlex
@@ -16,12 +14,12 @@ import shutil
 import struct
 import subprocess
 import tempfile
-import unicodedata
 import zipfile
 from dataclasses import replace
 from pathlib import Path
 
-from .. import macapp, macho, saves as save_folders
+from .. import filenames, macapp, macho, saves as save_folders
+from ..filenames import EAST_ASIA, GARBLED, PAIR, likely_code_page, lossy, plain, right_name
 from ..language import translate
 from ..model import (Action, BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError,
                      reason)
@@ -57,12 +55,9 @@ JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx"}
 SAVE = re.compile(r"save\d+\.(lsd|dyn)|save\.lgs", re.I)
 DYNRPG = {"dyntextplugin", "kazeparticles", "particleeffects", "dynparams", "game_clock"}  # the player replaces these
 
-# Code pages of Windows: Python's name and the player's. The first ones win when a name fits several.
+# Code pages of Windows: Python's name (filenames.CODE_PAGES) and the player's
 CODE_PAGES = {"cp932": "ibm-943_P15A-2003", "gbk": "windows-936-2000", "cp950": "Big5", "cp949": "windows-949-2000",
               "cp1252": "ibm-5348_P100-1997", "cp1250": "ibm-5346_P100-1998", "cp1251": "ibm-5347_P100-1998"}
-EAST_ASIA = ("cp932", "gbk", "cp950", "cp949")
-# What programs in Western countries, and in Central and Eastern Europe, take the names in an old archive for
-GARBLED = ("mac_roman", "cp437", "latin-1", "cp850", "cp852", "cp866")
 
 SETTINGS = """[Video]
 Fullscreen=0
@@ -207,11 +202,6 @@ def _names(database, tree, maps, maker):
     return found
 
 
-def _plain(name):
-    """A file name as the player compares it: without regard to case and to different forms of the same character."""
-    return unicodedata.normalize("NFKC", name).casefold().rstrip(" .")
-
-
 def _files(folder):
     """{folder in lower case: names of its files without extension}"""
     return {name.lower(): [Path(file).stem for file in Source.names(folder / name)]
@@ -221,53 +211,14 @@ def _files(folder):
 def _has(have, folder, name):
     """Is the file there? A few games name files of another folder: "../Picture/Night" in Battle."""
     place, _, name = posixpath.normpath(f"{folder}/{name}").rpartition("/")
-    return _plain(name) in have.get(place.lower(), ())
+    return plain(name) in have.get(place.lower(), ())
 
 
 # ---- which code page -------------------------------------------------------------------------------------------------
-PAIR = re.compile(rb"[\x81-\xfe][\x40-\x7e\x80-\xfe]")  # one character in the code pages of East Asia
-LATIN = re.compile(rb"[A-Za-z]")
-# A word in cp1251: ДОМ, Дом or дом, but not доМ or ДОм; and the quotes, dashes and the like there
-RUSSIAN = re.compile(rb"(?<![\xa8\xb8\xc0-\xff])(?:[\xa8\xc0-\xdf]+|[\xa8\xc0-\xdf]?[\xb8\xe0-\xff]+)"
-                     rb"(?![\xa8\xb8\xc0-\xff])")
-RUSSIAN_MARKS = {0x85, *range(0x91, 0x95), 0x96, 0x97, 0xA0, 0xA9, 0xAB, 0xAE, 0xB0, 0xB9, 0xBB}
 ENOUGH = 500  # texts of the game that are looked at to find out its code page
-SURE = 50  # characters of East Asia that _likely() needs. With 30 it was never wrong in the measurements
+SURE = 50  # characters of East Asia that likely_code_page() needs. With 30 it was never wrong in the measurements
 # The commands of an event that say something: number 10110 or 20110 (the next line), depth, length of the text
 SPOKEN = re.compile(rb"(?:\xce\x7e|\x81\x9d\x0e)[\x00-\x7f]([\x01-\x7f])")
-NUMBERS = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a byte that is no text for it: 128 and up
-# Characters that only Apple's code pages for East Asia have, and the bytes that they were read from
-APPLE = {"\xa0": b"\xa0", "©": b"\xfd", "™": b"\xfe", "\uf880": b"\x81", "\uf881": b"\x82", "—": b"\x81\x5c",
-         "〜": b"\xa1\xab"}
-
-
-def _likely(texts):
-    """The code page that texts in an unknown one are most likely in; None when hardly any has more than a to z.
-    Two-byte characters start with other values in each of them. English ones among them (N° 5) are left out."""
-    found = [text for text in texts if not text.isascii()]
-    raw = b" ".join(text for text in found if _high(text) >= max(2, len(LATIN.findall(PAIR.sub(b"", text)))))
-    if not raw or 2 * _high(raw) < _high(b"".join(found)):
-        return None
-    letters, enough = sum(map(len, RUSSIAN.findall(raw))), 0.9 if len(raw) < 100 else 0.8  # Ukrainian has a few more
-    if letters > enough * sum(byte > 127 and byte not in RUSSIAN_MARKS for byte in raw):
-        return "cp1251"
-    # Dots, quotes and the like are at the same place in the Chinese and the Korean one
-    pairs = PAIR.findall(raw)
-    pairs = [pair for pair in pairs if not 0xA1 <= pair[0] <= 0xA3] or pairs
-
-    def share(test):
-        return sum(map(test, pairs)) / len(pairs) if pairs else 0
-    if share(lambda pair: pair[0] < 0xA0) > 0.3:
-        return "cp932"
-    if share(lambda pair: pair[1] < 0x80) > 0.1:
-        return "cp950"
-    return "cp949" if share(lambda pair: 0xB0 <= pair[0] <= 0xC8 and pair[1] > 0xA0) > 0.9 else "gbk"
-
-
-def _high(text):
-    return sum(byte > 127 for byte in text)
-
-
 def _texts(data):
     """The texts in a part of the game's data that have more than a to z: each comes after its own length."""
     found = set()
@@ -295,11 +246,11 @@ def _code_page(said, files, texts, names):
     Old archives have file names as bytes, and don't say in which code page. The same bytes are in the game's data. So
     the code page in which a file's name gives these bytes is the one in which the unpacking program read them; when the
     game's texts are in another one, the names are garbled."""
-    by_texts, count = _likely(texts), len(PAIR.findall(b" ".join(texts)))
+    by_texts, count = likely_code_page(texts), len(PAIR.findall(b" ".join(texts)))
     some = by_texts and count >= 10
-    likely = by_texts if some else _likely([*texts, *(name for _folder, name in names)])
-    wanted = {form.lower() for text in said for form in (text, _lossy(text))}
-    hits = {codec: sum(any(raw.lower() in wanted for raw in _bytes(name, codec)) for name in files)
+    likely = by_texts if some else likely_code_page([*texts, *(name for _folder, name in names)])
+    wanted = {form.lower() for text in said for form in (text, lossy(text))}
+    hits = {codec: sum(any(raw.lower() in wanted for raw in filenames.as_bytes(name, codec)) for name in files)
             for codec in sorted([*CODE_PAGES, *GARBLED], key=lambda codec: codec != likely)}
     best = max(hits, key=hits.get)
     if not hits[best]:
@@ -307,86 +258,6 @@ def _code_page(said, files, texts, names):
     if best in GARBLED or some or likely == "cp932":  # the one that can't be taken for another
         return likely or "cp1252", best, True
     return best, best, True
-
-
-def _apples(error):
-    """For str.encode(): what to do with a character that the code page doesn't have."""
-    char = error.object[error.start]
-    if char in APPLE:
-        return APPLE[char], error.start + 1
-    if "\x80" <= char <= "\x9f":  # what some programs make of a byte that has no character in the code page
-        return bytes([ord(char)]), error.start + 1
-    raise error
-
-
-codecs.register_error("gametransfer.apple", _apples)
-
-
-def _bytes(name, codec):
-    """The bytes that a file's name can have had in its archive, if a program read them in this code page. Finder makes
-    two exceptions. A name that happens to be valid UTF-8 is read as that: 系统 in a Chinese archive becomes ϵͳ. And one
-    that is no text in the code page of the Mac's language gets numbers for its letters: \\203^\\203C."""
-    name, attempts, found = unicodedata.normalize("NFC", name), [codec], []
-    if re.search(r"\\[23][0-7][0-7]", name):
-        attempts, name = ["latin-1"], NUMBERS.sub(lambda m: "\\" if m[1] == "\\" else chr(int(m[1], 8)), name)
-    elif not "\u0800" <= max(name) <= "\uffff":  # one or two characters of East Asia, read as one of UTF-8
-        attempts.append("utf-8")
-    for attempt in attempts:
-        try:
-            found.append(name.encode(attempt, "gametransfer.apple"))
-        except UnicodeEncodeError:
-            continue
-    return found
-
-
-def _lossy(raw):
-    """What Finder on a Mac in Simplified Chinese reads instead of another country's text: 標題 from Taiwan becomes 夹媚,
-    because it sets the highest bit in the second byte of each character."""
-    return PAIR.sub(lambda pair: bytes([pair[0][0], pair[0][1] | 128]), raw)
-
-
-def _settle(said, files, facts):
-    """{name: right name} of the files whose names alone don't tell it, because they have lost something (_lossy) or
-    could be two (危 in GBK has the same bytes as Σ in UTF-8). The one that is in the game's data is right."""
-    read_as, out = facts["names_read_as"], {}
-    lossy = {_lossy(text): text for text in said} if read_as == "gbk" else {}
-    for name in files:
-        raws = _bytes(name, read_as)
-        for raw in [raw for raw in raws if raw in said] or [lossy[raw] for raw in raws if raw in lossy]:
-            try:
-                right = raw.decode(facts["code_page"])
-            except UnicodeDecodeError:
-                continue
-            if _plain(right) != _plain(_right_name(name, facts)):
-                out[name] = right
-            break
-    return out
-
-
-def _right_name(name, facts):
-    """The name that a file has on a Windows PC of the game's language, which is the one that the player looks for."""
-    for stem, kind in ((name, ""), os.path.splitext(name)):
-        if stem in facts["settled"]:
-            return facts["settled"][stem] + kind
-    for raw in _bytes(name, facts["names_read_as"]) if facts["code_page"] and name else ():
-        try:
-            right = raw.decode(facts["code_page"])
-        except UnicodeDecodeError:
-            continue
-        return right if _plain(right) != _plain(name) else name
-    return name
-
-
-def _title(raw, codec):
-    for attempt in ("utf-8-sig", codec or "cp1252", "cp1252"):
-        try:
-            title = raw.decode(attempt)
-        except UnicodeDecodeError:
-            continue
-        # In a game from East Asia a word that is Greek or the like as UTF-8 is none: 学校 has the same bytes as ѧУ
-        if attempt != "utf-8-sig" or codec not in EAST_ASIA or title.isascii() or max(title) >= "\u0800":
-            return title
-    return raw.decode(codec or "cp1252", "replace")
 
 
 # ---- recognising -----------------------------------------------------------------------------------------------------
@@ -408,7 +279,7 @@ def inspect(source):
     else:
         return None
     title = _setup(source.find("RPG_RT.ini")).get("gametitle", b"")
-    return Game(engine=ID, engine_name=NAME, title=_title(title, _likely([title])) or source.folder.name,
+    return Game(engine=ID, engine_name=NAME, title=filenames.title(title, likely_code_page([title])) or source.folder.name,
                 folder=source.folder, exe=_program(source), support="experimental", problems=[why],
                 evidence=[f"it has {(encrypted or database or tree or exe).name}"])
 
@@ -423,7 +294,7 @@ def _game(source, database, tree):
         game.problems.append("The game's database (RPG_RT.ldb or RPG_RT.lmt) is damaged or encrypted.")
     except OSError as exc:
         game.problems.append(f"{Path(exc.filename or database).name} can't be read: {reason(exc)}.")
-    game.title = game.title or _title(setup.get("gametitle", b""), None) or game.folder.name
+    game.title = game.title or filenames.title(setup.get("gametitle", b""), None) or game.folder.name
     return game
 
 
@@ -461,13 +332,13 @@ def _look_into(game, db, places, first, setup, maps):
     facts = game.facts = {"maker": maker, "code_page": codec, "encoding": CODE_PAGES[codec] if proven else None,
                           "names_read_as": read_as, "settled": {}, "maps": len(gone.union(maps)),
                           "maps_gone": [f"Map{number:04}.lmu" for number in sorted(gone)]}
-    facts["settled"] = _settle(said, odd, facts) if codec else {}
+    facts["settled"] = filenames.settle(said, odd, facts) if codec else {}
     own = game.exe.stem if game.exe and game.exe.stem.lower() != "rpg_rt" else game.folder.name
-    game.title = _title(title, codec or _likely([title])) or _right_name(own, facts)
-    right = {place: {name: _right_name(name, facts) for name in stems} for place, stems in files.items()}
-    facts["names_garbled"] = any(old != new for stems in right.values() for old, new in stems.items())
+    game.title = filenames.title(title, codec or likely_code_page([title])) or right_name(own, facts)
+    names_right = {place: {name: right_name(name, facts) for name in stems} for place, stems in files.items()}
+    facts["names_garbled"] = any(old != new for stems in names_right.values() for old, new in stems.items())
     facts.update(_missing(db, system, heads, names, codec or "cp1252", setup.get("fullpackageflag") == b"1",
-                          {place: set(map(_plain, stems.values())) for place, stems in right.items()}))
+                          {place: set(map(plain, stems.values())) for place, stems in names_right.items()}))
     if first in gone:
         game.problems.append(f"The map that the game begins on (Map{first:04}.lmu) is missing or damaged, so this copy "
                              "of the game isn't complete. Unpack or download the game again.")
@@ -545,11 +416,7 @@ def needs(game, config):
                         "stops where it needs one of them.", files=gone[:40]))
     if game.facts.get("needs_rtp"):
         out.append(_rtp_need(game))
-    if game.facts.get("names_garbled"):
-        out.append(Need("names", "File names", "package", "optional",
-                        "The program that unpacked the game has garbled some of its file names. They are put right in "
-                        "the app; the game's own folder stays as it is."))
-    return out + _patches(game)
+    return out + filenames.need(game.facts) + _patches(game)
 
 
 def _rtp_need(game):
@@ -761,11 +628,7 @@ def _copy(game, target, ctx=None):
         if ctx:
             ctx.stage("Copying the game", i / len(files))
         macapp.clone(src.resolve(), target / name)
-    for top, folders, names in os.walk(target, topdown=False):
-        for name in folders + names:
-            better = _right_name(name, game.facts)
-            if better != name and not (Path(top) / better).exists():
-                (Path(top) / name).rename(Path(top) / better)
+    filenames.put_right(target, game.facts)
 
 
 def _launcher(game, player, has_rtp):
