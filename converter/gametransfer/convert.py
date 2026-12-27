@@ -1,14 +1,14 @@
 """Convert a Windows game into a Mac app.
 
-    python3 -m gametransfer.convert <game> <output folder> [--saves FOLDER] [--test auto|quiet|window|off]
+    python3 -m gametransfer.convert <game> [output folder] [--saves FOLDER] [--test auto|quiet|window|off]
                                     [--allow-missing-packages] [--progress-json]
 
-Writes <Name>.app, <Name>-report.md and .json, and <Name>-test-mode/ into the output folder. The game is only read;
-nothing that exists is overwritten, except earlier reports whose app isn't there. Everything is put together in a
-hidden folder next to the result, so a conversion that fails or is cancelled leaves nothing behind.
+Writes <Name>.app, <Name>-report.md and .json, and <Name>-test-mode/ into the output folder (without one: the current
+folder). The game is only read; nothing that exists is overwritten, except earlier reports whose app isn't there.
+Everything is put together in a hidden folder next to the result, so a conversion that fails or is cancelled leaves
+nothing behind.
 Events and exit codes: docs/app-protocol.md.
 """
-import argparse
 import atexit
 import errno
 import json
@@ -17,9 +17,11 @@ import shutil
 import sys
 import time
 import traceback
+from contextlib import suppress
 from pathlib import Path
 
 from . import boot, cancel, detect, language, macapp, preflight, report as reports, saves
+from .cli import parser, typed
 from .model import InputError, TransferError, disk_gone, reason
 from .paths import alive, expand, inside, load_config, shown
 from .pipeline import Context
@@ -408,31 +410,50 @@ def json_events():
     return emit
 
 
-def options(description, prog):
-    ap = argparse.ArgumentParser(prog=prog, description=description)
-    ap.add_argument("game", help="the game's .exe or its folder")
+def on_screen():
+    """(emit, log) for somebody who reads along: the messages, and in Terminal one line below them that says how far it
+    is. A download of some hundred MB says nothing else until it is finished."""
+    live, shown = bool(sys.stderr) and sys.stderr.isatty(), ""
+
+    def log(text, end="\n"):  # as one piece: Unity's messages come from threads
+        print(("\r    \r" if live else "") + text + end + shown, end="", file=sys.stderr, flush=True)
+
+    def emit(event):
+        nonlocal shown
+        before, shown = shown, f"{event['progress']:.0%}" if live and event.get("event") == "stage" else ""
+        if shown != before:
+            with suppress(OSError):  # the window was closed: that comes as a signal, too
+                log("", end="")
+    return emit, log
+
+
+def options(name, values, description):
+    ap = parser(name, values, description)
+    ap.add_argument("game", nargs="?", help="the game's .exe or its folder")
     ap.add_argument("--saves", metavar="FOLDER", help="keep the game's saves in this folder")
     ap.add_argument("--progress-json", action="store_true", help="print one JSON event per line (docs/app-protocol.md)")
     return ap
 
 
 def main(argv=None):
-    ap = options("Convert a Windows game into a Mac app.", "gametransfer.convert")
-    ap.add_argument("output", help="the folder for the app")
+    ap = options("convert", "<game> [FOLDER]", "Convert a Windows game into a Mac app.")
+    ap.add_argument("output", nargs="?", metavar="FOLDER", help="for the app; without it, the folder that you are in")
     ap.add_argument("--test", choices=TESTS, help="the test start of the app: auto (without a window where the engine can "
                     "do that, and with one only if that finds a problem), quiet (never with a window), window (with one, "
                     "for a look at the first screen) or off")
     ap.add_argument("--no-boot-test", dest="test", action="store_const", const="off", help="the same as --test off")
     ap.add_argument("--allow-missing-packages", action="store_true",
                     help="convert even when a part of the game has no Mac version, without that part")
-    args = ap.parse_args(argv)
+    args = typed(ap, argv)
     language.any_terminal()
     cancel.on_signals()
-    emit = json_events() if args.progress_json else None
+    emit, log = on_screen()
+    if args.progress_json:
+        emit = json_events()
     without = "Can be converted without the parts above (--allow-missing-packages)."
     try:
-        report = convert(args.game, args.output, args.test, args.allow_missing_packages, args.saves,
-                         emit=emit, log=lambda text: print(text, file=sys.stderr, flush=True))
+        report = convert(args.game, args.output or os.curdir, args.test, args.allow_missing_packages, args.saves,
+                         emit=emit, log=log)
     except (Exception, KeyboardInterrupt) as exc:
         kind, _headline, message = explain(exc)
         print(language.translate(f"Not converted: {message}"), file=sys.stderr)
@@ -443,7 +464,7 @@ def main(argv=None):
         if kind == "unexpected":
             traceback.print_exc()
         return 2
-    if not emit:
+    if not args.progress_json:
         about = report.get("summary") or {}
         print(language.translate(about.get("headline", "")))
         for text in (about.get("whats_missing") or []) + (report.get("advice") or []):

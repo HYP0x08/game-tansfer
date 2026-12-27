@@ -5,13 +5,12 @@
 
 Reads only. The JSON object and the exit codes are described in docs/app-protocol.md.
 """
-import argparse
 import subprocess
 import sys
 import traceback
 
 from . import detect, saves
-from .cli import command
+from .cli import command, parser, typed
 from .language import any_terminal, print_json, translate
 from .model import InputError, Need, TransferError
 from .paths import load_config
@@ -93,13 +92,12 @@ def install_package(kind, path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="gametransfer.preflight",
-                                 description="Check a Windows game before converting it.")
+    ap = parser("check", "<game>", "Check a Windows game before converting it.")
     ap.add_argument("game", nargs="?", help="the game's .exe or its folder")
     ap.add_argument("--install-package", nargs=2, metavar=("KIND", "FILE"), help="add a file the game needs")
     ap.add_argument("--json", action="store_true")
-    args = ap.parse_args(argv)
-    if bool(args.game) == bool(args.install_package):
+    args = typed(ap, argv)
+    if args.game and args.install_package:
         ap.error("give a game, or --install-package KIND FILE")
     any_terminal()
     try:

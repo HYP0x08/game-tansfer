@@ -26,6 +26,8 @@ game: { engine "godot|rpgmaker-mv|rpgmaker-mz|nwjs|rpgmaker-xp|rpgmaker-vx|rpgma
 
 ## convert `<game> <output folder> --progress-json`
 
+Without an output folder it is the current one.
+
 Options: `--allow-missing-packages`, `--saves <folder>` (keep the saves there), and `--test` for the test start:
 
 - `auto` (default): without a window and without sound where the engine can do that; with a window for a few seconds

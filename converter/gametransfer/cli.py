@@ -10,12 +10,13 @@
 
 <game> is the game's .exe or its folder. "game-transfer <command> --help" shows all options.
 """
+import argparse
 import os
 import shlex
 import sys
-from pathlib import Path
 
 from . import __version__
+from .language import translate
 
 
 def command(*words):
@@ -23,6 +24,34 @@ def command(*words):
     launcher says how that was done."""
     program = os.environ.get("GAMETRANSFER_COMMAND") or "./game-transfer"
     return " ".join(shlex.quote(str(word)) for word in (program, *words))
+
+
+def parser(name, values, description):
+    """For the arguments of one command. What it can't do without is optional for argparse: typed() asks for it."""
+    return argparse.ArgumentParser(prog=f"game-transfer {name}", usage=f"%(prog)s {values} [options]",
+                                   description=description)
+
+
+def typed(ap, argv, needed="Say which game: its .exe or its folder."):
+    """The arguments. What people get wrong most is said in their language, without argparse's words for it: a path with
+    spaces has no quotes around it, or there is no game at all."""
+    args, more = ap.parse_known_args(argv)
+    unknown = [word for word in more if word.startswith("-")]
+    if "output" in args:
+        if more and not args.output:  # argparse doesn't wait for it any more when an option came before it
+            args.output = more.pop(0)
+        if args.output and not os.path.lexists(args.game) and os.path.lexists(f"{args.game} {args.output}"):
+            more.insert(0, args.output)
+    if unknown:
+        wrong = f"There is no option {unknown[0]}."
+    elif more:
+        wrong = f"This is too much: {' '.join(more)}. A path with spaces needs quotes around it."
+    elif not args.game and not getattr(args, "install_package", None):
+        wrong = needed
+    else:
+        return args
+    ap.print_usage(sys.stderr)
+    ap.exit(2, translate(wrong) + "\n")
 
 
 def main(argv=None):
@@ -42,10 +71,6 @@ def main(argv=None):
         return saves(rest)
     if command == "convert":
         from .convert import main as convert
-        values = [a for i, a in enumerate(rest) if not a.startswith("-") and (not i or rest[i - 1] not in
-                                                                              ("--saves", "--test"))]
-        if len(values) == 1:
-            rest = rest + [str(Path.cwd())]
         return convert(rest)
     print(__doc__.strip(), file=sys.stdout if command in ("", "-h", "--help", "help") else sys.stderr)
     return 0 if command in ("", "-h", "--help", "help") else 64

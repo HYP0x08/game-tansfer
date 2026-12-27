@@ -218,7 +218,9 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   gives nothing ("Dr. X is now a Mac app.").
 - **Names look like the end of a sentence**: "~/3. Saves", "Dr. X". Where a name gets into a message, tell
   `language.remember`. (The first version also remembered the "." of a relative path. After that nothing was translated any
-  more: every sentence has one.)
+  more: every sentence has one.) The same for parentheses, "Quest (Demo)": a message can have its own.
+- **A sentence that is joined with `+` counts as two texts** in `test_language.py`, and `translate` finds neither. Write
+  one f-string, over several lines when it is long. (Whole sentences may be added one by one.)
 
 ## Python
 
@@ -231,6 +233,9 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   with a choice (`[34]`) or a look-behind: up to 3 GB instead of 70 MB per second. Find the fixed part first, then look
   around it.
 - **`PYTHONDONTWRITEBYTECODE=1` for everything that runs from inside an app**: a `__pycache__` breaks its signature.
+- **argparse forgets an optional value when an option comes before it**: with `nargs="?"`, the folder in `convert game
+  --test off folder` is "unrecognized". `parse_intermixed_args` takes it, but crashes when the program's name has a `%`.
+  `cli.typed` takes it from what `parse_known_args` leaves over.
 - **A signal handler that raises can do so before any line**: between making a folder and noting that it was made, and at
   the first line of a `finally` or `except`, which then doesn't clean up. So: `cancel.later()` around the first kind, and
   `atexit` for whatever must not stay (a started game, a temporary folder). `fixtures.stopped(..., functions={...})`

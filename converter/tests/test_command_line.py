@@ -1,11 +1,16 @@
 """The command line as people type it: the launcher and what it prints for them."""
+import io
 import os
 import plistlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
+from unittest import mock
+
+from gametransfer import cli
 
 LAUNCHER = Path(__file__).resolve().parents[2] / "game-transfer"
 
@@ -56,6 +61,57 @@ class LauncherTests(CommandCase):
             line = said.splitlines()[-1].split("To go on with other saves: ")[1]
             code, said = self.type("/bin/zsh", "-f", "-c", line, cwd=cwd, **path)
             self.assertEqual((code, save.read_text()), (0, "before" if number % 2 == 0 else "now"), f"{line}\n{said}")
+
+
+class SlipTests(CommandCase):
+    """What somebody hears who types a command that can't be understood."""
+
+    def said(self, *words, language="en"):
+        screen = io.StringIO()
+        with redirect_stderr(screen), mock.patch.dict(os.environ, {**self.env, "GAMETRANSFER_LANG": language}), \
+                self.assertRaises(SystemExit) as end:
+            cli.main([str(word) for word in words])
+        usage, sentence = screen.getvalue().splitlines()
+        self.assertEqual((end.exception.code, usage.split("<")[0]), (2, f"usage: game-transfer {words[0]} "), usage)
+        return sentence
+
+    def test_a_path_without_quotes(self):
+        game = self.tmp / "Sea and Sky"
+        (game / "Day One").mkdir(parents=True)
+        for command in ("check", "play", "convert", "saves"):
+            self.assertEqual(self.said(command, *str(game).split()),
+                             "This is too much: Sky. A path with spaces needs quotes around it."
+                             if command == "convert" else
+                             "This is too much: and Sky. A path with spaces needs quotes around it.")
+            self.assertRegex(self.said(command, *str(game).split(), language="zh-Hans"), "^多出来的内容：.*Sky。.*引号")
+        self.assertEqual(self.said("saves", game, "--move-to", "/My", "Disk"),
+                         "This is too much: Disk. A path with spaces needs quotes around it.")
+        # one space, so the rest could be the folder for the app
+        self.assertEqual(self.said("convert", self.tmp / "Sea and Sky/Day", "One", "--test", "off"),
+                         "This is too much: One. A path with spaces needs quotes around it.")
+
+    def test_nothing_was_given(self):
+        for command in ("check", "play", "convert", "saves"):
+            for options in ([], ["--json"] if command in ("check", "saves") else ["--progress-json"]):
+                self.assertRegex(self.said(command, *options), "^Say which game: its .* or .*\\.$")
+                self.assertRegex(self.said(command, *options, language="zh-Hans"), "^请写上.*。$")
+
+    def test_an_option_that_doesnt_exist(self):
+        self.assertEqual(self.said("convert", "x", "--tset", "off", "y"), "There is no option --tset.")
+        self.assertEqual(self.said("check", "--jsn", "x", language="zh-Hans"), "没有 --jsn 这个选项。")
+
+    def test_without_an_output_folder(self):
+        """The app, here only a report, comes into the folder that somebody is in."""
+        game = self.tmp / "Hero"
+        game.mkdir()
+        (game / "data.win").write_bytes(b"")
+        for number, (words, place) in enumerate((
+                ([game], "."), ([game, "--test", "off"], "."), (["--test=off", game, "there"], "there"),
+                ([game, "--test", "off", "there"], "there"))):
+            here = self.tmp / str(number)
+            here.mkdir()
+            code, said = self.type(LAUNCHER, "convert", *words, cwd=here)
+            self.assertEqual((code, (here / place / "Hero-report.md").is_file()), (1, True), said)
 
 
 if __name__ == "__main__":

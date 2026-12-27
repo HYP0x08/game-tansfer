@@ -118,6 +118,11 @@ calls. What only makes sense in a terminal is printed by their `main()` or `read
 - Commands to be pasted (`cli.command`). The launcher says in `$GAMETRANSFER_COMMAND` how it was called. One of them is
   in the report as well, and so in `next_steps`: how to use the saves of the Windows game after all. The app leaves out
   each step that names the save folder, because it has a row for the saves.
+- What is wrong with a command (`cli.typed`). argparse only speaks English and names what is left over. So what people
+  get wrong most is looked for here: a path with spaces but without quotes, and no game at all. That is why argparse is
+  told that the game is optional, and why every parser has a `usage` of its own. The help of the options is English.
+- How far it is (`convert.on_screen`): the percentage of the `stage` events, in one line that is written anew each time.
+  Only when stderr is a terminal, and not with `--progress-json`.
 
 ## Events and exit codes
 

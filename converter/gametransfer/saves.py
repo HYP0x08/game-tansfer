@@ -10,7 +10,6 @@ Saves are never deleted or overwritten: what gives way gets another name (folder
 every game gets a folder of its own: RPG Maker games all call their saves file1.rpgsave, and two games in one folder
 would overwrite each other. The rules, and why they are like that: docs/saves.md.
 """
-import argparse
 import ctypes
 import fcntl
 import hashlib
@@ -24,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import cancel, folders
-from .cli import command
+from .cli import command, parser, typed
 from .folders import IN_ICLOUD, OURS, ignored, saved, saved_at
 from .language import any_terminal, print_json, remember, translate
 from .model import InputError, TransferError, disk_gone, not_allowed, plain_name, reason
@@ -659,22 +658,22 @@ def of_target(path):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="gametransfer.saves", description="Show or change where a game keeps its saves.")
-    ap.add_argument("target", help="a converted .app, or the Windows game")
+    ap = parser("saves", "<app or game>", "Show or change where a game keeps its saves.")
+    ap.add_argument("game", nargs="?", help="a converted .app, or the Windows game")
     where = ap.add_mutually_exclusive_group()
     where.add_argument("--move-to", metavar="FOLDER", help="keep the saves in this folder from now on")
     where.add_argument("--default", action="store_true", help="bring the saves back to the normal place")
     where.add_argument("--use", metavar="FOLDER", help="go on with a copy of the saves in this folder: some that were "
                        "kept, the Windows game's, a backup. The present ones are kept")
     ap.add_argument("--json", action="store_true")
-    args = ap.parse_args(argv)
+    args = typed(ap, argv, "Say which game: its Mac app or the Windows game.")
     any_terminal()
     cancel.on_signals()
     folder = None
     try:
-        title, name, folder, windows = of_target(args.target)
+        title, name, folder, windows = of_target(args.game)
         if args.move_to is not None or args.default or args.use is not None:
-            refuse_when_open(folder, name, expand(args.target).absolute())
+            refuse_when_open(folder, name, expand(args.game).absolute())
         if args.move_to is not None:
             out = move(folder, args.move_to, name, avoid=windows)
         elif args.default:
@@ -710,7 +709,7 @@ def _advice(out, args):
         for path in others:
             yield translate(f"Kept: {shown(path)} ({amount(len(saved(path)))}, last saved {saved_at(path) or '-'}).")
     if others:
-        yield translate("To go on with other saves:") + f" {command('saves', args.target, '--use', others[0])}"
+        yield translate("To go on with other saves:") + f" {command('saves', args.game, '--use', others[0])}"
 
 
 if __name__ == "__main__":

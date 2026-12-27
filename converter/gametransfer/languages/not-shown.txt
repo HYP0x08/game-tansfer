@@ -7,6 +7,7 @@ Library/Application Support/Game Transfer
 Play a Windows game on this Mac without converting it.
 Convert a Windows game into a Mac app.
 Check a Windows game before converting it.
+Show or change where a game keeps its saves.
 Play {} in test mode.command
 Not a Windows program.
 The file is cut off.

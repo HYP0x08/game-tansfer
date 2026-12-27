@@ -16,6 +16,7 @@ import traceback
 from pathlib import Path
 
 from . import boot, cancel, convert, detect, preflight, saves
+from .cli import typed
 from .language import translate
 from .model import TransferError
 from .paths import expand, load_config
@@ -105,18 +106,16 @@ def _save_folder(spec):
 
 
 def main(argv=None):
-    ap = convert.options("Play a Windows game on this Mac without converting it.", "gametransfer.run")
-    args = ap.parse_args(argv)
+    args = typed(convert.options("play", "<game>", "Play a Windows game on this Mac without converting it."), argv)
     cancel.on_signals()
-    send, playing = convert.json_events() if args.progress_json else lambda event: None, []
+    (send, log), playing = convert.on_screen(), []
+    if args.progress_json:
+        send = convert.json_events()
 
     def emit(event):
         if event["event"] == "playing":
             playing.append(event["pid"])
         send(event)
-
-    def log(text):
-        print(text, file=sys.stderr, flush=True)
 
     def done(result, headline, message="", advice=()):
         cancel.no_more()

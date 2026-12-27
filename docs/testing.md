@@ -21,7 +21,8 @@ have played. Give the command a home folder of its own: `HOME=<folder> CFFIXED_U
 
 They need no internet and no game: every game file is made up in the test (`tests/fixtures.py` builds Windows programs
 with sections, icons and version texts). `test_pipeline.py` really signs an app and starts it under the protection,
-with a shell script as the "engine".
+with a shell script as the "engine". `test_command_line.py` starts the launcher as people do, with a home folder of its
+own.
 
 **Run them with `/usr/bin/python3` (3.9) before finishing**: that is the oldest Python we support, and the one a Mac with
 only Apple's Command Line Tools has.

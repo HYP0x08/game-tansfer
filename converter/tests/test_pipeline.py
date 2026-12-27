@@ -91,6 +91,27 @@ def scripts_through_sh():
     return mock.patch("gametransfer.boot.Output.start", start)
 
 
+class Terminal(io.StringIO):
+    """What somebody sees in Terminal: the lines on the screen each time that something was written."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = []
+
+    def isatty(self):
+        return True
+
+    def write(self, text):
+        super().write(text)
+        lines = [""]
+        for line in self.getvalue().split("\n"):
+            for part in line.split("\r"):  # from the beginning of the line again, over what is there
+                lines[-1] = part + lines[-1][len(part):]
+            lines.append("")
+        self.seen.append([line.rstrip() for line in lines[:-1]])
+        return len(text)
+
+
 class FakeEngine(types.SimpleNamespace):
     """A backend as in docs/architecture.md."""
     ID, NAME = "fake", "Fake Engine"
@@ -765,9 +786,9 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual((out["ok"], out["can_override"], out["blockers"]), (False, False, ["It is encrypted."]))
         self.assertFalse(out["game"]["can_run"])
 
-    def typed(self, module, *args):
+    def typed(self, module, *args, screen=None):
         """One of the commands as in Terminal: (exit code, the lines on the screen)."""
-        screen = io.StringIO()
+        screen = screen or io.StringIO()
         with redirect_stdout(screen), redirect_stderr(screen), mock.patch.object(cancel, "on_signals"), \
                 mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en", "GAMETRANSFER_COMMAND": "~/gt"}):
             code = module.main([str(arg) for arg in args])
@@ -817,6 +838,18 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual((self.done()["message"], self.done()["summary"]["next_steps"]),
                          (" ".join(texts), ["Run x.sh.", "Copy it."]))
         self.assertEqual(self.typed(run, self.game), (1, ["It has to be built.", "- Run x.sh."]))
+
+    def test_how_far_it_is(self):
+        """That is one line below the messages, only in Terminal, and gone at the end. A download says nothing else."""
+        for module, args, number in (
+                (convert, [self.game, self.out, "--test", "off"], "24%"), (run, [self.game], "49%")):
+            code, said = self.typed(module, *args)
+            self.assertEqual((code, [line for line in said if "%" in line]), (0, []))
+            shutil.rmtree(self.out)
+            screen = Terminal()
+            self.assertEqual(self.typed(module, *args, screen=screen)[0], 0)
+            self.assertEqual(screen.seen[-1], [*said, ""])
+            self.assertIn(["[tools] Getting it", number], [lines[-2:] for lines in screen.seen])
 
     def test_which_engine_a_package_is_for(self):
         self.engine.PACKAGES = ("fake-sounds",)
