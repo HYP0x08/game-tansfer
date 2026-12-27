@@ -144,6 +144,10 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   soon as the program ends. `boot.Output` keeps it open until everything is read.
 - **When an app crashes, macOS opens a window about it, and that stays**, also when a script started the app. Programs
   inherit the ports through which macOS learns of a crash; the test start gives them back (`boot.NO_CRASH_WINDOW`).
+- **macOS shows a window about new programs, too**: "Verifying…", when the check at the first start takes longer than
+  about two seconds. In one day of tests that happened dozens of times, mostly for a few milliseconds, but it can take
+  the keyboard. Many starts at once and large apps make it likely. The log tells: `/usr/bin/log show --last 1h
+  --predicate 'process == "CoreServicesUIAgent"'`, lines with `startProgressForInfo`.
 - **A stand-in for an engine agrees with you.** Tests with ordinary Ruby had passed, but in the real engine every game
   with a Japanese title that uses `%APPDATA%` stopped: texts from `ENV` have no encoding there. Ask the real engine once,
   too, whatever a stand-in answers.
@@ -182,7 +186,7 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 ## macOS shell
 
 - `xargs -I` cuts off at 255 bytes; use a helper script. macOS itself has no `timeout` (`perl -e 'alarm N; exec @ARGV'`)
-  and no `cat -A`. In zsh an unmatched glob ends the command.
+  and no `cat -A`. In zsh an unmatched glob ends the command, and `log` is a command of zsh itself: `/usr/bin/log`.
 - **Don't chain a `cd` with commands that delete or change things.** When the `cd` (or an `rm` before it) fails, the rest
   runs in the wrong folder. Absolute paths and `set -e`.
 - The sandbox profile needs real paths: `/tmp` and `/var` are links to `/private/...`.

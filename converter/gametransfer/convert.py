@@ -160,7 +160,7 @@ def _test_start(app, test_dir, start, spec, ctx):
             return dict(boot.record("unavailable", f"The check stopped: {exc}"), traceback=traceback.format_exc())
 
     def both():
-        with boot.Protected(app, test_dir, start, spec.folder) as place:
+        with boot.Protected(app, test_dir, start, spec.folder, ctx.runtimes) as place:
             done = careful(boot.boot_test, place, lambda m, f: ctx.stage(m, 0.8 * f))
             look = start.picture and done["state"] == "passed"
             return done, careful(boot.picture_test, place, lambda m, f: ctx.stage(m, 0.8 + 0.2 * f)) if look else None

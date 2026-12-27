@@ -463,7 +463,7 @@ class BuildTests(Games):
 
     def test_a_test_start_without_window_and_sound(self):
         spec = rgss.boot(self.identify(self.game()))
-        self.assertEqual((spec.quiet.screen, spec.quiet.env["SDL_VIDEODRIVER"], spec.quiet.change), (False, "offscreen", None))
+        self.assertEqual((spec.quiet.screen, spec.quiet.env["SDL_VIDEODRIVER"], spec.quiet.engine), (False, "offscreen", None))
         self.assertNotIn("SDL_VIDEODRIVER", spec.env)
         for start in (spec, spec.quiet):  # the launcher of the test mode has the sound: it uses only env
             self.assertEqual((start.mute_env, start.env["GAME_TRANSFER_TEST"]), ({"ALSOFT_DRIVERS": "null"}, "1"))

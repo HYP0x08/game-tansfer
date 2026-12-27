@@ -5,7 +5,7 @@ import stat
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .paths import expand, plain
 
@@ -193,7 +193,10 @@ class BootSpec:
     quiet: Optional["BootSpec"] = None
     # Only in `quiet`:
     screen: bool = True             # False: it needs nothing from the screen, not even a hidden window; macOS checks that
-    change: Optional[Callable[[Path], None]] = None  # what has to be different in the app. Done to a copy, whose path it gets
+    # The engine's .app in the cache (its path in there). It is started in place of the app's own program, a copy of it:
+    # macOS checks every new program at its first start, and shows a window when that takes long. It may also read what
+    # lies next to it. "{app}" in the arguments stands for the app.
+    engine: Optional[str] = None
     sure: bool = False              # a problem that it finds is one with a window, too: no second start is needed
 
 

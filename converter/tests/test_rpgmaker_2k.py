@@ -542,12 +542,13 @@ class BuildTests(Base):
         return app
 
     def start(self, app, *args, change=lambda script: script):
-        """Run the app's program as Finder does: (its exit code, the player's folder and arguments)."""
+        """Run the app's program (through /bin/sh: macOS checks a new program at its first start, and shows a window when
+        that takes long). Returns its exit code, and the player's folder and arguments."""
         script, got = app.macos / app.executable, self.home / "got"
         script.write_text(change(script.read_text(encoding="utf-8")), encoding="utf-8")
         got.unlink(missing_ok=True)
-        done = subprocess.run([str(script), *args], cwd="/", env={"HOME": str(self.home)}, capture_output=True,
-                              text=True)
+        done = subprocess.run(["/bin/sh", str(script), *args], cwd="/", env={"HOME": str(self.home)},
+                              capture_output=True, text=True)
         self.assertEqual((done.stdout, done.stderr), ("", ""))
         return done.returncode, got.read_text(encoding="utf-8").splitlines() if got.exists() else None
 

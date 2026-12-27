@@ -336,5 +336,5 @@ These steps show windows and play music, so they are the user's, or need their w
 4. Move the saves to another folder and load once more.
 
 The tests with the real engine need no game, show nothing and play nothing. They take half a minute. Run them after
-every change of the engine or of the Ruby files, with a full path (otherwise they are skipped):
-`GAMETRANSFER_TEST_RUNTIMES=$PWD/tools/runtimes /usr/bin/python3 converter/tests/run.py rgss.Engine`.
+every change of the engine or of the Ruby files:
+`GAMETRANSFER_TEST_RUNTIMES=tools/runtimes /usr/bin/python3 converter/tests/run.py rgss.Engine`.

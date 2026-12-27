@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import macapp, saves
+from .model import ToolError
 from .paths import expand, real_home
 from .pictures import count_colours
 
@@ -78,6 +79,13 @@ NO_SCREEN = """; no windows
 """
 
 
+# Added when the engine in the cache is started in place of the app's copy of it. ENGINE is the folder around its .app
+ENGINE = """; the engine: only reading
+(allow file-read-data (subpath (param "ENGINE")))
+(deny file-write* (subpath (param "ENGINE")))
+"""
+
+
 # macOS learns of a crash through ports that every program inherits, and then opens a window about it, which stays. A test
 # start reports a crash itself. So this runs first: it gives these ports back and becomes the program in its arguments.
 NO_CRASH_WINDOW = """
@@ -106,30 +114,30 @@ def environment(home, spec):
 class Protected:
     """An app that can be started under the protection. The folder boot-test in the test folder is made for it."""
 
-    def __init__(self, app, test_dir, spec, saves_folder):
+    def __init__(self, app, test_dir, spec, saves_folder, runtimes=None):
         self.app, self.test_dir, self.spec = Path(os.path.realpath(app)), Path(os.path.realpath(test_dir)), spec
-        self.folder, self.saves_folder, self._copy = self.test_dir / "boot-test", saves_folder, None
+        self.engine = Path(os.path.realpath(Path(runtimes) / spec.engine)) if spec.engine else self.app
+        self.folder, self.saves_folder = self.test_dir / "boot-test", saves_folder
         self.home, self.profile = self.folder / "home", self.folder / "protection.sb"
 
     def __enter__(self):
+        if not macapp.program(self.engine).is_file():  # someone emptied the cache during the conversion, for one
+            raise ToolError(f"{macapp.program(self.engine)} isn't there.")
         shutil.rmtree(self.folder, ignore_errors=True)  # of an earlier start of this app
         self.home.mkdir(parents=True)
         self.profile.write_text((self.test_dir / PROFILE).read_text(encoding="utf-8") + NO_SOUND
-                                + ("" if self.spec.screen else NO_SCREEN), encoding="utf-8")
-        if self.spec.change:  # the app itself is signed and stays as it is
-            self._copy = self.folder / self.app.name
-            macapp.clone(self.app, self._copy)
-            self.spec.change(self._copy)
-            self.app = self._copy
+                                + ("" if self.spec.screen else NO_SCREEN) + (ENGINE if self.spec.engine else ""),
+                                encoding="utf-8")
         return self
 
     def __exit__(self, *_error):
-        if self._copy:
-            shutil.rmtree(self._copy, ignore_errors=True)
+        pass
 
     def _sandboxed(self):
-        return [sys.executable, "-I", "-S", "-B", "-c", NO_CRASH_WINDOW] + sandboxed(
-            self.profile, real_home(), self.app, self.test_dir, os.path.realpath(expand(self.saves_folder)))
+        command = sandboxed(self.profile, real_home(), self.app, self.test_dir,
+                            os.path.realpath(expand(self.saves_folder)))
+        return [sys.executable, "-I", "-S", "-B", "-c", NO_CRASH_WINDOW, command[0], "-D", f"ENGINE={self.engine.parent}"] \
+            + command[1:]
 
     def refused(self):
         """None when macOS applies the protection here (tried on /usr/bin/true), else the reason."""
@@ -141,7 +149,9 @@ class Protected:
 
     def start(self, out, args, env=()):
         """Start the game with this Output."""
-        out.start(self._sandboxed() + [str(macapp.program(self.app)), *args, *self.spec.mute_args], cwd=str(self.home),
+        args = [arg.replace("{app}", str(self.app)) if self.spec.engine else arg for arg in args]
+        out.start(self._sandboxed() + [str(macapp.program(self.engine)), *args, *self.spec.mute_args],
+                  cwd=str(self.home),
                   env={**os.environ, **environment(self.home, self.spec), **self.spec.mute_env, **dict(env)})
 
 

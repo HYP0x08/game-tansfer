@@ -41,8 +41,9 @@ def summary(report):
         out["next_steps"].append(f"The app uses the {amount(save['files'])} already in {place}. That place can be changed "
                                  "at any time." if save.get("files") else
                                  f"Saves are kept in {place}. That can be changed at any time.")
-    out["next_steps"].append("Open the app and play."
-                             + ("" if passed or failed else " It has only been built so far, not started."))
+    out["next_steps"].append("Open the app and see whether it plays: a check can be wrong. The details are in the report."
+                             if failed else "Open the app and play."
+                             + ("" if passed else " It has only been built so far, not started."))
     return out
 
 

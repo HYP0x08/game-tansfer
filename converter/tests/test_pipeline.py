@@ -3,6 +3,7 @@ signs the app and starts it under the protection. Nothing here shows a window or
 import errno
 import json
 import os
+import plistlib
 import shutil
 import signal
 import stat
@@ -61,9 +62,24 @@ from unittest import mock
 import test_pipeline
 module, engine = import_module("gametransfer." + sys.argv.pop(1)), test_pipeline.FakeEngine()
 engine.__dict__.update(eval(sys.argv.pop(1)))
-with mock.patch("gametransfer.engines.backends", lambda: [engine]):
+with mock.patch("gametransfer.engines.backends", lambda: [engine]), test_pipeline.scripts_through_sh():
     sys.exit(module.main())
 """
+
+
+def scripts_through_sh():
+    """macOS checks every new program at its first start, and shows a window of its own when that takes long. So test
+    starts give the stand-ins for engines, which are shell scripts, to /bin/sh instead of starting them."""
+    def is_script(word):
+        if not word.startswith("/") or not os.path.isfile(word):
+            return False
+        with open(word, "rb") as file:
+            return file.read(2) == b"#!"
+
+    def start(self, argv, **options):
+        return real(self, [part for word in argv for part in (["/bin/sh", word] if is_script(word) else [word])], **options)
+    real = boot.Output.start
+    return mock.patch("gametransfer.boot.Output.start", start)
 
 
 class FakeEngine(types.SimpleNamespace):
@@ -122,7 +138,7 @@ class PipelineTests(unittest.TestCase):
         (self.game / "fake.dat").write_text("data")
         (self.game / "Game.exe").write_bytes(fixtures.exe(icons=[(0, 32, fixtures.png(256))]))
         self.engine, self.events = FakeEngine(), []
-        for patch in (mock.patch("gametransfer.engines.backends", lambda: [self.engine]),
+        for patch in (mock.patch("gametransfer.engines.backends", lambda: [self.engine]), scripts_through_sh(),
                       mock.patch.dict(os.environ, {"HOME": str(self.home),
                                                    "GAMETRANSFER_DATA_DIR": str(self.tmp / "data"),
                                                    "GAMETRANSFER_TEST": ""})):  # run.py says "quiet" there
@@ -288,18 +304,41 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(InputError, "but not loud"):
             self.convert(test="loud")
 
-    def test_a_quiet_start_can_change_a_copy_of_the_app(self):
-        def change(app):
-            changed.append(app)
-            (app / "Contents/Resources/fake.dat").write_text("hidden: true")
-        changed = []
-        self.engine.quiet = BootSpec(markers=self.engine.markers, watch=0.5, screen=False, change=change)
-        self.engine.body = 'cat "$(dirname "$0")/../Resources/fake.dat"; echo; echo "title shown"; exec sleep 30'
-        report = self.convert()
-        self.assertEqual(report["checks"]["boot"]["state"], "passed", report["checks"]["boot"])
-        self.assertIn("hidden: true", Path(report["checks"]["boot"]["console"]).read_text())
-        self.assertEqual((self.out / "Fake Game.app/Contents/Resources/fake.dat").read_text(), "data")
-        self.assertFalse(changed[0].exists())
+    def test_a_quiet_start_can_use_the_engine_in_the_cache(self):
+        """In the user's home folder, where a game may read nothing else, and may write nothing at all."""
+        cache = self.tmp / "data/runtimes/fake/1.0"
+        engine, quiet = cache / "Engine.app/Contents", cache / "Quiet.app/Contents"  # the second one only has a link
+        for contents in (engine, quiet):
+            (contents / "MacOS").mkdir(parents=True)
+            (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "engine"}))
+        (engine / "words").write_text("the engine's own file")
+        program = engine / "MacOS/engine"
+        (quiet / "MacOS/engine").symlink_to("../../../Engine.app/Contents/MacOS/engine")
+        program.write_text("""#!/bin/sh
+cd "$(dirname "$0")/../../../Engine.app/Contents" && cat words; echo
+for file in "$1/Contents/Resources/fake.dat" "$2"; do cat "$file"; echo; done
+for file in words new "$1/Contents/Resources/fake.dat"; do echo broken > "$file" && echo "WROTE $file"; done
+echo "engine ready"; echo "title shown"; exec sleep 30
+""")
+        program.chmod(0o755)
+        (self.tmp / "private").write_text("something of the user's")
+        self.engine.body = 'echo "the app\'s own program"; ' + self.engine.body
+        self.engine.quiet = BootSpec(["{app}", str(self.tmp / "private")], markers=self.engine.markers, watch=0.5,
+                                     screen=False, engine="fake/1.0/Quiet.app")
+        with mock.patch("gametransfer.boot.real_home", lambda: self.tmp):
+            report = self.convert()
+        said = Path(report["checks"]["boot"]["console"]).read_text()
+        self.assertEqual((report["checks"]["boot"]["state"], report["checks"]["boot"]["window"]), ("passed", False), said)
+        for text, there in (("the engine's own file", True), ("data", True), ("something of the user's", False),
+                            ("WROTE", False), ("the app's own program", False)):
+            self.assertEqual(any(line.startswith(text) for line in said.splitlines()), there, (text, said))
+        self.assertEqual(sorted(p.name for p in engine.iterdir()), ["Info.plist", "MacOS", "words"])
+
+    def test_the_engine_is_gone_from_the_cache(self):
+        self.engine.quiet = BootSpec(markers=self.engine.markers, watch=0.5, screen=False, engine="fake/1.0/Engine.app")
+        report = self.convert(test="quiet")
+        self.assertEqual((report["checks"]["boot"]["state"], self.done()["evidence"]), ("unavailable", "built"))
+        self.assertTrue(Path(report["app"]).is_dir())
 
     def test_what_macos_keeps_from_a_test_start(self):
         """Asks macOS only, and neither shows nor plays anything."""

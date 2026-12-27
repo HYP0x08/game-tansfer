@@ -79,6 +79,13 @@ wrong. Many engines can start without a window, too (`BootSpec.quiet`):
 When a quiet start needs nothing from the screen (`screen=False`), the profile denies the window server as well: macOS
 then can't show a window for that process, whatever it does. The other engines are described in their own documents.
 
+**macOS's own window, "Verifying…".** macOS looks through every new program at its first start, and asks Apple about it
+over the internet. After about two seconds of that it shows a small window with a progress bar, which can take the
+keyboard for a moment. Nothing that we start can prevent it; what helps is to start fewer new programs, and smaller
+ones. A converted NW.js game has 400 MB and always takes that long. So its quiet start uses the engine in the cache
+(`BootSpec.engine`), which macOS has checked already, with the files of the converted app. The user may see that window
+when they open such an app for the first time; that is normal.
+
 `convert --test`: `auto` (the default) tries the quiet start and makes one with a window only when that finds a problem,
 or when the engine has no quiet one; `quiet` never shows a window; `window` always does and looks at the first screen;
 `off`. `$GAMETRANSFER_TEST` sets it for everything that doesn't say otherwise.
