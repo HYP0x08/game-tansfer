@@ -51,6 +51,8 @@ Things that are easy to miss:
 - `Game.whole_folder` says whether the game is everything in its folder (RPG Maker) or only some files of it (a single
   Godot .exe in Downloads). The output folder may not be inside a game's own folder.
 - `Game.app_name` may stay None: `detect.py` fills it in before the other functions are called.
+- `Game.support` is "experimental" until the backend says "supported" itself. That means: a real game was converted,
+  started and played (`docs/testing.md`), not only that its tests pass. The app warns of an experimental engine.
 - `Need.action` says what to do about something that is missing. `check`, `convert`, `run` and the report show it
   (`preflight.steps`), so its text has to help without the app's buttons, too: what to get, and where to put it.
 - `BootSpec.picture` lets an engine write a picture of its first screen, which is then checked for being empty.

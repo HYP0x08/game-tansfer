@@ -131,7 +131,9 @@ class Game:
     engine_version: Optional[str] = None
     exe: Optional[Path] = None      # its Windows program, when known (icon, version text)
     company: Optional[str] = None
-    support: str = "supported"      # "supported", "experimental" or "recognized" (no backend can convert it)
+    # Or "supported": a real game was converted, started and played; the backend has to say so itself. "recognized": no
+    # backend can convert it.
+    support: str = "experimental"
     app_name: Optional[str] = None  # the .app's name without extension; default: made from the exe's name or title
     whole_folder: bool = True       # the game is everything in `folder`; False: only some files of it (a single .exe)
     evidence: List[str] = field(default_factory=list)  # why it was recognised, for people

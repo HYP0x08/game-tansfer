@@ -70,7 +70,7 @@ def inspect(source):
     il2cpp = (data.parent / "GameAssembly.dll").is_file() or (data / "il2cpp_data").is_dir()
     return Game(engine=ID, engine_name=NAME, engine_version=_version(data), title=product or data.name[:-5],
                 company=company or None, folder=data.parent, exe=exe if exe.is_file() else None,
-                app_name=_app_name(product or data.name[:-5]),
+                app_name=_app_name(product or data.name[:-5]), support="experimental",
                 evidence=[f"it has a {data.name} folder with Unity's data"],
                 facts={"data": str(data), "backend": "il2cpp" if il2cpp else "mono", "product": product})
 

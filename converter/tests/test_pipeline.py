@@ -21,11 +21,15 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import boot, cancel, convert, detect, macapp, preflight, report as reports, run, saves
+from gametransfer import boot, cancel, convert, detect, engines, macapp, preflight, report as reports, run, saves
 from gametransfer.model import (Action, BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, ToolError,
                                 TransferError, plain_name, plain_text, reason)
 
 import fixtures
+import test_godot
+import test_rpgmaker_2k
+import test_rpgmaker_mv
+import test_rpgmaker_rgss
 
 SCRIPT = """#!/bin/sh
 echo "engine ready"
@@ -1021,6 +1025,30 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         for title in ("なつまじょ", "Ünder", "A B", "", "🎮"):
             self.assertRegex(macapp.identifier("rpgmaker-mv", title), r"^local\.gametransfer\.rpgmakermv\.[a-z0-9]+$")
         self.assertNotEqual(macapp.identifier("x", "なつ"), macapp.identifier("x", "はる"))
+
+
+class BackendTests(unittest.TestCase):
+    """What holds for the backends of all engines, with a made-up game of each."""
+
+    def test_no_engine_says_supported_yet(self):
+        """That means: a real game was converted, started and played (README.md). A new backend has to say it itself."""
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(os.path.realpath(tmp))
+            test_rpgmaker_mv.mv_game(tmp / "mv")
+            test_rpgmaker_mv.mz_game(tmp / "mz")
+            test_rpgmaker_mv.nw_game(tmp / "nw")
+            for maker in (2000, 2003):
+                test_rpgmaker_2k.make(tmp / str(maker), maker)
+            for version, (_library, ending, _archive) in test_rpgmaker_rgss.KINDS.items():
+                test_rpgmaker_mv.put(tmp / f"rgss{version}", {
+                    "Game.exe": fixtures.exe(), "Game.ini": test_rpgmaker_rgss.ini(version),
+                    f"Data/Scripts.{ending}": test_rpgmaker_rgss.scripts(Main="x = 1")})
+            (tmp / "Summer.exe").write_bytes(test_godot.embedded(test_godot.game()))
+            test_rpgmaker_mv.put(tmp / "unity", {"Star_Data/globalgamemanagers": "2021.3.5f1", "Star.exe": b"MZ"})
+            games = [detect.identify(path)[0] for path in sorted(tmp.iterdir())]
+        engines_ = {id_ for backend in engines.backends() for id_ in (backend.ID, *getattr(backend, "ALSO", ()))}
+        self.assertEqual({game.engine: game.support for game in games}, dict.fromkeys(engines_, "experimental"))
+        self.assertEqual(Game("new", "New Engine", "A Game", Path("/")).support, "experimental")
 
 
 def _strict(profile):
