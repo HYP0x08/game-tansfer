@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .. import detect, filenames
 from .. import saves as save_folders
-from ..language import translate
+from ..language import remember, translate
 from ..macapp import clone
 from ..model import BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError
 from ..paths import runtimes_dir
@@ -550,9 +550,12 @@ def saves(game):
             notes.append(f"This game has saves in two folders. Those in {taken} were saved last, so the ones in "
                          f"{other} weren't taken. If those are yours, import the folder {other}.")
     inner = [f"{name}/{folder}" for name in places for folder in _folders_with_files(game.folder / name)]
+    remember(*places, *inner)
     if inner:
-        notes.append(f"The game's save folder has other folders in it, which weren't copied: {', '.join(inner[:5])}. "
-                     "If your saves are in there, copy these folders into the save folder of the Mac app yourself.")
+        notes.append(f"The game's save folder has other folders in it, which weren't copied: {', '.join(inner[:5])}.")
+        if len(inner) > 5:
+            notes.append(f"Not named here: {len(inner) - 5} more.")
+        notes.append("If your saves are in there, copy these folders into the save folder of the Mac app yourself.")
     windows = taken.replace("/", "\\") + " in the game's folder"
     if game.engine == "nwjs":
         windows = "%LOCALAPPDATA% or the game's folder"

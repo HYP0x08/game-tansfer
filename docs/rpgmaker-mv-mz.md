@@ -151,7 +151,8 @@ carried to and from Windows. Two layers do it:
     only `save` counts, also when it is empty; otherwise the folder that was saved last. `SaveSpec.note` says which one
     wasn't taken, and that it can be imported.
   - Files that aren't the engine's own (`ENGINE_SAVE`), such as those of plugins, come from both folders.
-  - Only files, no subfolders, which some plugins make for several players. The note names those that have files.
+  - Only files, no subfolders, which some plugins make for several players. The note names those that have files
+    (five at most, and how many more there are).
 - **The folder can't be reached** (a disk that isn't connected): the game says so when it starts, and can be played
   without saving. It never makes an empty folder in the place of the link.
 

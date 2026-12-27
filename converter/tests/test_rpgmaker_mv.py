@@ -602,6 +602,15 @@ class AppTests(RuntimeCase):
         spec = mv.saves(self.game(nw_game, **{"save/player2/x": ""}))
         self.assertRegex(spec.note, "browser data.*save/player2")
 
+    def test_the_note_about_many_folders(self):
+        """It has several sentences, and a folder's name may look like the end of one."""
+        folders = {f"www/save/Dr. {name}/file1.rpgsave": "" for name in "ABCDEFG"}
+        _seed, spec, _game = self.saves_of(**{"save/file1.rpgsave": "", **folders})
+        self.assertIn("www/save/Dr. E. Not named here: 2 more. If", spec.note)
+        chinese = language.translate(spec.note, "zh-Hans")
+        self.assertRegex(chinese, "请导入文件夹 www/save。.*www/save/Dr. E。另外还有 2 个")
+        self.assertNotRegex(chinese, " (the|weren't|more) ")
+
     def test_what_the_test_start_looks_for(self):
         spec = mv.boot(self.game())
         marker, failure = spec.markers[0][1], spec.failures[0][0]
