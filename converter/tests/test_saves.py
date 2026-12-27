@@ -22,6 +22,7 @@ import fixtures
 import test_godot
 import test_rpgmaker_mv
 from gametransfer import cancel, detect, folders, language, saves
+from gametransfer.engines import rpgmaker_rgss
 from gametransfer.model import Game, InputError, SaveSpec, TransferError
 
 FOLDER = "~/Library/Application Support/Game Transfer/Saves/Game"
@@ -659,15 +660,45 @@ class SavesTests(SavesCase):
         # those of another game, or one of two versions, have to be chosen themselves
         self.assertRefused(above, FOLDER, "v1/Quest 1.0/www/save.")
         shutil.rmtree(above / "v1/Quest 1.0/www/save")
-        self.assertRefused(above, FOLDER, "v1/Quest 1.0.")
-        with self.assertRaisesRegex(InputError, "There are no saves"):
-            saves.use(folder, above, self.home)
         test_rpgmaker_mv.mv_game(above / "v1/Quest 0.9", title="Quest")
+        shutil.rmtree(above / "v1/Quest 0.9/www/save")
+        for chosen in above, above / "v1/Quest 1.0":  # nobody is sent into a folder where there are none
+            for wanted in folder, FOLDER:
+                with self.assertRaisesRegex(InputError, f"^There are no saves in {re.escape(str(chosen))}.$"):
+                    saves.use(wanted, chosen, self.home)
+        self.put(above / "v1/Quest 0.9/www/save", **{"file1.rpgsave": "one"})
         self.assertRefused(above.parent, folder, "Download/v1/Quest 0.9/www/save.")
         # it was unpacked wrongly: another game's damage doesn't matter here
         self.put(above / "v1/Quest 0.9", **{f"x\\{name}": "" for name in "abc"})
-        with self.assertRaisesRegex(InputError, "There are no saves"):
-            saves.use(folder, above, self.home)
+        self.assertRefused(above, folder, "v1/Quest 0.9/www/save.")
+
+    def test_saves_beside_a_game(self):
+        """They are right in the chosen folder, and a copy of the game is in there, too: with saves, without, or another
+        game. Those in the folder itself are meant, and nothing else gets into the save folder."""
+        chosen, folder = self.tmp / "PC", FOLDER.replace("Saves/Game", "Saves/Quest")
+        mine = {"file1.rpgsave": "mine", "file2.rpgsave": "mine"}
+        test_rpgmaker_mv.mv_game(chosen / "Quest 1.0", title="Quest")
+        self.put(chosen, **mine, **{"read me.txt": "Hello", "Save01.lsd": "another engine's"})
+        out = saves.use(folder, chosen, self.home)
+        self.assertEqual((out["moved"], self.loaded(folder)), (2, mine))
+        self.assertIn(f"the 2 save files from {chosen}.", out["message"])
+        (chosen / "Save01.lsd").unlink()
+        shutil.rmtree(chosen / "Quest 1.0/www/save")
+        for wanted in folder, FOLDER:
+            self.play(wanted, **{"file1.rpgsave": "now", "file3.rpgsave": "now"})
+            saves.use(wanted, chosen, self.home)
+            self.assertEqual(self.loaded(wanted), mine)
+        # the game in there has none, but a backup beside it does
+        (chosen / "backup").mkdir()
+        for name in mine:
+            (chosen / name).rename(chosen / "backup" / name)
+        self.assertRefused(chosen, folder, "backup.")
+        # nobody knows how the saves of other engines are called: then it isn't said that there are none
+        godot = FOLDER.replace("Game Transfer/Saves/Game", "Godot/app_userdata/Hero")
+        self.put(chosen, **{"slot.dat": "1"})
+        shutil.rmtree(chosen / "backup")
+        with self.assertRaisesRegex(InputError, "has more than saves in it"):
+            saves.use(godot, chosen, self.home)
 
     def assertRefused(self, source, folder, named):
         """Nothing changes, and the message names the folders to choose."""
@@ -710,6 +741,80 @@ class SavesTests(SavesCase):
         for source in folders.kept(self.other / "Game")[0], self.other / "Game":
             shutil.rmtree(self.place)
             self.assertEqual(saves.use(FOLDER, source, self.home)["files"], 2 if source.name != "Game" else 1)
+
+    def scripted_game(self, **files):
+        """The folder of a VX Ace game: its scripts choose the names of its saves, and a folder for them."""
+        game = self.tmp / "PC/Hero"
+        self.put(game, **{"Game.ini": "[Game]\nTitle=Hero\nLibrary=System\\RGSS301.dll\nScripts=Data\\Scripts.rvdata2\n",
+                          "Data/Scripts.rvdata2": "x"}, **files)
+        (game / "Game.exe").write_bytes(fixtures.exe())
+        self.assertEqual(detect.identify(game)[0].engine, "rpgmaker-ace")
+        return game
+
+    def test_names_that_scripts_choose(self):
+        """The folder above two backups is refused, whatever such a game calls its saves (rpgmaker_rgss.SAVE_NAME)."""
+        for number, name in enumerate(("存档01.rvdata2", "存檔1.rxdata", unicodedata.normalize("NFD", "セーブ1.rvdata"),
+                                       "MySave.rvdata2", "Save1.sav", "game.save.dat", "autosave.save")):
+            self.assertTrue(rpgmaker_rgss.SAVE_NAME.fullmatch(unicodedata.normalize("NFC", name)), name)
+            disk = self.tmp / f"USB{number}"
+            self.put(disk, **{f"2026-11__{name}": "old", f"2026-12__{name}": "new"})
+            self.assertRefused(disk, FOLDER, "2026-11, 2026-12.")
+            saves.use(FOLDER, disk / "2026-12", self.home)
+            self.assertEqual(list(self.loaded().values()), ["new"])
+            shutil.rmtree(self.place)
+        # a Unity game may well have a folder for every player
+        unity = FOLDER.replace("Game Transfer/Saves/Game", "com.maker.game")
+        self.put(self.tmp / "backup", **{"Anna/save.dat": "1"})
+        saves.use(unity, self.tmp / "backup", self.home)
+        self.assertEqual(self.loaded(unity), {"Anna/save.dat": "1"})
+
+    def test_a_folder_called_saves(self):
+        """The game's scripts may look in "Saves". When its present saves don't tell, both can be right: what the user
+        chooses is done, and the message says what else to try. That works, too."""
+        backup = self.tmp / "backup"
+        self.put(backup, **{"Saves/Save01.rvdata2": "1"})
+        for chosen, there, hint in ((backup, "Saves/Save01.rvdata2", "choose the folder Saves in there instead"),
+                                    (backup / "Saves", "Save01.rvdata2", "put the folder Saves into an empty one"),
+                                    (backup, "Saves/Save01.rvdata2", "choose the folder Saves in there instead")):
+            out = saves.use(FOLDER, chosen, self.home)
+            self.assertEqual(self.loaded(), {there: "1"})
+            self.assertIn(f"If the game doesn't find them, {hint}", out["message"])
+            self.assertChinese(out["message"].replace("folder Saves", "folder X"))
+            self.play(**{"volume.cfg": "3"})  # the game was opened, and found none
+        # MV has no such folder: this one is its own "www/save"
+        self.put(self.tmp / "USB", **{"save/file1.rpgsave": "1"})
+        shutil.rmtree(self.place)
+        self.assertRefused(self.tmp / "USB", FOLDER, "save.")
+
+    def test_the_present_saves_tell_where_the_game_looks(self):
+        backup = self.tmp / "backup"
+        self.put(backup, **{"Saves/Save01.rvdata2": "1", "Hero/Save01.rvdata2": "2"})
+        for chosen in backup, backup / "Saves":  # another slot than the present one
+            shutil.rmtree(self.place, ignore_errors=True)
+            self.play(**{"Saves/Save02.rvdata2": "now"})
+            out = saves.use(FOLDER, chosen, self.home)
+            self.assertEqual(self.loaded()["Saves/Save01.rvdata2"], "1")
+            self.assertNotIn("If the game", out["message"])
+        self.assertEqual(self.loaded(), {"Saves/Save01.rvdata2": "1"})
+        self.assertIn("are the same", saves.use(FOLDER, backup / "Saves", self.home)["message"])
+        shutil.rmtree(self.place)
+        self.play(**{"Save02.rvdata2": "now"})
+        self.assertRefused(backup, FOLDER, "Hero, Saves.")
+        self.assertNotIn("If the game", saves.use(FOLDER, backup / "Saves", self.home)["message"])
+        self.assertEqual(self.loaded(), {"Save01.rvdata2": "1"})
+
+    def test_a_windows_game_with_a_folder_called_saves(self):
+        """There it is certain where the game looks."""
+        game = self.scripted_game(**{"Saves/Save01.rvdata2": "windows"})
+        folder = FOLDER.replace("Saves/Game", "Saves/Hero")
+        for chosen in game, game / "Saves", game.parent / "Hero":
+            out = saves.use(folder, chosen, self.home)
+            self.assertEqual(self.loaded(folder), {"Saves/Save01.rvdata2": "windows"})
+            self.assertNotIn("If the game", out["message"])
+            shutil.rmtree(saves.expand(folder, self.home))
+        self.put(game, **{"Save02.rvdata2": "beside the program"})  # then "Saves" is something of the user's
+        saves.use(folder, game, self.home)
+        self.assertEqual(self.loaded(folder), {"Save02.rvdata2": "beside the program"})
 
     def test_a_folder_with_the_games_name_that_isnt_known(self):
         """Saves that somebody copied there, or something else? It isn't used, but the user hears of it. A game is no

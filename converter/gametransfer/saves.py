@@ -35,7 +35,11 @@ BASE = SUPPORT + "Game Transfer/Saves"
 SHARED = {"Godot", "Godot/app_userdata", "Game Transfer", "Game Transfer/Saves"}  # below SUPPORT: not one game's own
 OWNERS = OURS + ".json"  # in a folder the user chose: which game each folder in there belongs to
 LEFT = BASE + "/.left-behind.json"  # on this Mac: {game: what its saves were like when it went on elsewhere}
-SAVE_FILE = re.compile(r"\.(rpgsave|rmmzsave|lsd)$|^save.*\.(rxdata|rvdata2?)$", re.I)  # RPG Maker's
+# RPG Maker's. MV, MZ, 2000 and 2003 look for these right in the save folder. In XP, VX and VX Ace each game's scripts
+# decide how its saves are called and whether they are in a folder of their own ("Saves/Save01.rvdata2")
+SCRIPTED = re.compile(r"(save|セーブ|存档|存檔).*\.(rxdata|rvdata2?|sav|save|dat)$", re.I)
+SAVE_FILE = re.compile(r"\.(rpgsave|rmmzsave|lsd)$|" + SCRIPTED.pattern, re.I)
+SAVE_FOLDER = re.compile(r"saves?([ _-]?(data|files?|games?))?|セーブ(データ)?|存档|存檔", re.I)  # what they call that one
 # What games write when somebody only tried them: the volume, the window, the keys. That's no progress
 SETTINGS = re.compile(r"(config|setting|option|volume|keybind).*|.*\.(ini|cfg|conf)|mkxp\.json", re.I)
 GAME_FILES = (".exe", ".dll", ".pck", ".html", ".app", ".ldb", ".lmt", ".rgssad", ".rgss2a", ".rgss3a")
@@ -151,8 +155,20 @@ def _looks_like_saves(place, now):
     there, current = names(place), Path(now["location"])
     known = {name for name in there & names(current) if os.path.isfile(current / name)}
     lost = not now["reachable"] and _key(current.name) == _key(place.name)
-    return not _has_a_game(there) and (lost or bool(known) or any(map(SAVE_FILE.search, there)) or
+    return not _has_a_game(there) and (lost or bool(known) or any(_called(SAVE_FILE, name, now) for name in there) or
                                        bool(there & {"logs", "shader_cache"}) and folders.has_caches(place))
+
+
+def _called(pattern, name, now):
+    """Is a file called like RPG Maker's saves? "save1.dat" only says so for a game that can be one of these."""
+    return bool(pattern.search(plain(name))) and (
+        _known_names(now) or not name.lower().endswith((".sav", ".save", ".dat")))
+
+
+def _known_names(now):
+    """Is it known how this game's saves are called? The other engines, which have a place of their own, leave that to
+    the game."""
+    return _key(now["folder"]).startswith(_key(BASE) + "/")
 
 
 def _has_a_game(names):
@@ -408,30 +424,34 @@ def use(folder, source, home=None):
     old = Path(now["location"])
     if inside(source, old) or inside(old, source):
         raise InputError(f"The present saves are in {shown(old, home)}. Choose the folder with the other ones itself.")
-    source, sources = _saves_in(source, now, home)
+    source, sources, into, doubt = _saves_in(source, now, home)
     where = shown(source, home)
 
     def copy(draft):
-        return folders.copy(source, draft) if sources is None else _copy_files(sources, draft)
+        (draft / into).mkdir(exist_ok=True)
+        return folders.copy(source, draft / into) if sources is None else _copy_files(sources, draft)
     with folders.explained(old):
-        if sources is None and now["files"] and folders.state(source) == folders.state(old):
+        if sources is None and now["files"] and folders.state(source, into) == folders.state(old):
             return _answer(folder, home, message=f"The saves in {where} are the same as the present ones.")
         unchanged, when = folders.watch(source, old), saved_at(source) if sources is None else None
         copied, aside = folders.fill(old, copy, unchanged)
-        _leave(folder, folders.state(source) if sources is None else _fingerprint(sources), home)
+        _leave(folder, folders.state(source, into) if sources is None else _fingerprint(sources), home)
+        if doubt:
+            _leave(_doubtful(folder), folders.fingerprint(_scripts_saves(source, now)), home)
     message = f"The game now uses the {amount(copied)} from {where}."
     if when:
         message = f"The game now uses the {amount(copied)} from {where}, last saved {when}."
     if aside and saved(aside):
         message += f" Its saves until now, last saved {saved_at(aside)}, were kept in {shown(aside, home)}."
-    return _answer(folder, home, copied, aside, aside, message)
+    return _answer(folder, home, copied, aside, aside, message + doubt)
 
 
 def _saves_in(source, now, home):
-    """(the folder with the saves, the files to take from there or None for all of them). That is the chosen folder, or
-    the one in it that has this game: people choose what they unpacked."""
+    """(the folder with the saves, the files to take from there or None for all of them, the folder in the save folder
+    where they belong or "", what to say when that isn't certain). It is the chosen folder, or the one in it that has
+    this game: people choose what they unpacked."""
     from . import detect
-    where = shown(source, home)
+    where, into, doubt = shown(source, home), "", ""
     try:
         names = {name.lower() for name in os.listdir(source)}
     except PermissionError:
@@ -442,23 +462,33 @@ def _saves_in(source, now, home):
     found = detect.game_at(source)
     inner = [] if found or whole else _games_in(source)
     mine = [hit for hit in inner if _key(_folder_of(*hit)) == _key(now["folder"])]
-    found = found or (mine[0] if len(mine) == 1 else None)
+    beside = _beside(source, now, mine) if inner else []
+    if len(mine) == 1 and not beside and _came_with(*mine[0]):
+        found = mine[0]
     if found:  # the older RPG Makers keep the saves among the game's own files
-        source, spec = found[0].folder, found[1].saves(found[0])
-        sources = spec.seed if spec else []
-    elif _has_a_game(names) or folders.too_big(source):
-        raise InputError(f"{where} has more than saves in it. Choose the folder that only has the saves.")
+        source, sources = found[0].folder, _came_with(*found)
+        own = [] if sources else _own_save_folders(source, now)
+        if len(own) == 1:
+            source, sources, into = own[0], None, own[0].name
+    elif beside:
+        sources = beside
     else:
-        fitting = {""} if whole else _save_folders_in(source, now)
-        if fitting and "" not in fitting or inner and not fitting:
-            better = sorted(fitting) or [str(game.folder.relative_to(source)) for game, _backend in inner]
+        fitting = {""} if whole else _save_folders_in(source, now, home)
+        # with a game in there, all of it can't be taken. And what other engines' saves are called isn't known
+        mixed = inner and ("" in fitting or not fitting and not _known_names(now))
+        if mixed or _has_a_game(names) or folders.too_big(source):
+            raise InputError(f"{where} has more than saves in it. Choose the folder that only has the saves.")
+        better = sorted(fitting) or [str(hit[0].folder.relative_to(source)) for hit in inner if _came_with(*hit)]
+        if better and "" not in better:
             remember(*better)
             raise InputError(f"The saves aren't in {where} itself, but in a folder in it. Choose the right one: "
                              f"{', '.join(better[:5])}.")
-        sources = None if saved(source) else []
+        sources = None if saved(source) and not inner else []
+        if sources is None and not whole:
+            into, doubt = _depth(source, now, home)
     if sources == []:
         raise InputError(f"There are no saves in {where}.")
-    return source, sources
+    return source, sources, into, doubt
 
 
 def _games_in(source):
@@ -478,16 +508,88 @@ def _folder_of(game, backend):
     return spec.folder if spec else ""
 
 
-def _save_folders_in(source, now):
+def _came_with(game, backend):
+    """The saves among the files of a Windows game."""
+    spec = backend.saves(game) if backend else None
+    return spec.seed if spec else []
+
+
+def _beside(source, now, mine):
+    """The save files right in a folder that has games as well. mine: this game, if it's there; it may show which of
+    RPG Maker's names are the right ones."""
+    kinds = {path.suffix.lower() for hit in mine for path in _came_with(*hit)}
+    return [source / name for name in sorted(os.listdir(source))
+            if not ignored(name) and _called(SAVE_FILE, name, now) and os.path.isfile(source / name) and
+            (not kinds or os.path.splitext(name)[1].lower() in kinds)]
+
+
+def _own_save_folders(place, now):
+    """The folders in there that are called "Saves" and have saves that a game's scripts can have put there."""
+    return [folder for folder in _folders(place)
+            if SAVE_FOLDER.fullmatch(plain(folder.name)) and _scripted(folder, now)]
+
+
+def _scripted(folder, now):
+    return any(path.parent == folder for _name, path in _scripts_saves(folder, now))
+
+
+def _scripts_saves(folder, now):
+    """[(name, path)] of the saves that a game's scripts can have put there."""
+    return [(path.relative_to(folder), path) for path in saved(folder) if _called(SCRIPTED, path.name, now)]
+
+
+def _doubtful(folder):
+    """The name in LEFT for copies of which nobody knew whether the game finds them."""
+    return f"{folder}/?"
+
+
+def _within(now, home):
+    """In which folders of the save folder this game's scripts put its saves ("": right in it). Empty when that isn't
+    known: there are none, or only a copy that may be in the wrong place, and the game never saved over it."""
+    files = _scripts_saves(Path(now["location"]), now)
+    try:
+        if files and folders.fingerprint(files) in _left(_doubtful(now["folder"]), home):
+            return set()
+    except OSError:  # they stay, whatever they are
+        pass
+    return {_key(name.as_posix()).rpartition("/")[0] for name, _path in files}
+
+
+def _depth(source, now, home):
+    """Do saves from this folder belong right into the save folder, or into one in it that is called "Saves" as well?
+    Returns (its name or "", what to say when nothing tells)."""
+    from . import detect
+    name, within, below = source.name, _within(now, home), _own_save_folders(source, now)
+    if not _scripted(source, now):
+        if within or not below:
+            return "", ""
+        remember(below[0].name)
+        return "", f" If the game doesn't find them, choose the folder {below[0].name} in there instead."
+    if not SAVE_FOLDER.fullmatch(plain(name)) or within and within != {_key(name)}:
+        return "", ""
+    around = detect.game_at(source.parent)  # the Windows game: beside its program there are none?
+    if within or around and not _came_with(*around):
+        return name, ""
+    if around:
+        return "", ""
+    remember(name)
+    return "", f" If the game doesn't find them, put the folder {name} into an empty one and choose that one instead."
+
+
+def _save_folders_in(source, now, home):
     """The folders in there (relative paths; "" is `source` itself) that have files where this game looks for its saves:
     called like the present ones, like RPG Maker's or like those that Godot writes."""
-    present, found = folders.names(Path(now["location"])), set()
+    present, within, found = folders.names(Path(now["location"])), _within(now, home), set()
+
+    def fits(name):
+        folder, _, file = name.rpartition("/")
+        return name in present or folders.NOT_SAVES.fullmatch(name) or _called(SAVE_FILE, file, now) and (
+            not folder or bool(SCRIPTED.search(file)) and
+            (folder in within if within else bool(SAVE_FOLDER.fullmatch(folder))))
     for path in folders.files(source):
         parts = path.relative_to(source).parts
         for level in range(len(parts)):
-            name = "/".join(parts[level:])
-            if _key(name) in present or folders.NOT_SAVES.fullmatch(name) or \
-                    level == len(parts) - 1 and SAVE_FILE.search(name):
+            if fits(_key("/".join(parts[level:]))):
                 found.add("/".join(parts[:level]))
                 break
     return found

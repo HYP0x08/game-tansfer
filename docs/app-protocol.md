@@ -70,7 +70,8 @@ Without options it only looks. Changes, each done completely or not at all:
 - `--move-to <folder>` keeps the saves in that folder from now on,
 - `--default` brings them back to the normal place,
 - `--use <folder>` goes on with a copy of other saves: some that were kept, the Windows game's (its folder, or one
-  around it), a backup. A folder that has them deeper inside is an error; its text names the right ones.
+  around it), a backup. A folder that has them deeper inside is an error; its text names the right ones. When it isn't
+  certain that the game looks for them there, the `message` says what else to choose.
 
 Existing saves are never deleted. Which folder inside the chosen one it is, and which saves count when both places have
 some: [saves.md](saves.md).

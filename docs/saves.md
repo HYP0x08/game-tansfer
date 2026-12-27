@@ -100,12 +100,26 @@ keep a game's Windows version in a folder with just that name. Therefore:
 have: the folder that they unpacked, or a disk with several backups. Copying that as it is would put the saves one
 folder too deep, and the game would find none. So `saves._saves_in` looks what the folder is:
 
-- A Windows game, or a folder around exactly one with this game's save folder: only the game's own saves are taken.
+- A Windows game: only the game's own saves are taken.
 - One that was a save folder itself (it was kept, or the list of the chosen folder says so): all of it.
-- A folder with games or programs: refused.
+- A folder with games in it: RPG Maker's saves that are right in the folder, beside the games, and nothing else. When
+  there are none, the saves of the game in it, if exactly one there has this game's save folder. Otherwise it is
+  refused.
+- A folder with programs: refused.
 - Otherwise the names of the files tell. They must lie where this game looks for them: called like the present ones,
   like RPG Maker's saves or like Godot's logs. When only folders in it have such files, it is refused, and the message
-  names them. When no file says anything, the folder is taken as it is: other engines call their saves as they like.
+  names them. It never names one without saves. When no file says anything, the folder is taken as it is: other engines
+  call their saves as they like. Names like `save1.dat` therefore only count for a game with a folder in `Saves/`.
+
+RPG Maker XP, VX and VX Ace let a game's scripts choose the names (`saves.SCRIPTED` knows the same as
+`rpgmaker_rgss.SAVE_NAME`) and a folder, and `Saves/Save01.rvdata2` isn't rare. Then the folder that has `Saves` in it
+is the right one, and `Saves` itself would be copied one level too high. What tells (`saves._within`, `saves._depth`):
+
+1. The present saves: are they in `Saves`, too?
+2. The Windows game, when `Saves` was chosen in it, or the game itself: are there none beside its program?
+3. Nothing, on a new Mac for example. Then what was chosen is copied as it is, and the message says what to choose if
+   the game doesn't find the saves. Such a copy is noted in `Saves/.left-behind.json` (`_doubtful`) and isn't taken for
+   a proof, until the game has saved something. Otherwise the second try would be refused because of the first.
 
 ### Those of the Windows game
 

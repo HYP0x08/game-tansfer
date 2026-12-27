@@ -184,6 +184,9 @@ More in `docs/file-names.md`.
   `renamex_np` lets two folders change their names in one step.
 - **Compare folders by what the disk calls them** (`paths.spot`): upper and lower case, `が` as one or two characters,
   and links all give several spellings for one place.
+- **A folder `Saves` in a backup can be right or one too deep.** Many XP to VX Ace games keep their saves in one, others
+  don't, and the names of the files are the same. Look at the present saves and the Windows game (`saves._within`,
+  `saves._depth`); when they don't tell, say so. Refusing sent people to a folder with which the game had no saves.
 - **A path on a disk that isn't connected gives "Permission denied"**, not "No such file": only macOS may make folders
   in `/Volumes`. People then look for a permission that is missing. `model.disk_gone` knows better.
 

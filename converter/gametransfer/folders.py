@@ -102,13 +102,13 @@ def watch(*folders):
     return check
 
 
-def state(folder):
+def state(folder, into=""):
     """A text that is the same for two folders with the same saves, whatever a disk does to their names and times. Where
-    another file was deleted, it is another one."""
+    another file was deleted, it is another one. into: as if they were in a folder with this name."""
     here = saved(folder, strict=True)
     if os.path.lexists(Path(folder) / DELETED):
         here.append(Path(folder) / DELETED)
-    return fingerprint((path.relative_to(folder), path) for path in here)
+    return fingerprint((into / path.relative_to(folder), path) for path in here)
 
 
 def fingerprint(named):
