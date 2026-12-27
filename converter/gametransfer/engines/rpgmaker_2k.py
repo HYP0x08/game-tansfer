@@ -396,8 +396,8 @@ def _missing(db, system, heads, names, codec, says_complete, have):
 
 
 def _setup(path):
-    """RPG_RT.ini as {key in lower case: bytes}: which code page its title is in isn't known yet. Those of the player's own
-    section, [EasyRPG], begin with "easyrpg: "."""
+    """RPG_RT.ini as {key in lower case: bytes}: which code page its title is in isn't known yet. The keys of the player's
+    own section, [EasyRPG], begin with "easyrpg: "."""
     try:
         lines = path.read_bytes().splitlines() if path else []
     except OSError:

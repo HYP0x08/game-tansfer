@@ -147,14 +147,16 @@ More in `docs/file-names.md`.
   intact Japanese music (`ボス①.ogg`) Chinese.
 - **Windows packs names in MS-DOS's code page in Europe** (850, 852, 866), while the game's data is in the one of Windows.
   Some of these names come out right by themselves (król): one right name doesn't prove that the others are.
-- **A guess must not beat a proof.** Ten short Romanian texts fit Portuguese as well, but a file called `pădure` that the
-  data names is in one code page only.
+- **A guess must not beat a proof.** Ten short Romanian texts fit Portuguese as well, but a file called `pădure` that
+  the data names is in one code page only.
 - **A backslash can be the half of a character, and a folder at the same time**: a Japanese game with English texts asks
   for 能力表 as `”\—Í•\`, and EasyRPG Player looks for `—Í•` in the folder `”`. Test names with 表, ソ, 能 and 十.
 - **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
 - **The same bytes are a title in several languages.** The letter in the library's name (`RGSS104J.dll`) is no proof:
   most Chinese games for RPG Maker XP were made with the Japanese one. Everyday characters tell the languages apart,
   and better still the letters in the game's own texts.
+- **Test with names in two languages, too**: Korean games keep the Japanese names of their music. Such a mix is no word
+  list of any one language, and right Korean names were replaced by nonsense because of that.
 - **Korean looks like everyday Chinese**: the same bytes, in texts and in garbled file names. Only a list of common
   syllables tells them apart, and does it very well: two names are enough.
 - **Dots and quotes don't tell the language.** `……` and `「` have the same bytes in the Chinese and the Korean code page,
@@ -292,8 +294,8 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   `/usr/bin/python3` (3.9) work. Choose a Python by trying the imports, never by its version number (`python.py`).
 - **Code must run on Python 3.9**: no `match`, no `X | Y` types at run time, no `zip(strict=)`.
 - **`io.BufferedReader(raw)` closes `raw` when it is garbage-collected.** A temporary one closed our download stream.
-- **`(?!\S*…)` at every word reads the rest of the line again and again.** A line of 40 KB in a damaged `Game.ini` took 12
-  seconds. Give what looks ahead a limit (`\S{0,99}`).
+- **`(?!\S*…)` at every word reads the rest of the line again and again.** A line of 40 KB in a damaged `Game.ini` took
+  12 seconds. Give what looks ahead a limit (`\S{0,99}`).
 - **A regular expression that begins with a fixed character is 5 to 40 times as fast** on big files as one that begins
   with a choice (`[34]`) or a look-behind: up to 3 GB instead of 70 MB per second. Find the fixed part first, then look
   around it.

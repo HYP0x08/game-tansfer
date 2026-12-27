@@ -61,9 +61,12 @@ read the names. `look()` finds this pair for games whose data is in Unicode (RPG
    player types a name has every kana in its data, and 五 in GBK has the bytes of き in Big5.
 2. **From the names alone** (`_guessed()`), when the data is encrypted: they are no words as they are, but consist of
    everyday characters in another code page. Signs that every language has (`SIGNS`: ① Ⅱ ♥ ² and emoji) say nothing. Two
-   thirds of the names are enough, because Chinese games often have music with Japanese names. With 10 or more
-   characters from East Asia (`SURE`) that is taken for certain. With fewer, the files get **both names** in the app: a
-   clone takes no space, and a wrong name that nobody asks for does no harm. The checklist then has a warning (`need()`).
+   thirds of the names are enough, because games from China and Korea often have music with Japanese names. For the same
+   reason kana say nothing against Chinese or Korean. And when more than a quarter of the names are all in kana or all
+   in Russian letters (`PLAIN`), nobody has read them in a code page of East Asia: garbled names have such letters only
+   among Chinese characters. With 10 or more characters from East Asia (`SURE`) that is taken for certain. With fewer,
+   the files get **both names** in the app: a clone takes no space, and a wrong name that nobody asks for does no harm.
+   The checklist then has a warning (`need()`).
 3. **What can't be put right** (`left()`) is named in the checklist, too.
 
 Everything happens in the copy (`put_right()`). The game's own folder is never changed; "Play without converting" makes a
@@ -76,6 +79,12 @@ title counts.
 **Right names stay.** 27,600 made-up games in 23 languages, a third of the names with signs such as ～ ① ♥ ’, the data
 complete, half of it, nearly nothing or encrypted: in none was a right name replaced. In one of 200 a name was doubted,
 so that the file has both; many of these are names with `—` or `·`, which may well come from a Mac.
+
+**Right names in two languages**, encrypted, are harder: 40 games for each of 6, 12 and 30 names, a fifth to 70 % of
+them in the second language. Korean or Chinese with kana, Taiwanese or Russian with Japanese, Russian with German: no
+name was replaced. In 480 games each, that happened in 3 Korean ones with other Japanese names, in 4 Chinese ones with
+Korean names and in 1 German one with Japanese names. (Without the rules about kana: in up to 32 of 40 Korean games with
+kana.)
 
 **Garbled ones**, unpacked in 17 ways with macOS's own decoder, 14 games for each number, a tenth of the names with signs.
 "Wrong" is the share of files that the game wouldn't find:
@@ -113,6 +122,7 @@ first bytes of their own (`CHARACTERS`). Rarer ones count half, and what is no c
 
 - **Western texts are left out first** (`_western()`). An accent there stands in a word with plain letters, never more
   than two in a row. `N° 5` in an English line is no Chinese.
+- **Kana in a Korean text are left out**: they are the names of its music, and no everyday Korean.
 - **Korean has the same bytes as everyday Chinese characters.** The most common 163 syllables tell them apart: they are
   79 % of a Korean text, and 4 % of what a Chinese one would be in Korean.
 - **Russian** when nearly everything else makes words as in cp1251: `Дом`, `ДОМ` or `дом`, but not `доМ`, and none with

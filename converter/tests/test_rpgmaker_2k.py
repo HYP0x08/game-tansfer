@@ -38,7 +38,8 @@ TALK = {"cp932": ("ここはどこ……？", "「誰もいないようだ」", 
         "cp949": ("여기는 어디지……?", "「아무도 없는 것 같다…」", "문이 잠겨 있다…", "벌써 아침인가? 서두르자~")}
 
 # What people say in a game that was translated into English, as make() takes it together with Japanese names
-TRANSLATED = [line.encode("cp1252").decode("latin-1") for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
+TRANSLATED = [line.encode("cp1252").decode("latin-1")
+              for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
 
 
 # ---- making games ---------------------------------------------------------------------------------------------------
@@ -553,7 +554,7 @@ class FileNameTests(Base):
         self.assertEqual((game.facts["code_page"], game.facts["encoding"], game.facts["missing"]), ("cp932", None, []))
 
     def test_a_code_page_that_only_the_game_s_settings_tell(self):
-        """The player reads a number below [EasyRPG] itself. It doesn't look at anything else, so then it has to be told."""
+        """The player reads a number below [EasyRPG] itself. Nothing else counts for it, so then it has to be told."""
         for number, (line, code_page, encoding) in enumerate((
                 (b"[EasyRPG]\r\nEncoding=936\r\n", "gbk", None), (b"[easyrpg]\r\nencoding = 936\r\n", "gbk", None),
                 (b"[EasyRPG]\r\nEncoding=1253\r\n", "cp932", None), (b"[EasyRPG]\r\nEncoding=\r\n", "cp932", "cp932"),
@@ -564,7 +565,8 @@ class FileNameTests(Base):
             with open(folder / "RPG_RT.ini", "ab") as file:
                 file.write(line)
             facts = self.look(folder).facts
-            self.assertEqual((facts["code_page"], facts["encoding"]), (code_page, encoding and rm.CODE_PAGES[encoding]), line)
+            self.assertEqual((facts["code_page"], facts["encoding"]),
+                             (code_page, encoding and rm.CODE_PAGES[encoding]), line)
 
     def test_names_that_nobody_can_put_right(self):
         folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
@@ -965,8 +967,8 @@ class RealPlayerTests(Base):
         self.assertNotIn("Image not found", log)
 
     def test_names_in_a_translated_game(self):
-        """It finds the pictures under the names that a Western PC makes of Japanese ones: in a folder where the half of a
-        character is a backslash."""
+        """It finds the pictures under the names that a Western PC makes of Japanese ones: in a folder where the half of
+        a character is a backslash."""
         first = ("能力表", "表ソフト", "基本", "タイトル")  # 能, 表 and ソ have the byte of a backslash
         folder = self.make(names=[name.encode("cp932").decode("latin-1") for name in first], have="all",
                            code_page="latin-1", said=TRANSLATED, exe=None)

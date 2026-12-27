@@ -74,6 +74,8 @@ LETTER = rb"A-Za-z\x8a\x8c-\x8f\x9a\x9c-\x9f\xa3\xa5\xaa\xaf\xb3\xb9\xba\xbc\xbe
 ACCENTED = re.compile(rb"[\x8a\x8c-\x8f\x9a\x9c-\x9f\xc0-\xff]|[\xa3\xa5\xaa\xaf\xb3\xba\xbc\xbe](?=[%s])|"
                       rb"(?<=[%s])[\xb9\xbf]" % (LETTER, LETTER))
 KANA = re.compile("[\u3041-\u3096\u30a1-\u30fc]")
+# A name all in kana or Russian letters. In a garbled one these stand among Chinese characters
+PLAIN = re.compile(r"[\W\d_A-Za-z]*(?:[\u3041-\u3096\u30a1-\u30fc]{3,}|[\u0401-\u045f]{3,})[\W\d_A-Za-z]*")
 
 NUMBERS = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a byte that is no text for it: 128 and up
 # Where Apple's code pages for East Asia aren't the ones of Windows: {what a Mac reads: the bytes}. U+F870 and up are
@@ -108,8 +110,10 @@ def likely_code_page(texts):
     raw = b"\n".join(text for text in found if not _western(text))[:20_000]
     if not raw or 2 * _high(raw) < _high(b"".join(found)[:20_000]):
         return None
-    shares = {codec: _everyday(raw.decode(codec, "replace"), codec)[0] for codec in EAST_ASIA}
-    korean = [char in KOREAN for char in raw.decode("cp949", "replace") if char > "\u3000"]
+    as_read = {codec: raw.decode(codec, "replace") for codec in EAST_ASIA}
+    as_read["cp949"] = KANA.sub("", as_read["cp949"])  # Korean games have music with Japanese names, too
+    shares = {codec: _everyday(text, codec)[0] for codec, text in as_read.items()}
+    korean = [char in KOREAN for char in as_read["cp949"] if char > "\u3000"]
     if shares["cp949"] > 0.9 and sum(korean) >= 0.34 * len(korean):
         return "cp949"
     best = max(EAST_ASIA[:3], key=shares.get)
@@ -319,8 +323,10 @@ def right_name(name, facts):
         # No byte that is no character there, and never a way into another folder
         if not (re.search("[\uf8f0-\uf8f3]", better) or
                 re.search(r"[\\/\0]", better) and not re.search(r"[\\/]", form)):
-            found.append((read_as == "cp932" and not _natural(raw, codec), better))
-    better = min(found, key=lambda one: one[0])[1] if found else name  # the first one, or from Japan the first word
+            # The first one, or from Japan the first word: rather one without kana, which rarely stand among others
+            no_word = read_as == "cp932" and not _natural(raw, codec)
+            found.append((no_word, read_as == "cp932" and bool(KANA.search(better)), better))
+    better = min(found, key=lambda one: one[:2])[2] if found else name
     return name if plain(better, "NFC") == plain(form, "NFC") else better
 
 
@@ -450,12 +456,12 @@ def _guessed(files):
     own = language(names) if names else None
     if own or not names:  # there may still be a few signs and numbers
         return own and (own, own), False
-    found = []
+    found, right = [], sum(bool(PLAIN.fullmatch(name)) for name in names)
     # Characters without a picture (0x80 to 0x9f) come only from programs that take every byte for a character's number
     for read_as in ("latin-1",) if re.search("[\x80-\x9f]", "".join(names)) else (*GARBLED, "cp1252", *EAST_ASIA):
         raws = [raw for name in names for raw in as_bytes(name, read_as, not _one_language(name))[:1]]
         codec = likely_code_page(raws)
-        if codec in EAST_ASIA and codec != read_as:
+        if codec in EAST_ASIA and codec != read_as and (read_as not in EAST_ASIA or right <= len(names) / 4):
             words = [number for number in (_natural(raw, codec) for raw in raws) if number]
             share, number = _everyday(b" ".join(raws).decode(codec, "replace"), codec)
             if len(words) > 2 / 3 * len(names) or share > 0.9 and len(raws) == len(names):
@@ -490,11 +496,11 @@ def language(names):
 
 def _natural(raw, codec):
     """How many characters a name has in a code page of East Asia, if they are those of everyday words; else 0. Many
-    Chinese games have music with Japanese names."""
+    games from China and Korea have music with Japanese names."""
     if codec not in EAST_ASIA:
         return 0
     text = raw.decode(codec, "replace")
-    kana = len(KANA.findall(text)) if codec == "gbk" else 0
+    kana = len(KANA.findall(text)) if codec in ("gbk", "cp949") else 0
     share, number = _everyday(KANA.sub("", text) if kana else text, codec)
     return kana + number if share > 0.9 or not number else 0
 

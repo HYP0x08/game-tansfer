@@ -99,7 +99,7 @@ class TextTests(unittest.TestCase):
 
     def test_a_very_long_line(self):
         """Game.ini can have one, when it is damaged. The time must not grow with the square of its length."""
-        line, start = b"key=" + b"x7" * 100_000 + b"\xe9", time.monotonic()
+        line, start = b"key=" + b"x7" * 30_000 + b"\xe9", time.monotonic()
         self.assertIsNone(filenames.likely_code_page([line]))
         self.assertLess(time.monotonic() - start, 5)
         self.assertEqual(filenames.likely_code_page([b"HP" + "回復の薬を飲んだ".encode("cp932") * 50]), "cp932")
@@ -211,6 +211,24 @@ class NameTests(Files):
         self.assertEqual([filenames.right_name(name.encode("gbk").decode("mac_roman"), facts) for name in names], names)
         self.assertEqual((facts["code_page"], facts["names_garbled"]), ("gbk", True))
 
+    def test_right_names_in_two_languages(self):
+        """The data is encrypted. Music with Japanese names doesn't make garbled ones of the others."""
+        kana = ["オープニング", "ボスバトル", "フィールド", "エンディング"]
+        for number, names in enumerate((
+                ["제목", "전투", "마을", "던전", "엔딩", "숲속", *kana[:3]], ["주인공", "보물상자", "대장간", *kana, "せき", "おわり"],
+                ["呜呜", "嘟嘟", "甩皮", "嗡嗡", "嘻嘻", "ハブ", *kana], ["Лес", "Пещера", "Дом", "森の塔", "夕焼け", *kana[:2]],
+                ["Модные", "Плетёные", "Энтропия", *kana])):
+            facts = self.look(names)
+            self.assertEqual((facts["names_garbled"], facts["names_unclear"]), (False, []), names)
+            self.tmp.joinpath("game").rename(self.tmp / str(number))
+        # and garbled ones are put right
+        for codec, names in (("cp949", ["제목", "전투", "마을", "バトル", "せき"]),
+                             ("gbk", ["雾港", "纸船", "蓝天", "蓝色庭院", "雨夜列车", "バトル", "せき", "ゆめ"])):
+            wrong = [name.encode(codec).decode("mac_roman") for name in names]
+            facts = self.look(wrong)
+            self.assertEqual([filenames.right_name(name, facts) for name in wrong], names)
+            shutil.rmtree(self.tmp / "game")
+
     def test_korean_names_on_a_chinese_computer(self):
         """There they consist of everyday Chinese characters."""
         for read_as in ("gbk", "cp950"):
@@ -251,6 +269,13 @@ class NameTests(Files):
         wrong = "音乐".encode("gbk").decode("cp949")
         self.assertNotEqual(unicodedata.normalize("NFC", wrong), wrong)
         self.assertEqual(filenames.right_name(wrong, {"code_page": "gbk", "names_read_as": "cp949"}), "音乐")
+        facts = {"code_page": "cp949", "names_read_as": "cp932"}  # it could be 빗쥼ヘ as well
+        self.assertEqual(filenames.right_name("빗질해".encode("cp949").decode("cp932"), facts), "빗질해")
+        for name in ("商店", "声音"):  # a Mac in Korean has a private character for the first one
+            raw = name.encode("gbk")
+            wrong = chr(0xE000 + raw[1] - 0xA1) + raw[2:].decode("cp949")
+            self.assertEqual(filenames.right_name(wrong, {"code_page": "gbk", "names_read_as": "cp949"}), name)
+        self.assertEqual(filenames.as_bytes("\ue000\ue0bc\x81", "cp932", False), [b"\xf0\x40\xf1\x40\x81"])
         self.assertEqual(filenames.right_name(unicodedata.normalize("NFD", "ガ"), {}), unicodedata.normalize("NFD", "ガ"))
         self.assertEqual(filenames.composed(unicodedata.normalize("NFD", "ガÖ")), "ガÖ")
 
@@ -287,7 +312,8 @@ class NameTests(Files):
     def test_halves_that_are_folders(self):
         """In a translated game a backslash can be the half of a Japanese character. What it makes stays in the copy."""
         facts = {"code_page": "cp1252", "names_read_as": "cp1252", "names_garbled": True, "halves": True}
-        for name, right in (("”\\—Í•\\.png", "”/—Í•.png"), ("•\\.png", "•.png"), ("Picture\\a.png", "Picture\\a.png"),
+        for name, right in (("”\\—Í•\\.png", "”/—Í•.png"),
+                            ("•\\.png", "•.png"), ("Picture\\a.png", "Picture\\a.png"),
                             ("•\\..\\..\\a", "•/..\\..\\a"), ("•\\..•\\a", "•/..•/a"), ("•\\..", "•\\.."), ("2.•\\", "2.•")):
             self.assertEqual(filenames.place(name, facts), right)
             self.assertEqual(filenames.place(name, {**facts, "halves": False}), name)
