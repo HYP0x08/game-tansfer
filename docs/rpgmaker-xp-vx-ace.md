@@ -244,6 +244,7 @@ Windows which we don't download or pass on. The user copies the folder (`Standar
 `<data folder>/rtp/`, or names another place in the settings: `{"rtp": {"RPGVXAce": "<folder>"}}` (with `~`, too). It is
 also found with one or two folders around it, as in `rtp/Enterbrain/RGSS3/RPGVXAce`. It is put into the app. It is
 "missing" when `Game.ini` asks for it and the game has no window design of its own, else only a warning.
+For an encrypted game it is always only a warning: nobody can see whether its archive has one.
 
 ## Playing without converting
 

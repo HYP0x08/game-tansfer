@@ -107,7 +107,7 @@ That test shows no window. But read again how the new version's headless mode hi
 
 | Entry | Why |
 |---|---|
-| `name` | `Game Transfer/Profiles/<app>`. NW.js takes it as the folder for browser data below `~/Library/Application Support` (and `Caches`), and as the key for "only one at a time": a second start hands over to the running game and ends. MZ games are all called `rmmz-game` and would share both. |
+| `name` | `Game Transfer/Profiles/<title>`, named like the save folder. NW.js takes it as the folder for browser data below `~/Library/Application Support` (and `Caches`), and as the key for "only one at a time": a second start hands over to the running game and ends. MZ games are all called `rmmz-game` and would share both. |
 | `inject_js_start` | our `page.js`, before any script of the game, in every window. When the game has a script of its own here, `page.js` runs that at its end. |
 | `window` | the game's own; the title from `System.json`; 816×624 when there is no size; no icon whose file is missing |
 | `chromium-args` | the switches below. Of the game's own only `KEPT_SWITCHES` stay: the others tune old Windows graphics, or name folders. |
@@ -143,7 +143,8 @@ carried to and from Windows. Two layers do it:
 | any other path | unchanged, but backslashes separate folders everywhere: `%APPDATA%\Studio\1.dat` |
 
 - The app is signed, so this is not a nicety: one changed file and the app is damaged.
-- **RPG Maker's browser data** (window place, `localStorage`) is in `Game Transfer/Profiles/<app>`, not with the saves.
+- **RPG Maker's browser data** (window place, `localStorage`) is in `Game Transfer/Profiles/<title>`, not with the
+  saves.
 - **Other NW.js games** may have all their progress in `localStorage` or IndexedDB. Their browser data is therefore in
   the save folder (`Browser data`), and moves with it.
 - **Saves that came with the game** are copied in when the save folder has none.
@@ -160,8 +161,9 @@ carried to and from Windows. Two layers do it:
   without saving. It never makes an empty folder in the place of the link.
 
 **Playing without converting** (`run`): a temporary folder with links to the game's files and our own `package.json`.
-Same save folder, nothing copied. Node resolves links, so a plugin that uses its own folder (`__dirname`) ends up in the
-real game; `files.js` therefore knows that folder too (`original`).
+Same save folder, nothing copied (only when file names have to be put right are the files cloned). Node resolves links,
+so a plugin that uses its own folder (`__dirname`) ends up in the real game; `files.js` therefore knows that folder too
+(`original`).
 
 Old games came with Node.js 1 to 9, and newer versions have become stricter. `files.js` lets two habits of that time
 work: writing, renaming or deleting without a callback, and writing a number or a list as if it were text.
