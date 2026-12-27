@@ -137,6 +137,11 @@ def find_unity(version, config, module="Mono"):
     """The Unity install of exactly `version`; module names the Mac Build Support it needs (Mono or IL2CPP)."""
     installs = unity_installs(config)
     if version in installs:
+        backend = module.lower()
+        if downloads_allowed(config) and not has_backend(installs[version], backend) and \
+                unity_players.has_backend(version, backend):  # an earlier conversion downloaded what this one lacks
+            return player_only_install(version, {"player": unity_players.support_dir(version),
+                                                 "build": unity_players.changeset(version)})
         return installs[version]
     have = ", ".join(sorted(installs)) or "none"
     place = unity_players.where(version, "from Unity Hub")

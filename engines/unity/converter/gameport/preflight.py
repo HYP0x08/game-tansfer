@@ -147,7 +147,8 @@ def check_tools(profile, config):
         if unity is None:
             summary = f"This game needs exactly Unity {version} with {support}, which isn't on this Mac."
         elif template.player_only and config.get("typetree_dumps_download", True) and \
-                tools.typetree_dump(unity_players.international(version), config) is None:
+                tools.typetree_dump(unity_players.international(version), config) is None and \
+                not re.search(r"\berror:? 404\b", detail, re.I):  # that is what curl and Python say
             status = "warning"  # the file with the layouts, from TypeTreeDumps
             summary = (f"Unity {version}'s Mac player ({support}) is here, but a small file about this version can't "
                        "be downloaded right now. The converter tries again when you convert.")

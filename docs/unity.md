@@ -118,6 +118,12 @@ None as a rule: the Mac player is downloaded. When people get it from Unity Hub 
 (IL2CPP)* for a Mac, but no *(Mono)*. The player for Mono games is a part of the Mac Editor. So the hints for a Mono game
 name only the version, and never something to tick.
 
+Without an Editor, the layouts of a version's objects come from TypeTreeDumps. When the Mac player isn't there yet
+either, the check doesn't look whether they can be got: it says "ready", the player is downloaded, and then the
+conversion stops and says what is missing. The next check asks for the whole Unity. That needs a version that
+TypeTreeDumps doesn't have, `"typetree_dumps_download": false` in `local.json`, or a broken file. On 2026-12-27
+TypeTreeDumps had all 252 versions of 2021.3, 2022.3, 6000.0 and 6000.3 that Unity listed.
+
 ## Unity's Chinese edition
 
 Versions like `2022.3.2f1c1` are from Unity China. Unity's release list, the object layouts (TypeTreeDumps) and the

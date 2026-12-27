@@ -392,6 +392,11 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 - **Unity looks into `data.unity3d` first, for each of its files.** The converter began with the loose ones. After a new,
   packed version of a game was unpacked over an old one, it asked for the wrong Unity, or switched a file to Metal that
   nobody opens. In what order an engine looks is a question for the engine's own code, not a guess.
+- **The check and the conversion have to look for a thing in the same way.** The conversion found the Mac player that an
+  earlier one had downloaded, the check only looked into Unity's Editor: from then on it ended with an error for every
+  IL2CPP game of that Unity version. Try the check beside the conversion in every combination: what is on the Mac, what
+  is set, what can be reached.
+- **"Trying again" is a promise.** Say it only of an error that can pass. A 404 doesn't: say what else would do.
 - `engines/unity` holds a **commit** of game-porter (`engines/unity.commit`). Uncommitted work there isn't included:
   commit it there, then run `scripts/update_unity.sh`.
 - **After an import, run `tests/run.py unity`.** It names what is new for people: sentences of game-porter without a

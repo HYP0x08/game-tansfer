@@ -11,6 +11,7 @@ import hashlib
 import itertools
 import json
 import os
+import plistlib
 import shutil
 import signal
 import tempfile
@@ -382,6 +383,31 @@ class Preflight(Downloads):
         self.assertIsNone(template)
         action = unity["action"]  # a file the user already has, or the browser, instead of the conversion's download
         self.assertEqual((action["kind"], action["url"], action["accept_extensions"]), ("unity_player", PKG["il2cpp"], ["pkg"]))
+
+    def test_a_unity_without_the_player_that_was_downloaded_earlier(self):
+        """An Editor comes first, but not when it lacks the Mac player for this game, and that is here."""
+        U.ensure(VERSION, "il2cpp", self.server.fetch, log=lambda m: None, expand=fake_expand)
+        package, folder = Path(self.tmp.name) / Path(PKG["mono"]).name, Path(self.tmp.name) / "mono"
+        package.write_bytes(PKG_BYTES["mono"])
+        fake_expand(package, folder)
+        editor = Path(self.tmp.name) / "Unity.app/Contents"  # with the player for Mono games
+        (editor / "PlaybackEngines").mkdir(parents=True)
+        (folder / "TargetSupport.pkg.tmp/Payload").rename(editor / f"PlaybackEngines/{U.SUPPORT}")
+        (editor / "MonoBleedingEdge/lib/mono/unityjit-macos").mkdir(parents=True)
+        (editor / "Info.plist").write_bytes(plistlib.dumps({"CFBundleVersion": VERSION, "UnityBuildNumber": CHANGESET}))
+        config = {"unity_roots": [str(editor)]}
+        with mock.patch.object(preflight.il2cpp, "find_build_tools", lambda lift_python=None: {}), \
+                mock.patch.object(preflight.il2cpp, "find_toolchain", lambda *_: {}), \
+                mock.patch.object(preflight, "find_layouts"):
+            for backend, summary in (
+                    ("il2cpp", f"Unity {VERSION}'s Mac player (Mac Build Support (IL2CPP)) is here (no Unity Editor "
+                               "needed)."),
+                    ("mono", f"Unity {VERSION} with Mac Build Support (Mono) is installed.")):
+                unity = preflight.check_tools({"unity": VERSION, "backend": backend}, config)[0][0]
+                self.assertEqual((unity["status"], unity["summary"]), ("ready", summary))
+            config["unity_download"] = False  # a conversion then takes nothing but the Editor (ensure_unity)
+            unity = preflight.check_tools({"unity": VERSION, "backend": "il2cpp"}, config)[0][0]
+            self.assertEqual(unity["status"], "missing")
 
     def test_the_chinese_edition(self):
         server = chinese_server()

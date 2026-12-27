@@ -181,21 +181,30 @@ class ToolTests(PreflightTest):
             self.assertEqual((unity["status"], unity["summary"], unity["action"]["instructions"]),
                              ("missing", f"The Unity {UNITY} on this Mac is incomplete or can't be read.",
                               f"In Unity Hub, remove Unity {UNITY} and install it again{support}."))
-        # Mac Build Support alone, without an Editor: the layouts are downloaded, which can wait until the conversion
-        with mock.patch.object(preflight, "Template", return_value=mock.Mock(player_only=True)):
-            for config in {}, {"unity_download": False}:
-                needs, _template = preflight.check_tools({"unity": UNITY, "backend": "mono"}, config)
-                self.assertEqual((needs[0]["status"], needs[0]["action"]), ("warning", None))
-                self.assertIn("is here, but a small file about this version can't be downloaded", needs[0]["summary"])
-            # nothing will download it: that is off, or there is one, which can't be read
-            cut = self.root / f"dumps/{UNITY}.json"
-            cut.parent.mkdir()
-            cut.write_text("{")
-            for config in {"typetree_dumps_download": False}, {"typetree_dumps": str(cut.parent)}:
-                needs, _template = preflight.check_tools({"unity": UNITY, "backend": "mono"}, config)
-                self.assertEqual((needs[0]["status"], needs[0]["blocking"], needs[0]["summary"]),
-                                 ("missing", True, f"The Unity {UNITY} on this Mac is incomplete or can't be read."))
-                self.assertIn(f"Install Editor and choose exactly {UNITY}", needs[0]["action"]["instructions"])
+
+    def test_a_player_without_an_editor_and_without_layouts(self):
+        """They are downloaded, which can wait until the conversion. But then it has to ask for them, and there have to
+        be some."""
+        for config, file, reason, waits in (
+                ({}, None, "curl: (6) Could not resolve host", True),
+                ({"unity_download": False}, None, "curl: (6) Could not resolve host", True),
+                ({}, None, "curl: (22) The requested URL returned error: 404", False),
+                ({}, None, "HTTP Error 404: Not Found", False),
+                ({}, "cut-off.json", "can't be used", False),
+                ({"typetree_dumps_download": False}, None, "downloading is off", False),
+                ({"typetree_dumps_download": False, "unity_download": False}, None, "downloading is off", False)):
+            preflight.find_layouts.side_effect = ToolError(reason)
+            with self.subTest(config=config, reason=reason), \
+                    mock.patch.object(preflight, "Template", return_value=mock.Mock(player_only=True)), \
+                    mock.patch.object(tools, "typetree_dump", return_value=file):
+                unity = preflight.check_tools({"unity": UNITY, "backend": "mono"}, config)[0][0]
+                if waits:
+                    self.assertEqual((unity["status"], unity["action"]), ("warning", None))
+                    self.assertIn("is here, but a small file about this version can't be downloaded", unity["summary"])
+                else:
+                    self.assertEqual((unity["status"], unity["blocking"]), ("missing", True))
+                    self.assertEqual(unity["summary"], f"The Unity {UNITY} on this Mac is incomplete or can't be read.")
+                    self.assertIn(f"Install Editor and choose exactly {UNITY}", unity["action"]["instructions"])
 
     def test_the_chinese_edition_is_not_in_unity_hub(self):
         """Neither when it isn't there nor when something of it is missing."""
