@@ -143,8 +143,9 @@ programs that a game starts. RPG Maker does none of these.
 ## Speed
 
 Old MV versions and some plugins make **one step per screen refresh** and expect 60. On a 120 Hz display they would run
-at double speed. A version number doesn't tell, because plugins change it, so `page.js` counts the steps (`Input.update`
-runs once in each). More than 66 in a second, twice in a row: from then on `requestAnimationFrame` answers 60 times a
+at double speed. A version number doesn't tell, because plugins change it, so `page.js` counts the steps
+(`Input.update` and `TouchInput.update` run once in each; a plugin may have replaced one of them, so the larger number
+counts). More than 66 in a second, twice in a row: from then on `requestAnimationFrame` answers 60 times a
 second. Games that go by the clock (MV 1.6.1; MZ 1.0.0 and 1.8.0, read in their code) are left alone. The refreshes are
 limited and not the steps, so a plugin that fast-forwards isn't slowed down more than on a 60 Hz display.
 

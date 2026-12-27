@@ -100,16 +100,22 @@
     }
 
     // Which games run too fast can't be told from a version number, because plugins change it. So count the steps: the
-    // engine reads the keys once in each. Newer versions go by the clock and make 60 in a second on every display.
+    // engine reads the keys and the mouse once in each, and a plugin may have replaced one of these functions. Newer
+    // versions go by the clock and make 60 in a second on every display.
     function watchSpeed(input) {
-        var update = input.update, steps = 0, since = performance.now(), fast = 0;
-        input.update = function () {
-            steps += 1;
-            return update.apply(this, arguments);
-        };
+        var steps = [0, 0], since = performance.now(), fast = 0;
+        [input, window.TouchInput].forEach(function (device, i) {
+            var update = device && device.update;
+            if (typeof update === 'function') {
+                device.update = function () {
+                    steps[i] += 1;
+                    return update.apply(this, arguments);
+                };
+            }
+        });
         var timer = setInterval(function () {
-            var now = performance.now(), speed = steps * 1000 / (now - since);
-            steps = 0;
+            var now = performance.now(), speed = Math.max(steps[0], steps[1]) * 1000 / (now - since);
+            steps = [0, 0];
             since = now;
             fast = speed > 66 ? fast + 1 : 0;
             if (fast === 2) {

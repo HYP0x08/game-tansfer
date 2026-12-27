@@ -690,8 +690,25 @@ const scenarios = {
         r.randomized = vm.runInThisContext('main.isPathRandomized()');
     },
     speed() {
-        const play = perSecond => { for (let i = 0; i < perSecond; i++) { Input.update(); } now += 1000; tick(1000); };
         let updates = 0;
+function play(perSecond) {
+    for (let i = 0; i < perSecond; i++) { Input.update(); TouchInput.update(); }  // both in each step
+    now += 1000;
+    tick(1000);
+}
+
+function replaced(name) {  // by a plugin that doesn't call the old one
+    global.Input = {update() {}};
+    global.TouchInput = {update() {}};
+    scriptRan();
+    global[name].update = () => {};
+    scriptRan();
+    play(60); play(60);
+    r.normal = requestAnimationFrame === originalFrame;
+    play(120); play(120);
+    r.limited = requestAnimationFrame !== originalFrame;
+}
+
         global.Input = {update: () => { updates++; }};
         scriptRan();
         play(60); play(75); play(61);  // once too fast can be a hiccup
@@ -728,6 +745,7 @@ const scenarios = {
         SceneManager._scene = new Scene_Map(); tick(100);
         global.box = {ErrorPrinter: {innerText: 'Loading Error\n\nFailed to load: img/x.png'}}; tick(100); tick(100);
         fire('error', {message: 'Uncaught x', filename: 'a.js', lineno: 3});
+        global.TouchInput = {update() {}};
     },
     window() { fire('load'); tick(100); tick(1000); },  // one without the engine
     noisy() {  // a game that tries everything
@@ -749,6 +767,8 @@ console.log(JSON.stringify(r));
 """
 
 
+    noInput() { replaced('Input'); },
+    noTouchInput() { replaced('TouchInput'); },
 @unittest.skipUnless(NODE, "Node.js isn't on this Mac")
 class PageScriptTests(Case):
     """rpgmaker_mv_page.js, in a page made of stand-ins."""
@@ -829,6 +849,11 @@ document.title = "Small game";
 document.body.innerHTML = '<canvas id="c" width="816" height="624"></canvas>';
 const g = document.getElementById("c").getContext("2d");
 ["#204060", "#fc0", "#4f8", "#f48", "#fff"].forEach((c, i) => { g.fillStyle = c; g.fillRect(i * 100, i * 90, 300, 200); });
+    def test_the_speed_with_plugins(self):
+        for scenario in ("noInput", "noTouchInput"):
+            r, _messages = self.page(scenario)
+            self.assertEqual((r["normal"], r["limited"]), (True, True), scenario)
+
 function Utils() {}
 Utils.RPGMAKER_VERSION = "1.8.0";
 function Input() {}
