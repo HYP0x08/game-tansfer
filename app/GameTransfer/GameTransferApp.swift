@@ -20,10 +20,7 @@ struct GameTransferApp: App {
         }
         .defaultSize(width: 640, height: 700)  // room for what the game needs
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Choose Game…") { appDelegate.model.chooseGame() }
-                    .keyboardShortcut("o")
-            }
+            CommandGroup(replacing: .newItem) { ChooseGameButton(model: appDelegate.model).keyboardShortcut("o") }
             CommandGroup(replacing: .appSettings) { LanguageMenu(model: appDelegate.model) }
             CommandGroup(replacing: .help) {}
         }

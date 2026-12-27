@@ -37,6 +37,7 @@ enum UISnapshots {
             checkPlaying(model, game)
             checkSaves(model, game)
             checkRequirements(model, game)
+            checkOtherGame(model, game)
             checkQuestions(model)
             checkLanguage(game)
         }
@@ -537,6 +538,91 @@ enum UISnapshots {
         check("ui-no-python-message", message.contains("python.org") && message.contains("/opt/homebrew/bin/python3 (3.15.0)"), message)
     }
 
+    // MARK: - Choosing another game
+
+    /// Everything on the screen has to belong to one game: no other can be chosen while this one is being converted or
+    /// played, or its saves are being changed.
+    @MainActor static func checkOtherGame(_ model: AppModel, _ game: URL) {
+        let other = game.deletingLastPathComponent().appendingPathComponent("Other Game.exe")
+        try? Data("not really a program".utf8).write(to: other)
+        var panels = 0, chosen: URL?
+        let forbidden = model.pick
+        model.pick = { _ in
+            panels += 1
+            return chosen
+        }
+        defer { model.pick = forbidden }
+        var itemIsOn: (() -> Bool)?  // a menu without a window needs macOS 14.4
+        if #available(macOS 14.4, *) {
+            let menu = Choices(ChooseGameButton(model: model))  // made once, as the real menu is
+            itemIsOn = { menu.enabled == ["Choose Game…"] }
+        }
+        let slow = { (name: String) in SavesChange.move(to: URL(fileURLWithPath: "\(work)/Slow \(name)")) }
+
+        /// Tries every way to another game while something goes on.
+        func refused(_ name: String) {
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))  // until then the menu shows what was before
+            let (screen, before) = (model.screen, panels)
+            model.chooseGame()
+            let dropped = model.drop([other])
+            check("ui-other-game-\(name)", !dropped && model.game == game && model.screen == screen && panels == before
+                      && itemIsOn?() != true,
+                  "no panel, nothing dropped, the menu item is off: \(model.game?.lastPathComponent ?? "none")")
+        }
+
+        choose(model, game, "ready")
+        mode(convert: "slow", play: "long")
+        model.convert()
+        wait { model.progress > 0 }
+        refused("converting")
+        model.stop()
+        wait(8) { model.screen == .setup }
+        settle(model)
+        model.play()
+        wait { model.gameIsRunning }
+        refused("playing")
+        model.stop()
+        wait(8) { model.screen == .setup }
+        settle(model)
+
+        let buttons = { () -> [Bool] in  // the game, where the Mac app goes, and the check
+            let screen = Reading(SetupView(model: model))
+            return screen.buttons("Choose…") + screen.buttons("Check Again")
+        }
+        let (free, border) = (buttons(), dropBorder(model))
+        model.changeSaves(slow("Not Allowed"))
+        refused("saves")
+        check("ui-other-game-saves-buttons", free == [true, true, true] && buttons() == [false, true, false] && border && !dropBorder(model),
+              "Choose… and Check Again are off, and no border invites to drop a game")
+        wait { !model.isChangingSaves }
+        check("ui-other-game-saves-error", model.savesError?.contains("Permission denied") == true && model.game == game,
+              "said where the saves were changed: \(model.savesError ?? "nothing")")
+
+        // On the result screen another game leads to its own setup screen.
+        guard let result = convert(model, "boot-tested") else { return check("ui-other-game-result", false, "no result") }
+        let again = { Reading(ResultView(model: model, result: result)).buttons("Convert Another Game") }
+        model.changeSaves(slow("Saves"))
+        refused("result-saves")
+        model.startOver()
+        check("ui-other-game-start-over", model.screen == .result && again() == [false], "the result stays until the saves are moved")
+        wait { !model.isChangingSaves }
+        check("ui-other-game-saves-said", model.saves?.message?.contains("now keeps its saves in") == true && again() == [true]
+                  && itemIsOn?() != false, model.saves?.message ?? "nothing said")
+        model.chooseGame()
+        check("ui-other-game-cancelled", panels == 1 && model.screen == .result, "a cancelled panel changes nothing")
+        chosen = other
+        model.chooseGame()
+        check("ui-other-game-result", model.screen == .setup && model.result == nil && model.game == other,
+              "\(model.screen) with \(model.game?.lastPathComponent ?? "no game")")
+        settle(model)
+        check("ui-other-game-dropped", model.drop([game]) && model.game == game && !model.drop([]) && !model.drop([URL(string: "https://example.com")!]),
+              "a file is taken, a link isn't")
+        settle(model)
+        forgetSaves()
+        model.recheck()
+        settle(model)
+    }
+
     // MARK: - Questions
 
     @MainActor static func checkQuestions(_ model: AppModel) {
@@ -840,13 +926,27 @@ enum UISnapshots {
     }
 
     @MainActor static func render<V: View>(_ view: V, _ name: String, dark: Bool = false, width: CGFloat = 640, height: CGFloat = 500) {
+        save(host(view, dark: dark, width: width, height: height), name)
+    }
+
+    @MainActor static func host<V: View>(_ view: V, dark: Bool = false, width: CGFloat = 640, height: CGFloat = 500) -> NSView {
         // A window would paint this background; offscreen it must be added, or dark mode renders on white.
         let host = NSHostingView(rootView: view.frame(width: width, height: height)
             .background(Color(nsColor: .windowBackgroundColor)))
         host.frame = NSRect(x: 0, y: 0, width: width, height: height)
         host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         host.layoutSubtreeIfNeeded()
-        save(host, name)
+        return host
+    }
+
+    /// Whether the window invites to drop what is dragged over it: with a coloured border, 4 to 7 points from its edge.
+    @MainActor static func dropBorder(_ model: AppModel) -> Bool {
+        let colors = [true, false].map { dragging -> NSColor? in
+            model.isDropTarget = dragging
+            let picture = bitmap(host(SetupView(model: model)))
+            return picture?.colorAt(x: picture!.pixelsWide * 55 / 6400, y: picture!.pixelsHigh / 2)
+        }
+        return colors[0] != colors[1]
     }
 
     /// An alert's panel, laid out as runModal would show it.
@@ -858,14 +958,18 @@ enum UISnapshots {
     }
 
     @MainActor static func save(_ view: NSView, _ name: String) {
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        try? bitmap(view)?.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(pictures)/\(name).png"))
+    }
+
+    @MainActor static func bitmap(_ view: NSView) -> NSBitmapImageRep? {
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
         NSGraphicsContext.saveGraphicsState()  // an alert's own background is drawn by the window server
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
         NSColor(white: 0.93, alpha: 1).setFill()
         view.bounds.fill()
         NSGraphicsContext.restoreGraphicsState()
         view.cacheDisplay(in: view.bounds, to: rep)
-        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "\(pictures)/\(name).png"))
+        return rep
     }
 }
 

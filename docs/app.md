@@ -44,6 +44,10 @@ It shows what the converter answers, so a new backend needs no change here.
 | `can_run: true` and no `blockers` | **Play Now** |
 | `requirements[].action` | its instructions, a button for `url` ("Learn More…" for `kind: tool`, else "Download…"), and one to add the downloaded file when it has `accept_extensions`. `label` is the name of that second one, so it says "use" or "add", not "get" |
 
+- **Another game** can't be chosen while one is being converted or played, or its saves are being changed
+  (`canChooseGame`): the screen, and what is said at the end, would name the wrong one. The menu item, the buttons (also
+  **Convert Another Game**) and a dropped file ask that. `setGame` doesn't: starting over goes through it as well. A
+  game chosen on the result screen leads to its own setup screen.
 - **Test-start the Mac app** is the converter's `--test`: in the background (`auto`, the default), with the game's
   window (`window`), or `off`. The default isn't passed on as an option, because an option beats `$GAMETRANSFER_TEST`,
   and the tests need `quiet` in there to count. Settings key: `testStart`; where that is missing, an older `bootTest`
@@ -192,6 +196,8 @@ macOS 13 to 15, an account without Homebrew.
 - **`Text("a" + "b")` isn't translated**: that is a String, not a key. The same goes for a String variable.
 - **A `@Published` property with a default value calls its `didSet` when `init` sets it**, and then stores a setting
   that nobody chose. Declare it without a default: then `init` only gives it its first value.
+- **A button right in the App's `body` (`.commands`) stays on, whatever `.disabled` says**: nothing there observes the
+  model. A small view with `@ObservedObject` does (`ChooseGameButton`, `LanguageMenu`).
 
 **Processes**
 

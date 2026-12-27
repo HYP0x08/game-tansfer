@@ -47,15 +47,21 @@ struct SetupView: View {
             RoundedRectangle(cornerRadius: 10)
                 .strokeBorder(Color.accentColor, lineWidth: 3)
                 .padding(4)
-                .opacity(model.isDropTarget ? 1 : 0)
+                .opacity(model.isDropTarget && model.canChooseGame ? 1 : 0)
                 .allowsHitTesting(false)
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, url.isFileURL else { return false }
-            model.setGame(url)
-            return true
-        } isTargeted: { model.isDropTarget = $0 }
+        .dropDestination(for: URL.self) { urls, _ in model.drop(urls) } isTargeted: { model.isDropTarget = $0 }
     }
+}
+
+/// Asks for the game: in the menu, on the first screen and next to the chosen game. In the menu it has to be a view
+/// that observes the model: what the app's `body` says about a button there isn't looked at again when the model
+/// changes.
+struct ChooseGameButton: View {
+    @ObservedObject var model: AppModel
+    var title: LocalizedStringKey = "Choose Game…"
+
+    var body: some View { Button(title, action: model.chooseGame).disabled(!model.canChooseGame) }
 }
 
 /// The first thing to see: where to drop a game.
@@ -71,7 +77,7 @@ struct Welcome: View {
                     .accessibilityHidden(true)
                 Text("Drop a Windows game here").font(.title.bold())
                 Text("Its .exe file, or the folder it is in.").foregroundStyle(.secondary)
-                Button("Choose Game…", action: model.chooseGame)
+                ChooseGameButton(model: model)
                     .controlSize(.large)
                     .keyboardShortcut(.defaultAction)
                     .padding(.top, 4)
@@ -181,7 +187,7 @@ struct GameSection: View {
                     }
                 }
                 Spacer(minLength: 8)
-                Button("Choose…", action: model.chooseGame)
+                ChooseGameButton(model: model, title: "Choose…")
             }
             if model.preflight?.game.support == .experimental {
                 SymbolRow(symbol: "testtube.2") {
@@ -386,9 +392,9 @@ struct RequirementsSection: View {
                     if model.mayBeConverted { Text("What this game needs") } else { Text("This game can't be converted") }
                 }
                 Spacer()
-                Button("Check Again", action: model.recheck)
+                Button("Check Again", action: model.recheck)  // its answer would replace that of a change of the saves
                     .controlSize(.small)
-                    .disabled(model.preflightState == .checking || model.isImportingPackage)
+                    .disabled(model.preflightState == .checking || model.isImportingPackage || model.isChangingSaves)
             }
         }
     }

@@ -1,8 +1,9 @@
 """Stand-in for gametransfer.saves: looks, moves (--move-to), brings back (--default) and goes on with others (--use). A folder
 whose path contains "Has Saves" already has saves; one with "Not Allowed" is refused; one with "Not Connected" is on a disk
-that is gone."""
+that is gone; one with "Slow" takes a second."""
 import json
 import sys
+import time
 
 from . import stub
 
@@ -13,6 +14,8 @@ def main():
     if "--json" not in args:
         print("stub: expected --json", file=sys.stderr)
         return 2
+    if folder and "Slow" in folder:
+        time.sleep(1)
     if folder and "Not Allowed" in folder:
         print(json.dumps(stub.localized({"ok": False, "error": f"Saves can't be kept in {folder}: Permission denied."}),
                          ensure_ascii=False))

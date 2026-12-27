@@ -52,6 +52,7 @@ struct ResultView: View {
                 Button(action: model.startOver) {
                     if result.outcome == .built { Text("Convert Another Game") } else { Text("Back") }
                 }
+                .disabled(!model.canChooseGame)
                 Spacer()
                 if result.app != nil {
                     Button("Open Game", action: model.openGame).keyboardShortcut(.defaultAction)

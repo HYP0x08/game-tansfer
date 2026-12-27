@@ -125,6 +125,10 @@ final class AppModel: ObservableObject {
 
     var isBusy: Bool { screen == .converting || screen == .playing }
 
+    /// No other game while this one is being converted or played, or its saves are being changed: everything on the
+    /// screen, and what is said at the end, would name the wrong one.
+    var canChooseGame: Bool { !isBusy && !isChangingSaves }
+
     /// false when it is clear already that this game can't be converted, whatever the user adds. An engine that is only
     /// missing on this Mac can be added.
     var mayBeConverted: Bool {
@@ -156,7 +160,9 @@ final class AppModel: ObservableObject {
 
     // MARK: Choosing the game and the output folder
 
+    /// Shows this game on the setup screen and checks it. The ways that lead here ask canChooseGame first.
     func setGame(_ url: URL?) {
+        if screen == .result { (result, screen) = (nil, .setup) }
         game = url
         defaults.set(url?.path, forKey: "game")
         allowMissingPackages = false
@@ -165,6 +171,7 @@ final class AppModel: ObservableObject {
     }
 
     func chooseGame() {
+        guard canChooseGame else { return }
         let chosen = pick { panel in
             panel.canChooseFiles = true
             panel.canChooseDirectories = true
@@ -174,6 +181,13 @@ final class AppModel: ObservableObject {
             panel.directoryURL = game?.deletingLastPathComponent()
         }
         if let chosen { setGame(chosen) }
+    }
+
+    /// Takes the game that was dropped on the window. false: it was refused.
+    func drop(_ urls: [URL]) -> Bool {
+        guard canChooseGame, let url = urls.first, url.isFileURL else { return false }
+        setGame(url)
+        return true
     }
 
     /// The user's own Applications folder needs no password, and Spotlight finds the games there. No space in the name:
@@ -438,6 +452,7 @@ final class AppModel: ObservableObject {
 
     /// Back to the setup screen: with the same game when it didn't work, ready for another one when it did.
     func startOver() {
+        guard canChooseGame else { return }
         let done = result?.app != nil
         (result, savesMessage, savesError) = (nil, nil, nil)
         screen = .setup
