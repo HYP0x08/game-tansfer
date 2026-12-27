@@ -583,6 +583,26 @@ class BuildTests(Games):
             self.assertEqual(settings["patches"], [f"{place}Patches/one", "/elsewhere/two"])
             self.assertEqual(settings["midiSoundFont"], f"{place}Audio/own.sf2")
 
+    def test_garbled_files_that_a_game_made_for_mkxpz_names(self):
+        """mkxp.json has the right names. The user's folder doesn't, only the copy in the app or the one for `play`."""
+        folder, work = self.garbled("game"), self.temp / "work"
+        for name in ("先頭.rb", "音源.sf2", "修正.zip"):
+            (folder / name.encode("cp932").decode("mac_roman")).write_bytes(b"# first")
+        (folder / "mkxp.json").write_text(json.dumps({
+            "preloadScript": ["先頭.rb", "missing.rb"], "midiSoundFont": "音源.sf2", "patches": "修正.zip"}))
+        before = self.contents(folder)
+        work.mkdir()
+        started = rgss.run(self.identify(folder), self.engine, self.temp / "saves", work)
+        for app, scripts in (self.convert(folder), "../Game/"), (Path(started.argv[0]).parents[2], f"{work}/game/"):
+            settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
+            place = scripts.replace("../Game/", "")
+            self.assertEqual(settings["preloadScript"][-3:-1], [str(Path(settings["preloadScript"][0]).with_name("saves.rb")),
+                                                                f"{scripts}先頭.rb"])
+            self.assertEqual((settings["midiSoundFont"], settings["patches"]), (f"{place}音源.sf2", [f"{place}修正.zip"]))
+            for name in (settings["midiSoundFont"], *settings["patches"]):
+                self.assertTrue((app / "Contents/Game" / name).is_file(), name)
+        self.assertEqual(self.contents(folder), before)
+
     def test_playing_without_converting(self):
         folder = self.game(3, files={"Save01.rvdata2": b"one", "My font.otf": b"font"}, packed=False)
         shutil.copy(folder / "Data/Scripts.rvdata2", folder / "Game.rgss3a")

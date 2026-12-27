@@ -138,7 +138,8 @@ that is missing stops them. VX Ace's own `System\` often holds nothing but the l
 
 Paths are relative to `Contents/Game`, where the engine starts. Only scripts are looked for in `Contents/Resources`
 first, hence `game-transfer/saves.rb`. A game that was made for mkxp-z brings its own `mkxp.json`: looks and behaviour
-are taken from it (`OWN_SETTINGS`), and its patches; its own first scripts run after ours.
+are taken from it (`OWN_SETTINGS`), and its patches; its own first scripts run after ours. The files that it names are
+looked for in the copy with the right names: in the user's folder they may still be garbled (`file-names.md`).
 
 ## Saves: two folders that look like one
 

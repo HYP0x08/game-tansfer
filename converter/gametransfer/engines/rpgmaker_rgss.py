@@ -469,14 +469,14 @@ def build(game, runtime, app, ctx):
         if folder:
             app.copy(folder, f"Resources/{OURS}/rtp/{name}")
             packages.append(f"../Resources/{OURS}/rtp/{name}")
-    ours = app.resources / OURS
-    for name, data in _scripts(runtime, game):
+    ours, folder = app.resources / OURS, app.contents / "Game"
+    for name, data in _scripts(runtime, game, folder):
         app.write(ours / name, data)
     app.copy(Path(runtime).parent / "stdlib", ours / "ruby")
     app.copy(Path(runtime).parent / "LICENSE.txt", app.resources / "mkxp-z license.txt")
-    own = [f"../Game/{name}" for name in _own_preloads(game)]
+    own = [f"../Game/{name}" for name in _own_preloads(game, folder)]
     app.write("Game/mkxp.json", _config(game, save_folders.default_folder(game), OURS, own, f"../Resources/{OURS}/ruby",
-                                        packages))
+                                        packages, folder))
     app.write(f"Game/{game.facts['name']}.ini", _ini(game))
     for picture in ("icon.png", "icon.ico"):
         if (game.folder / picture).is_file():
@@ -510,10 +510,10 @@ def _fonts(game):
             if p.suffix.lower() in FONTS and p.is_file() and p.name.lower() not in there]
 
 
-def _scripts(runtime, game):
-    """[(name in our folder, content)] of the scripts that run before the game's."""
+def _scripts(runtime, game, folder):
+    """[(name in our folder, content)] of the scripts that run before the game's. folder: see _own_preloads."""
     here, theirs = Path(__file__).parent, Path(runtime).parent / "scripts" / "preload"
-    own = {Path(name).name.lower() for name in _own_preloads(game)}
+    own = {Path(name).name.lower() for name in _own_preloads(game, folder)}
     out = [(name, (theirs / name).read_bytes()) for name in _shipped(game) if name not in own]
     return out + [(name, (here / f"rpgmaker_rgss_{name}").read_bytes()) for name in SCRIPTS]
 
@@ -543,22 +543,25 @@ def _names(value):
     return [name for name in values if isinstance(name, str)]
 
 
-def _own_preloads(game):
-    """Scripts in the game's folder that its own mkxp.json wants to run first."""
-    return [name for name in _names(_mkxp_json(game).get("preloadScript")) if (game.folder / name).is_file()]
+def _own_preloads(game, folder):
+    """Scripts of the game that its own mkxp.json wants to run first. folder: the game's files with their right names;
+    in the user's folder they may still be garbled."""
+    return [name for name in _names(_mkxp_json(game).get("preloadScript")) if (folder / name).is_file()]
 
 
-def _config(game, saves, ours, own_scripts, ruby, packages, folder=None):
+def _config(game, saves, ours, own_scripts, ruby, packages, folder, elsewhere=False):
     """mkxp.json. saves: the save folder; ours, own_scripts, ruby, packages: paths as mkxp-z finds them from the folder
-    that this file is in; folder: the game's folder when it is another one."""
+    that this file is in; folder: the game's files with their right names; elsewhere: that isn't the folder of this
+    file."""
     facts, settings = game.facts, _mkxp_json(game)
     out = {key: value for key, value in settings.items() if key in OWN_SETTINGS}
     place, name = save_folders.default_folder(game).split("/Application Support/", 1)[1].rsplit("/", 1)
     names = [n for n, _data in ((n, None) for n in _shipped(game)) if n not in {Path(s).name for s in own_scripts}]
     sounds = settings.get("midiSoundFont")
-    if not (isinstance(sounds, str) and (game.folder / sounds).is_file()):
+    if not (isinstance(sounds, str) and (folder / sounds).is_file()):
         sounds = INSTRUMENTS
-    here = Path(folder or "")  # what the game's own settings name is found from the folder that mkxp-z starts in
+    # What the game's own settings name is found from the folder that mkxp-z starts in.
+    here = Path(folder if elsewhere else "")
     out.update({
         "rgssVersion": facts["rgss"], "execName": facts["name"], "windowTitle": game.title,
         "dataPathOrg": place, "dataPathApp": name,  # where mkxp-z keeps the player's keys: the same folder
@@ -570,8 +573,8 @@ def _config(game, saves, ours, own_scripts, ruby, packages, folder=None):
         "saves": str(saves), "encoding": facts["encoding"],
         "unreachable": translate("The folder with this game's saves can't be used: {}. If it is on another disk, "
                                  "connect that disk and start the game again."),
-        "hidden": [p.name for p in _saves_here(game)] if folder else []}
-    if folder:
+        "hidden": [p.name for p in _saves_here(game)] if elsewhere else []}
+    if elsewhere:
         out["gameTransfer"]["game"] = str(folder)
     return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
 
@@ -634,8 +637,6 @@ def run(game, runtime, saves_folder, work):
     start, ours = app / "Contents/Game", app / "Contents/Resources" / OURS
     start.mkdir()
     ours.mkdir()
-    for name, data in _scripts(runtime, game):
-        (ours / name).write_bytes(data)
     for font in _fonts(game):
         clone(font, start / "Fonts" / font.name)
     folder = game.folder
@@ -644,13 +645,16 @@ def run(game, runtime, saves_folder, work):
         for src, name in _own_files(game):
             clone(src, folder / name)
         filenames.put_right(folder, game.facts)
+    for name, data in _scripts(runtime, game, folder):
+        (ours / name).write_bytes(data)
     archive = game.facts["archive"]
     places = [str(folder / filenames.right_name(archive, game.facts))] if archive else []
     places.append(str(folder))
     places += [str(folder) for folder in (rtp_folder(name, load_config()) for name in _rtp_names(game)) if folder]
-    own = [str(game.folder / name) for name in _own_preloads(game)]
+    own = [str(folder / name) for name in _own_preloads(game, folder)]
     (start / "mkxp.json").write_text(
-        _config(game, saves_folder, str(ours), own, str(Path(runtime).parent / "stdlib"), places, folder),
+        _config(game, saves_folder, str(ours), own, str(Path(runtime).parent / "stdlib"), places, folder,
+                elsewhere=True),
         encoding="utf-8")
     (start / f"{game.facts['name']}.ini").write_text(_ini(game), encoding="utf-8")
     # When Game Transfer was downloaded, its files have macOS's mark for that, the copy has it too, and macOS may refuse
