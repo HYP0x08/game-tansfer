@@ -400,10 +400,11 @@ def use(folder, source, home=None):
     source, now = _absolute(source), look(folder, home)
     _place(folder, home)
     _usable(now)
-    old, where = Path(now["location"]), shown(source, home)
-    sources = _saves_in(source, where)
+    old = Path(now["location"])
     if inside(source, old) or inside(old, source):
         raise InputError(f"The present saves are in {shown(old, home)}. Choose the folder with the other ones itself.")
+    source, sources = _saves_in(source, now, home)
+    where = shown(source, home)
 
     def copy(draft):
         return folders.copy(source, draft) if sources is None else _copy_files(sources, draft)
@@ -422,26 +423,70 @@ def use(folder, source, home=None):
     return _answer(folder, home, copied, aside, aside, message)
 
 
-def _saves_in(source, where):
-    """The files to take from there. None: all of them."""
+def _saves_in(source, now, home):
+    """(the folder with the saves, the files to take from there or None for all of them). That is the chosen folder, or
+    the one in it that has this game: people choose what they unpacked."""
     from . import detect
+    where = shown(source, home)
     try:
-        names = os.listdir(source)
+        names = {name.lower() for name in os.listdir(source)}
     except PermissionError:
         raise not_allowed(where) from None
     except OSError:
         raise InputError(f"{where} isn't a folder that can be read.") from None
+    whole = _is_kept(source) or _key(_owner(source) or "") == _key(now["folder"])  # it was the save folder itself
     found = detect.game_at(source)
+    inner = [] if found or whole else _games_in(source)
+    mine = [hit for hit in inner if _key(_folder_of(*hit)) == _key(now["folder"])]
+    found = found or (mine[0] if len(mine) == 1 else None)
     if found:  # the older RPG Makers keep the saves among the game's own files
-        spec = found[1].saves(found[0])
+        source, spec = found[0].folder, found[1].saves(found[0])
         sources = spec.seed if spec else []
-    elif _has_a_game({name.lower() for name in names}) or folders.too_big(source):
+    elif _has_a_game(names) or folders.too_big(source):
         raise InputError(f"{where} has more than saves in it. Choose the folder that only has the saves.")
     else:
+        fitting = {""} if whole else _save_folders_in(source, now)
+        if fitting and "" not in fitting or inner and not fitting:
+            better = sorted(fitting) or [str(game.folder.relative_to(source)) for game, _backend in inner]
+            remember(*better)
+            raise InputError(f"The saves aren't in {where} itself, but in a folder in it. Choose the right one: "
+                             f"{', '.join(better[:5])}.")
         sources = None if saved(source) else []
     if sources == []:
         raise InputError(f"There are no saves in {where}.")
-    return sources
+    return source, sources
+
+
+def _games_in(source):
+    """[(game, backend)] in the folders of this one, with the names that they have when they are chosen themselves."""
+    from . import detect
+    out = []
+    for _source, game, _backend in detect._inner(source)[0]:
+        try:
+            out.append(detect.identify(game.folder))
+        except InputError:  # it was unpacked wrongly, for example
+            out.append((game, None))
+    return out
+
+
+def _folder_of(game, backend):
+    spec = backend.saves(game) if backend and not game.problems else None
+    return spec.folder if spec else ""
+
+
+def _save_folders_in(source, now):
+    """The folders in there (relative paths; "" is `source` itself) that have files where this game looks for its saves:
+    called like the present ones, like RPG Maker's or like those that Godot writes."""
+    present, found = folders.names(Path(now["location"])), set()
+    for path in folders.files(source):
+        parts = path.relative_to(source).parts
+        for level in range(len(parts)):
+            name = "/".join(parts[level:])
+            if _key(name) in present or folders.NOT_SAVES.fullmatch(name) or \
+                    level == len(parts) - 1 and SAVE_FILE.search(name):
+                found.add("/".join(parts[:level]))
+                break
+    return found
 
 
 def _copy_files(sources, draft):

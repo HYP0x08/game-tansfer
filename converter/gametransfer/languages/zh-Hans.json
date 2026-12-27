@@ -164,6 +164,7 @@
 "There are no saves in {}.": "{} 里没有存档。",
 "{} isn't a folder that can be read.": "{} 不是可以读取的文件夹。",
 "{} has more than saves in it. Choose the folder that only has the saves.": "{} 里不只有存档。请选择只放存档的那个文件夹。",
+"The saves aren't in {} itself, but in a folder in it. Choose the right one: {}.": "存档不在 {} 里，而在它的子文件夹里。请选择正确的那个：{}。",
 "{} is open. Close the game first, so that nothing it saves gets lost.": "{} 正在运行。请先退出游戏，免得它存的进度丢失。",
 "The save file {} is still in iCloud. Open {} in Finder, click the cloud beside the file, and try again when it has arrived.": "存档文件 {} 还在 iCloud 里，没有下载到这台 Mac。请在访达里打开 {}，点文件旁边的云朵图标，下载完后再试一次。",
 "Something changed the files in {} meanwhile. Close the game, and if the folder is synced, wait until that is done. Then try again.": "复制期间 {} 里的文件有变动。请先退出游戏；如果这个文件夹会自动同步，请等同步完成，然后再试一次。",

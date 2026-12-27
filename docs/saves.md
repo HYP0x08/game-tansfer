@@ -89,6 +89,19 @@ keep a game's Windows version in a folder with just that name. Therefore:
 5. When the folder with the saves is missing, one with its name or its files counts as the same one, moved or renamed.
 6. Nothing inside a Windows game's folder is ever used (`detect.inside_a_game`), nor inside an app.
 
+### Going on with other saves
+
+`--use <folder>` puts a copy of other saves in the place of the present ones, which are kept. People choose what they
+have: the folder that they unpacked, or a disk with several backups. Copying that as it is would put the saves one
+folder too deep, and the game would find none. So `saves._saves_in` looks what the folder is:
+
+- A Windows game, or a folder around exactly one with this game's save folder: only the game's own saves are taken.
+- One that was a save folder itself (it was kept, or the list of the chosen folder says so): all of it.
+- A folder with games or programs: refused.
+- Otherwise the names of the files tell. They must lie where this game looks for them: called like the present ones,
+  like RPG Maker's saves or like Godot's logs. When only folders in it have such files, it is refused, and the message
+  names them. When no file says anything, the folder is taken as it is: other engines call their saves as they like.
+
 Saves that came with the Windows game (`SaveSpec.seed`) are copied in only when the save folder has none.
 
 ## Limits
