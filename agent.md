@@ -325,10 +325,17 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 
 ## Game Porter import
 
-- Tests of `engines/unity` that wait for a process (`test_cancel_...`) fail when many test modules run at once and pass
-  alone. `test_preflight` has one assertion that is out of date upstream.
-- `engines/unity` holds the last **commit** of game-porter. Uncommitted work there (as of 2026-12-26: picture.py,
-  picture.c, thread suspension) isn't included. Commit it there, then run `scripts/update_unity.sh`.
+- Tests of `engines/unity` that wait for a process (`test_cancel_...`, `test_no_scene`) fail when many test modules run
+  at once and pass alone. `test_preflight` has one assertion that is out of date upstream.
+- `engines/unity` holds a **commit** of game-porter (`engines/unity.commit`). Uncommitted work there isn't included:
+  commit it there, then run `scripts/update_unity.sh`.
+- **After an import, run `tests/run.py unity unity_texts`.** They name what is new for people: sentences of game-porter's
+  report without a Chinese text, and warnings that only its log has.
+- **Never let a Mac thread wait in a signal handler.** That breaks off what it was waiting for in the kernel. CoreAudio's
+  thread never recovers from it: the sound was gone until the game was restarted. Stop threads with `thread_suspend`.
+- **Unity 6 has other names for the engine functions of objects**: `Camera::get_targetTexture_Injected(System.IntPtr)`
+  instead of `Camera::get_targetTexture()`. What pehost wraps by name (`ph_..._icall`) needs both. With only one of them
+  nothing happens in the other Unity versions, and nothing says so.
 - **A pipe ends when the last program has closed it**, not when the one we started ends. Something that game-porter had
   left running kept the converter waiting for ever. `unity.convert` stops reading at the "done" event.
 

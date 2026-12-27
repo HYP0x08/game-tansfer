@@ -34,6 +34,15 @@ Everything about converting Unity games is documented there: start with `engines
 
 There is no "play without converting" for Unity games: the shaders have to be translated first.
 
+## The question at the start
+
+Some converted games ask at every start which picture to draw: **Original**, as the game draws it, or **Smoother**, with
+the 3D at 75% of the size, then enlarged and sharpened (AMD's FSR 1.0, which is in Unity's render pipeline). They are
+IL2CPP games with that pipeline whose files have the shaders for it; the report says so. The game's own process asks, in
+Chinese or English, so it is the same from Finder and in test mode. The test start answers it (`PEHOST_PICTURE=original`).
+Whoever starts such a game from a script has to do the same, or it waits for ever. Details:
+`engines/unity/converter/README.md`, "A choice of picture".
+
 ## Saves
 
 Unity's save folder can't be chosen, so the converter links it ([saves.md](saves.md)):
@@ -57,6 +66,8 @@ game-porter's own table of tested games is in `engines/unity/README.md`. In this
 
 - the import passes game-porter's test suite (docs/testing.md names the known exceptions);
 - the bridge is tested with a stand-in process: events, exit codes, cancelling, save folders (`tests/test_unity.py`);
+- every sentence that game-porter's report can have is there in Chinese: `tests/test_unity_texts.py` lets the imported
+  `report.py` describe made-up conversions, and fails when a part of it was never reached;
 - `check` was run on a real Windows game (Unity 6000.3.10f1, Mono, an MIT-licensed one from GitHub): ready to convert;
 - a game of Unity 2019.3 is refused with the reason, as it should be.
 

@@ -40,8 +40,9 @@ Tests that need a real runtime or a real game are skipped unless the environment
 
 The Unity backend has its own suite: `cd engines/unity && PYTHONPATH=converter python3.11 -m unittest discover -s
 converter/tests` (several minutes; run modules side by side). `test_preflight` has one assertion that is out of date
-upstream ("steam or fmod" vs. "steam, fmod or unity_player"), and `test_cancel_...` can fail when many modules run at
-once; they pass alone.
+upstream ("steam or fmod" vs. "steam, fmod or unity_player"). `test_cancel_...` and `test_no_scene` can fail when many
+modules run at once; they pass alone. `test_lifted_instructions_...` fails when `tools/il2cpp/venv` was made with a
+broken Python (agent.md, "Python").
 
 ## Before saying that a kind of game works
 
