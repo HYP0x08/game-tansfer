@@ -14,15 +14,22 @@ import argparse
 import os
 import shlex
 import sys
+from pathlib import Path
 
 from . import __version__
 from .language import translate
 
 
+def launcher():
+    """How the program for these commands can be called, by somebody in the folder where this was started. It says
+    itself how that was done. The Mac app doesn't use it, and a standalone app has none: then this is None."""
+    program = Path(__file__).resolve().parents[2] / "game-transfer"
+    return os.environ.get("GAMETRANSFER_COMMAND") or (str(program) if program.is_file() else None)
+
+
 def command(*words):
-    """One of these commands as it can be pasted, for somebody in the folder where this program was started. The
-    launcher says how that was done."""
-    program = os.environ.get("GAMETRANSFER_COMMAND") or "./game-transfer"
+    """One of these commands as it can be pasted."""
+    program = launcher() or "./game-transfer"
     return " ".join(shlex.quote(str(word)) for word in (program, *words))
 
 

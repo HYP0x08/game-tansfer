@@ -23,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import cancel, folders
-from .cli import command, parser, typed
+from .cli import command, launcher, parser, typed
 from .folders import IN_ICLOUD, OURS, ignored, saved, saved_at
 from .language import any_terminal, print_json, remember, translate
 from .model import InputError, TransferError, disk_gone, not_allowed, plain_name, reason
@@ -551,10 +551,15 @@ def left_out(spec, game, home=None):
                                                  "because the save folder has files already."}
 
 
-def instead(left, now):
-    """What to do about left_out(), as a text. now: what look() found."""
-    way = command("saves", left["other_saves"], "--use", left["other_saves"])
-    return f"To go on with the saves of the Windows game instead of those in {shown(now['location'])}: {way}"
+def instead(left, now, chosen):
+    """What to do about left_out(), as a text. now: what look() found. chosen: what the user chose as the game. In its
+    folder there may be another program with saves of its own."""
+    where, game = shown(now["location"]), left["other_saves"]
+    if not launcher():
+        return f"To go on with the saves of the Windows game instead of those in {where}, choose Import Saves in the " \
+               f"app and then the folder {shown(game)}."
+    way = command("saves", chosen, "--use", game)
+    return f"To go on with the saves of the Windows game instead of those in {where}: {way}"
 
 
 def amount(count):

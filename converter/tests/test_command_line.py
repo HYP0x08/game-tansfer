@@ -2,6 +2,7 @@
 import io
 import os
 import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
+import fixtures
 from gametransfer import cli
 
 LAUNCHER = Path(__file__).resolve().parents[2] / "game-transfer"
@@ -61,6 +63,31 @@ class LauncherTests(CommandCase):
             line = said.splitlines()[-1].split("To go on with other saves: ")[1]
             code, said = self.type("/bin/zsh", "-f", "-c", line, cwd=cwd, **path)
             self.assertEqual((code, save.read_text()), (0, "before" if number % 2 == 0 else "now"), f"{line}\n{said}")
+
+
+    def test_the_saves_of_the_program_that_was_chosen(self):
+        """A folder can have two programs with saves of their own, such as a game and its translation. The command that
+        is printed is about the chosen one. It works without the launcher, too: so the app starts the
+        converter."""
+        game, mac = self.tmp / "Two in one", self.home / "Library/Application Support/Game Transfer/Saves/Hero CN"
+        (game / "Data").mkdir(parents=True)
+        for program, title in ("Game", "Hero"), ("Hero CN", "Hero CN"):
+            (game / f"{program}.exe").write_bytes(fixtures.exe())
+            (game / f"{program}.ini").write_text(f"[Game]\nTitle={title}\nLibrary=System\\RGSS301.dll\n"
+                                                 "Scripts=Data\\Scripts.rvdata2\n")
+        for path, text in (game / "Data/Scripts.rvdata2", "x"), (game / "Save01.rvdata2", "windows"):
+            path.write_text(text)
+        module = [sys.executable, "-B", "-m", "gametransfer.preflight"]
+        for command, more in ([LAUNCHER, "check"], {}), (module, {"PYTHONPATH": str(LAUNCHER.parent / "converter")}):
+            mac.mkdir(parents=True, exist_ok=True)
+            (mac / "Save01.rvdata2").write_text("mac")
+            said = self.type(*command, "Two in one/Hero CN.exe", **more)[1]
+            line = next(line for line in said.splitlines() if "To go on with the saves" in line).split("Hero CN: ")[1]
+            code, said = self.type("/bin/zsh", "-f", "-c", line)
+            self.assertEqual((code, (mac / "Save01.rvdata2").read_text()), (0, "windows"), f"{line}\n{said}")
+            self.assertFalse((mac.parent / "Hero").exists())
+            for folder in mac.parent.iterdir():
+                shutil.rmtree(folder) if folder.is_dir() else folder.unlink()
 
 
 class SlipTests(CommandCase):

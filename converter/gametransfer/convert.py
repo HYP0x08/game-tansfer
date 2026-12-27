@@ -63,7 +63,8 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         needs = preflight.checklist(game, backend, config)
         if hasattr(backend, "convert") and not any(need.blocking for need in needs):
             return _delegated(game, backend, output, emit, log, test, allow_missing, saves_to)
-        report["profile"] = dict(preflight.describe(game, backend), input=str(Path(path).absolute()), facts=game.facts)
+        report["profile"] = dict(preflight.describe(game, backend), input=str(expand(path).absolute()),
+                                 facts=game.facts)
         app, test_dir = output / f"{game.app_name}.app", output / f"{game.app_name}-test-mode"
         files = output / f"{game.app_name}-report.json", output / f"{game.app_name}-report.md"
         _nothing_in_the_way(app, test_dir, *files)
@@ -199,7 +200,7 @@ def _saves(report, spec, saves_to, game, ctx):
     now, left = dict(moved, **saves.look(spec.folder)), saves.left_out(spec, game.folder)
     if left:
         ctx.warn(left["message"])
-        report["advice"].append(saves.instead(left, now))
+        report["advice"].append(saves.instead(left, now, report["profile"]["input"]))
         now["other_saves"] = now.get("other_saves") or left["other_saves"]
     return now
 

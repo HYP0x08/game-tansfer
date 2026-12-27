@@ -113,7 +113,8 @@ as that has none yet. Settings are no saves (`saves.SETTINGS`: the volume, the w
 game before has some. They stay, and because no file is ever replaced, nothing is copied when one of the names is taken.
 
 When there are others already, the saves from Windows are left out, and the game hides them from itself. That would look
-as if they were lost, so `check`, `convert` and `run` say it, with the command that uses them (`saves.left_out`). They
+as if they were lost, so `check`, `convert` and `run` say it, with the command that uses them (`saves.left_out`,
+`saves.instead`). It names what the user chose, not the folder: another program in there can have saves of its own. They
 don't when the game went on from the same saves before (their fingerprint is in `Saves/.left-behind.json` as well), or
 when they are there.
 

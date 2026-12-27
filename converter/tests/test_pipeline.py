@@ -485,14 +485,15 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         folder.mkdir(parents=True)
         (folder / "save1").write_text("mine")
         text = "The saves of the Windows game (1 save file) aren't used"
-        way = f" saves '{self.game}' --use '{self.game}'"
-        checked = preflight.preflight(self.game)
+        program = self.game / "Game.exe"  # not its folder: that may have another program with saves of its own
+        way = f" saves '{program}' --use '{self.game}'"
+        checked = preflight.preflight(program)
         now = checked["game"]["saves"]
         self.assertEqual((now["files"], now["other_saves"]), (1, str(self.game)))
         self.assertEqual(now["message"].partition(",")[0], text)
         with mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en"}):
-            self.assertRegex(preflight.readable(checked), f"(?s){re.escape(text)}.*{re.escape(way)}\n")
-        self.convert(test="off")
+            self.assertRegex(preflight.readable(checked, program), f"(?s){re.escape(text)}.*{re.escape(way)}\n")
+        convert.convert(program, self.out, emit=self.events.append, test="off")
         done = self.done()
         self.assertEqual((done["saves"]["files"], done["saves"]["other_saves"]), (1, str(self.game)))
         self.assertEqual([said.partition(",")[0] for said in done["summary"]["whats_missing"]], [text])
@@ -501,7 +502,7 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual([e["message"].partition(",")[0] for e in self.events if e["event"] == "warning"], [text])
         said = []
         self.events.clear()
-        run.play(self.game, emit=self.events.append, log=said.append)
+        run.play(program, emit=self.events.append, log=said.append)
         self.assertEqual([e["message"].partition(",")[0] for e in self.events if e["event"] == "warning"], [text])
         self.assertTrue(any(line.endswith(way) for line in said), said)
         self.assertEqual(sorted(os.listdir(folder)), ["played", "save1"])

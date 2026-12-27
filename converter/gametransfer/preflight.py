@@ -110,12 +110,12 @@ def main(argv=None):
     if args.json:
         print_json(out)
     else:
-        print(readable(out))
+        print(readable(out, args.game))
     return 2 if "error" in out else 0 if out["ok"] else 1
 
 
-def readable(out):
-    """The result as text for the command line."""
+def readable(out, chosen=None):
+    """The result as text for the command line. chosen: what was typed as the game."""
     if "error" in out:
         return translate(out["error"])
     if "game" not in out:
@@ -134,7 +134,8 @@ def readable(out):
     if now:
         lines.append("  " + translate(saves.described(now)))
         if now.get("other_saves"):
-            lines += ["  " + translate(now["message"]), "  " + translate(saves.instead(now, now))]
+            way = saves.instead(now, now, chosen or now["other_saves"])
+            lines += ["  " + translate(now["message"]), "  " + translate(way)]
     lines.append(translate("Ready to convert." if out["ok"] else "Can be converted without the parts above "
                            "(--allow-missing-packages)." if out["can_override"] else "Can't be converted."))
     return "\n".join(lines)

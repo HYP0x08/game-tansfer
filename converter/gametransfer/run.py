@@ -70,7 +70,7 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
         left = saves.left_out(spec, game.folder)
         if left:
             emit({"event": "warning", "message": left["message"]})
-            log(translate(left["message"]) + "\n" + translate(saves.instead(left, saves.look(spec.folder))))
+            log(translate(left["message"]) + "\n" + translate(saves.instead(left, saves.look(spec.folder), path)))
         ctx.step("start", 0.95, 1.0, "Starting the game")
         inner = work / "run"
         inner.mkdir()

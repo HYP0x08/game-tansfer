@@ -1051,11 +1051,15 @@ class SavesTests(SavesCase):
             self.assertEqual(left["message"], "The saves of the Windows game (2 save files) aren't used, because the "
                                               "save folder has files already.")
             self.assertChinese(left["message"])
-            way = saves.instead(left, saves.look(FOLDER, self.home))
+            way = saves.instead(left, saves.look(FOLDER, self.home), game / "Game.exe")
             command = way.split(f"instead of those in {self.place}: ")[1]
-            self.assertEqual(shlex.split(command)[1:], ["saves", str(game), "--use", str(game)])
+            self.assertEqual(shlex.split(command)[1:], ["saves", str(game / "Game.exe"), "--use", str(game)])
             self.assertEqual(language.translate(way, "zh-Hans"),
                              f"如果想改用 Windows 版游戏里的存档，而不是 {self.place} 里的：{command}")
+            with mock.patch.object(saves, "launcher", lambda: None):  # the standalone app has no command line
+                way = saves.instead(left, saves.look(FOLDER, self.home), game / "Game.exe")
+            self.assertIn(f"{self.place}, choose Import Saves in the app and then the folder {game}.", way)
+            self.assertRegex(language.translate(way, "zh-Hans"), f"“导入存档”，再选择文件夹 {re.escape(str(game))}。$")
         saves.use(FOLDER, left["other_saves"], self.home)
         self.assertEqual(self.loaded(), {"file1.rpgsave": "windows", "config.rpgsave": "windows"})
         self.play(**{"file1.rpgsave": "played on"})

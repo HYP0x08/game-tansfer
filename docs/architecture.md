@@ -115,9 +115,11 @@ English, for bug reports.
 calls. What only makes sense in a terminal is printed by their `main()` or `readable()`, not sent in an event:
 
 - The option for converting without a missing part, and how to add a package. The app has buttons for both.
-- Commands to be pasted (`cli.command`). The launcher says in `$GAMETRANSFER_COMMAND` how it was called. One of them is
-  in the report as well, and so in `next_steps`: how to use the saves of the Windows game after all. The app leaves out
-  each step that names the save folder, because it has a row for the saves.
+- Commands to be pasted (`cli.command`). The launcher says in `$GAMETRANSFER_COMMAND` how it was called; without it
+  (the app starts the converter itself) it is the launcher's whole path. The standalone app has no launcher, so there
+  the text names the app's button (`saves.instead`). One of them is in the report as well, and so in `next_steps`: how
+  to use the saves of the Windows game after all. The app leaves out each step that names the save folder, because it
+  has a row for the saves.
 - What is wrong with a command (`cli.typed`). argparse only speaks English and names what is left over. So what people
   get wrong most is looked for here: a path with spaces but without quotes ("Quest - The Game", too), and no game at
   all. That is why argparse is told that the game is optional, and why every parser has a `usage` of its own. The help
