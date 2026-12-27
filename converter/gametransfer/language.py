@@ -112,13 +112,16 @@ def translate(text, language=None):
 
 
 def _translated(text, language):
-    """As a whole, else sentence by sentence, else what is known of it."""
+    """As a whole, else line by line (a list) or sentence by sentence, else what is known of it."""
     sized = SIZED.fullmatch(text)
     if sized:
         return "".join(_whole(part, language) or part for part in sized.groups())
     found = _whole(text, language)
     if found is not None:
         return found
+    if "\n- " in text:  # a list
+        return "".join(part if i % 2 else _translated(part, language)
+                       for i, part in enumerate(re.split(r"(\n(?:- )?)", text)))
     by_sentence, complete = _sentences(text, language)
     if complete:
         return by_sentence
