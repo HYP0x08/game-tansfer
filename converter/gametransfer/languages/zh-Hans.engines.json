@@ -61,7 +61,6 @@
 "This game uses Godot's .NET edition (C#). Game Transfer can't convert those yet.": "这个游戏使用 Godot 的 .NET 版（C#），目前还不能转换。",
 "This game was made with a special build of Godot (double precision) that has no official Mac version.": "这个游戏使用特殊版本的 Godot（双精度），没有官方 Mac 版。",
 "The game's data can't be read: {} Download the game again, or choose another copy of it.": "游戏数据无法读取：{}请重新下载游戏，或换一份副本。",
-"This folder has more than one game: {}. Choose one of them.": "这个文件夹里有多个游戏：{}。请选择其中一个。",
 "Godot {} is older than Apple's own processors, so the game runs through Rosetta. It is on this Mac already.": "Godot {} 比 Apple 芯片更早，所以游戏要通过 Rosetta 运行。这台 Mac 上已经有 Rosetta。",
 "Godot {} is older than Apple's own processors, so the game runs through Rosetta. Install it first.": "Godot {} 比 Apple 芯片更早，所以游戏要通过 Rosetta 运行。请先安装 Rosetta。",
 "Install Rosetta": "安装 Rosetta",

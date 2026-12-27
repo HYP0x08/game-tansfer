@@ -23,9 +23,7 @@ Unreal Engine
 Wolf RPG Editor
 SRPG Studio
 Enigma Virtual Box
-Fake Engine
 {}: {}
-This folder has more than one game:
 The engine {} was made with wasn't recognised, so it can't be converted.{}
 Recognised the game: {}
 It has only been built so far, not started.
@@ -51,7 +49,6 @@ Steam
 macOS
 RPG Maker 2000/2003
 RPG Maker 2000
-RPG Maker 2003
 RPG Maker {}
 RPG Maker {} RTP
 RPG MAKER {} Runtime Package

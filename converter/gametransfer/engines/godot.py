@@ -69,8 +69,8 @@ def inspect(source):
     # Two versions of one game, too, or its demo; but not one pack for two kinds of processors.
     versions = {game.facts["content"] for game in good if game.exe}
     if len({game.title for game in good}) > 1 or len(versions) > 1:
-        good[0].problems.append("This folder has more than one game: " + ", ".join(
-            sorted({Path(game.facts["pack"]).name for game in good})) + ". Choose one of them.")
+        names = some(sorted({Path(game.facts["pack"]).name for game in good}), 5)
+        good[0].problems.append(f"This folder has more than one game: {names}. Choose one of them.")
     return next(iter(good or games), None)
 
 

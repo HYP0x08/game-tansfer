@@ -159,8 +159,8 @@ def _around_the_game(source):
     inner = detect._inner(source.folder)[0]
     games = [game for _source, game, backend in inner if backend not in others]
     if len(inner) > 1 and games and source.is_file:  # when a folder was chosen, detect says so
-        games[0].problems = ["This folder has more than one game: " + ", ".join(
-            str(place.folder.relative_to(source.folder)) for place, *_more in inner[:5]) + ". Choose one of them."]
+        names = detect.some([str(place.folder.relative_to(source.folder)) for place, *_more in inner], 5)
+        games[0].problems = [f"This folder has more than one game: {names}. Choose one of them."]
     if games and (len(inner) == 1 or source.is_file):
         return games[0]
     return None if inner else _without_a_page(source)

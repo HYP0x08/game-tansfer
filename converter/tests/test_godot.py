@@ -1,6 +1,7 @@
 """Godot: packs made up here in every format, alone and in an .exe, as Godot's own exporters write them. No game files,
-no network, no engine. GAMETRANSFER_TEST_GODOT_GAME names a real game to read as well; with GAMETRANSFER_TEST_RUNTIMES
-(a runtimes cache) it is also started for some seconds, with an empty home folder."""
+no network, no engine. With GAMETRANSFER_TEST_RUNTIMES (a runtimes cache that has Godot 4.6.1) the real engine plays a
+game made up here. GAMETRANSFER_TEST_GODOT_GAME names a real game to read as well; with both it is started for some
+seconds. Without a window, without sound and with an empty home folder."""
 import hashlib
 import io
 import os
@@ -17,7 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures
-from gametransfer import detect, language, macapp, pipeline, run
+from gametransfer import boot, detect, language, macapp, paths, pipeline, run
 from gametransfer.engines import godot
 from gametransfer.godot_pck import (ENCRYPTED, FILE_ENCRYPTED, FILE_REMOVED, RELATIVE, NewerPack, NoPack, Pack,
                                     TYPES, PackError, Settings)
@@ -1055,6 +1056,67 @@ class BuildTests(Files):
                 self.assertEqual((copy.damaged(), copy.embedded), ([], not signature))
 
 
+# ---- the real engine ------------------------------------------------------------------------------------------------
+RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
+# A game that keeps its progress beside its program, as some do on Windows
+KEEPER = b"""extends Node
+
+func _ready():
+\tvar here = OS.get_executable_path().get_base_dir()
+\tvar level = FileAccess.get_file_as_string(here + "/progress.txt")
+\tprint("LEVEL ", level.length(), " GIFT ", FileAccess.file_exists(here + "/gift.txt"))
+\tFileAccess.open(here + "/progress.txt", FileAccess.WRITE).store_string(level + "x")
+\tFileAccess.open(here + "/maps/1.txt", FileAccess.WRITE).store_string("changed")
+\tDirAccess.remove_absolute(here + "/gift.txt")
+\tFileAccess.open("user://slot1", FileAccess.WRITE).store_string("saved")
+\tget_tree().quit()
+"""
+SCENE = b"""[gd_scene load_steps=2 format=3]
+[ext_resource type="Script" path="res://main.gd" id="1"]
+[node name="Main" type="Node"]
+script = ExtResource("1")
+"""
+
+
+def unseen(folder, play=godot.run):
+    """In place of godot.run: a game that is played has no protection. Here macOS keeps it from the screen and the sound
+    system, and the engine doesn't ask for them."""
+    def run_quietly(*args):
+        how, profile, nowhere = play(*args), folder / "protection.sb", folder / "nowhere"
+        profile.write_text(boot.profile_text("a test") + boot.NO_SOUND + boot.NO_SCREEN)
+        how.argv = boot.sandboxed(profile, paths.real_home(), nowhere, nowhere, nowhere) + how.argv
+        how.argv += ["--headless", "--audio-driver", "Dummy"]
+        return how
+    return mock.patch.object(godot, "run", run_quietly)
+
+
+@unittest.skipUnless(RUNTIMES and list(Path(RUNTIMES).glob("godot/4.6.1-stable*")), "GAMETRANSFER_TEST_RUNTIMES has no "
+                                                                                    "Godot 4.6.1")
+class RealEngineTests(Files):
+    """Nothing here may open a window or play a sound: somebody may be using this Mac."""
+    def test_a_game_that_writes_beside_its_program(self):
+        (self.temp / "data").mkdir()
+        (self.temp / "data/runtimes").symlink_to(Path(RUNTIMES).resolve())
+        files = {"main.tscn": SCENE, "main.gd": KEEPER, "project.binary": project({
+            "application/config/name": "Keeper", "application/run/main_scene": "res://main.tscn"})}
+        folder = self.file("Keeper/Keeper.exe", embedded(files, KINDS[-2])).parent
+        self.file("Keeper/maps/1.txt", b"map")
+        self.file("Keeper/gift.txt", b"gift")
+        before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+        for level in (0, 1):
+            events = []
+            with unseen(self.temp):
+                code, lines, _seconds = run.play(folder, emit=events.append, limit=40)
+            said = [line for line in lines if line.startswith("LEVEL")]
+            self.assertEqual((code, said), (0, [f"LEVEL {level} GIFT {str(not level).lower()}"]), lines)
+            self.assertIn("beside its program: ", events[-1]["message"])
+        support = self.temp / "home/Library/Application Support"
+        kept = support / "Game Transfer/Beside the program/Keeper"
+        self.assertEqual([(kept / name).read_text() for name in ("progress.txt", "maps/1.txt")], ["xx", "changed"])
+        self.assertEqual((support / "Godot/app_userdata/Keeper/slot1").read_text(), "saved")
+        self.assertEqual({path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}, before)
+
+
 # ---- a real game ----------------------------------------------------------------------------------------------------
 @unittest.skipUnless(os.environ.get("GAMETRANSFER_TEST_GODOT_GAME"), "GAMETRANSFER_TEST_GODOT_GAME names no game")
 class RealGameTests(unittest.TestCase):
@@ -1070,17 +1132,20 @@ class RealGameTests(unittest.TestCase):
             self.assertEqual(whole.damaged(), [])
             self.assertIsNotNone(whole.resolve(whole.settings().get("application/run/main_scene")))
 
-    @unittest.skipUnless(os.environ.get("GAMETRANSFER_TEST_RUNTIMES"), "GAMETRANSFER_TEST_RUNTIMES names no cache")
+    @unittest.skipUnless(RUNTIMES, "GAMETRANSFER_TEST_RUNTIMES names no cache")
     def test_play(self):
+        about = os.stat(self.path)
         with tempfile.TemporaryDirectory() as home:
             env = {"HOME": home, "CFFIXED_USER_HOME": home}
             real = pipeline.Context.__init__
 
             def with_cache(ctx, *args, **more):
-                real(ctx, *args, **dict(more, runtimes=os.environ["GAMETRANSFER_TEST_RUNTIMES"]))
-            with mock.patch.dict(os.environ, env), mock.patch.object(pipeline.Context, "__init__", with_cache):
-                code, lines = run.play(self.path, limit=8)
+                real(ctx, *args, **dict(more, runtimes=RUNTIMES))
+            with mock.patch.dict(os.environ, env), mock.patch.object(pipeline.Context, "__init__", with_cache), \
+                    unseen(Path(os.path.realpath(home))):
+                code, lines, _seconds = run.play(self.path, limit=8)
         self.assertTrue(code is None and any("Godot Engine v" in line for line in lines), (code, lines[-5:]))
+        self.assertEqual((os.stat(self.path).st_mtime_ns, os.stat(self.path).st_size), (about.st_mtime_ns, about.st_size))
 
 
 if __name__ == "__main__":
