@@ -19,7 +19,7 @@ from pathlib import Path
 from .. import macapp, macho
 from ..beside import Beside
 from ..detect import generic, some
-from ..godot_pck import FILE_ENCRYPTED, NewerPack, NoPack, Pack, PackError
+from ..godot_pck import FILE_ENCRYPTED, MOST_TEXT, NewerPack, NoPack, Pack, PackError
 from ..model import (Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError, TransferError,
                      plain_name, reason)
 from ..paths import real_home, runtimes_dir
@@ -188,7 +188,7 @@ def _settings(source, pack):
     settings, override = pack.settings(), source.find("override.cfg")
     if settings and override and not settings.get("application/config/disable_project_settings_override"):
         try:
-            if override.is_file() and override.stat().st_size < 1 << 20:
+            if override.is_file() and override.stat().st_size < MOST_TEXT:
                 settings.add(override.read_bytes())
         except OSError:
             pass

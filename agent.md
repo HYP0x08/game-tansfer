@@ -29,6 +29,9 @@ things work is in `docs/`.
   Mac (`st_flags` says so). Choose by the name which ones are worth opening.
 - **Copies are often incomplete, or there are two of them.** A download that broke off, only the engine without the
   data, an old and a new version in one folder: say which file is missing, and let the user choose between two.
+- **A pattern can be slow without looking like it.** Two neighbouring parts that both match spaces, or a search for
+  `"..."` that starts again at every `"` of an unfinished text, take four times as long for twice the size. Try long
+  lines without an end.
 
 ## Godot
 

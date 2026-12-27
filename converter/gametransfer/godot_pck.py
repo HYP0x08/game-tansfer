@@ -153,7 +153,8 @@ class Pack:
         engine does, the text file is taken when the other one is missing: somebody has packed the game again."""
         data = self.read("project.binary")
         if data is None:
-            return Settings(self.read("project.godot"), self.version[0]) if self.read("project.godot") else None
+            data = self.read("project.godot", MOST_TEXT)
+            return Settings(data, self.version[0]) if data else None
         return Settings(data, self.version[0]) if data[:4] == b"ECFG" else None
 
     def path_of(self, path):
@@ -334,8 +335,10 @@ TYPES = {**{f"application/config/{key}": TEXT for key in ("name", "custom_user_d
 
 
 # In project.godot and override.cfg: a [section], or a setting with its value. A text can have several lines
-LINE = re.compile(r'^\[([^\]\n]+)\]|^([^\s=\[;"][^\n=]*?)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\n]*)', re.M | re.S)
-QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
+# (its name with the spaces behind it). No pattern may try a long line again and again: a file can be made for that.
+LINE = re.compile(r'^\[([^\]\n]+)\]|^([^\s=\[;"][^\n=]*)=[ \t]*("(?:[^"\\]|\\.)*"|[^\n]*)', re.M | re.S)
+QUOTED = re.compile(r'"((?:[^"\\]|\\.?)*)("|\Z)', re.S)  # one without an end is found once, not from each \" in it
+MOST_TEXT = 1 << 20  # bytes of such a file. A project's settings are some KB
 ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
 
 
@@ -378,8 +381,10 @@ class Settings:
         for found in LINE.finditer(text.decode("utf-8", "replace")):
             if found[1]:
                 section = found[1].strip() + "/"
-            elif _value(found[3].strip()) is not None:
-                self.values[section + found[2]] = _value(found[3].strip())
+            else:
+                value = _value(found[3].strip())
+                if value is not None:
+                    self.values[section + found[2].rstrip()] = value
 
     def get(self, key, default=None):
         """A setting as the Mac engine sees it. With several matching variants ("name.macos", "name.release"), Godot 4
@@ -396,12 +401,12 @@ class Settings:
 def _value(text):
     """The value of a setting in a text file, for the same types as _variant()."""
     texts = [re.sub(r"\\(u[0-9a-fA-F]{4}|.)", lambda m: chr(int(m[1][1:], 16)) if len(m[1]) > 1 else
-                    ESCAPES.get(m[1], m[1]), one, flags=re.S) for one in QUOTED.findall(text)]
+                    ESCAPES.get(m[1], m[1]), one, flags=re.S) for one, end in QUOTED.findall(text) if end]
     if text.startswith(('"', '&"')) and texts:
         return texts[0]
     if re.match(r"(Packed|Pool)StringArray\(", text):
         return texts
-    if re.fullmatch(r"-?\d+(\.\d+)?", text):
+    if re.fullmatch(r"-?\d{1,20}(\.\d{1,30})?", text):
         return float(text) if "." in text else int(text)
     return {"true": True, "false": False}.get(text)
 

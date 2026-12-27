@@ -242,6 +242,18 @@ class PackTests(Files):
         self.assertEqual((game_.problems, game_.facts["main_scene"]), ([], ["res://main.tscn"]))
         self.assertEqual(self.identify(self.file("a.pck", pack(both))).title, "Small: game", "that one goes first")
 
+    def test_settings_that_are_made_to_take_long(self):
+        """Twice the size took four times as long, 20 seconds for 120 KB."""
+        half, started = 200000, time.monotonic()
+        for text in (b"a" + b" " * half, b'a="' + b'\\"' * half, b'a=PackedStringArray("' + b'\\"' * half,
+                     b'a=x"' + b'\\"' * half + b"\\", b"a=" + b"9" * half, b'a="\n' * (half // 4)):
+            Settings(text + b"\nlast=7\n", 4)
+        self.assertLess(time.monotonic() - started, 5)
+        for size, wanted in ((1000, "Late"), (1 << 20, None)):  # and no more than that is looked at
+            text = b"[application]\n;" + b"x" * size + b'\nconfig/name="Late"\n'
+            with Pack(self.file("a.pck", pack({"project.godot": text}))) as found:
+                self.assertEqual(found.settings().get("application/config/name"), wanted)
+
     def test_settings_beside_the_program(self):
         """override.cfg can name another save folder. Seen with the engine: docs/godot.md."""
         exe = self.file("Hero/Hero.exe", embedded(game()))
