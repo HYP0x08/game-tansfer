@@ -358,8 +358,9 @@ def _look_into(game, db, places, first, setup, maps):
 
     title = setup.get("gametitle", b"")
     texts = [title, *(one.get(0x01, b"") for one in people), *(terms.get(n, b"") for n in range(0x6E, 0x9A)), *talk]
-    codec, proven, packed, read_as = _code_page(said, odd, texts, names, TOLD.get(setup.get("encoding")))
-    proven = proven and "encoding" not in setup  # the player reads it there itself
+    itself = re.match(rb"0*([1-9]\d*)", setup.get("easyrpg: encoding", b""))
+    codec, proven, packed, read_as = _code_page(said, odd, texts, names, TOLD.get(itself[1]) if itself else None)
+    proven = proven and not itself  # the player reads a number there itself, also one that isn't in TOLD
     facts = game.facts = {"maker": maker, "code_page": packed, "encoding": CODE_PAGES[codec] if proven else None,
                           "names_read_as": read_as, "settled": {}, "maps": len(gone.union(maps)),
                           "maps_gone": [f"Map{number:04}.lmu" for number in sorted(gone)]}
@@ -395,13 +396,20 @@ def _missing(db, system, heads, names, codec, says_complete, have):
 
 
 def _setup(path):
-    """RPG_RT.ini as {key in lower case: bytes}: which code page its title is in isn't known yet."""
+    """RPG_RT.ini as {key in lower case: bytes}: which code page its title is in isn't known yet. Those of the player's own
+    section, [EasyRPG], begin with "easyrpg: "."""
     try:
         lines = path.read_bytes().splitlines() if path else []
     except OSError:
         return {}
-    pairs = [line.partition(b"=") for line in lines if b"=" in line]
-    return {key.strip().lower().decode("latin-1"): value.strip() for key, _is, value in reversed(pairs)}
+    out, section = {}, ""
+    for line in lines:
+        key, is_one, value = line.partition(b"=")
+        if line.strip().startswith(b"["):
+            section = "easyrpg: " if line.strip().lower().startswith(b"[easyrpg]") else ""
+        elif is_one:
+            out.setdefault(section + key.strip().lower().decode("latin-1"), value.strip())
+    return out
 
 
 def _program(source):

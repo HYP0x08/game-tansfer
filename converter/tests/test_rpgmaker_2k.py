@@ -552,6 +552,20 @@ class FileNameTests(Base):
         game = self.look(folder)
         self.assertEqual((game.facts["code_page"], game.facts["encoding"], game.facts["missing"]), ("cp932", None, []))
 
+    def test_a_code_page_that_only_the_game_s_settings_tell(self):
+        """The player reads a number below [EasyRPG] itself. It doesn't look at anything else, so then it has to be told."""
+        for number, (line, code_page, encoding) in enumerate((
+                (b"[EasyRPG]\r\nEncoding=936\r\n", "gbk", None), (b"[easyrpg]\r\nencoding = 936\r\n", "gbk", None),
+                (b"[EasyRPG]\r\nEncoding=1253\r\n", "cp932", None), (b"[EasyRPG]\r\nEncoding=\r\n", "cp932", "cp932"),
+                (b"[EasyRPG]\r\nEncoding=auto\r\n", "cp932", "cp932"), (b"Encoding=936\r\n", "cp932", "cp932"),
+                (b"[EasyRPG]\r\n[Other]\r\nEncoding=936\r\n", "cp932", "cp932"))):
+            folder = self.make(str(number), names=("a", "b", "c", "d"), terms=ENGLISH, code_page="cp932",
+                               said=TALK["cp932"] * 3)
+            with open(folder / "RPG_RT.ini", "ab") as file:
+                file.write(line)
+            facts = self.look(folder).facts
+            self.assertEqual((facts["code_page"], facts["encoding"]), (code_page, encoding and rm.CODE_PAGES[encoding]), line)
+
     def test_names_that_nobody_can_put_right(self):
         folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
         (folder / "Title" / "タイトル.png").rename(folder / "Title" / r"\377\376.png")
