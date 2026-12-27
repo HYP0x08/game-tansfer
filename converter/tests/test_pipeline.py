@@ -31,6 +31,7 @@ import test_rpgmaker_2k
 import test_rpgmaker_mv
 import test_rpgmaker_rgss
 
+NAP = f"sleep 45.{os.getpid():06}"  # of this test run alone: another one can be going on
 SCRIPT = """#!/bin/sh
 echo "engine ready"
 mkdir -p "$HOME/Library/Application Support/Game Transfer/Saves/Fake Game"
@@ -281,9 +282,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(report["checks"]["boot"]["seen"]["title"], "title shown")
 
     def test_nothing_started_here_keeps_running(self):
-        self.engine.body = f'(exec sleep 47.11) & echo "title shown"; exec sleep 47.11'
+        self.engine.body = f'(exec {NAP}) & echo "title shown"; exec {NAP}'
         self.convert()
-        self.assertEqual(self.running("sleep 47.11"), "")
+        self.assertEqual(self.running(NAP), "")
 
     # ---- without a window -------------------------------------------------------------------------------------------
     def starts(self):
@@ -721,12 +722,13 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertRaises(KeyboardInterrupt, work, True, signal.SIGINT)
 
     def test_cancelling_play_before_any_line(self):
-        temporary, self.engine.play = self.tmp / "temporary", "exec sleep 0.4433"
+        nap = NAP.replace("45.", "0.44")
+        temporary, self.engine.play = self.tmp / "temporary", f"exec {nap}"
         for step in itertools.count(1):
             temporary.mkdir()
             with mock.patch("tempfile.tempdir", str(temporary)):
                 came = fixtures.stopped(lambda: run.play(self.game), step, functions={"play", "start", "stop"})
-            self.assertEqual((list(temporary.iterdir()), self.running("sleep 0.4433")), ([], ""), step)
+            self.assertEqual((list(temporary.iterdir()), self.running(nap)), ([], ""), step)
             temporary.rmdir()
             if not came:
                 break
@@ -749,16 +751,16 @@ echo "engine ready"; echo "title shown"; exec sleep 30
 
     def test_a_terminal_window_that_is_closed(self):
         """The game is stopped and everything tidied up, as with Ctrl-C."""
-        events, code = self.in_a_process("convert", {"body": "exec sleep 45.33"}, [str(self.out), "--test", "window"],
+        events, code = self.in_a_process("convert", {"body": f"exec {NAP}"}, [str(self.out), "--test", "window"],
                                          lambda e: "est-starting" in e.get("message", ""), signal.SIGHUP)
         self.assertEqual((events[-1]["headline"], code, self.left()), ("Conversion cancelled.", 2, []))
         disk = self.tmp / "disk"
         disk.mkdir()
         for options in ([], ["--saves", str(disk)]):
-            events, code = self.in_a_process("run", {"play": "exec sleep 45.33"}, options,
+            events, code = self.in_a_process("run", {"play": f"exec {NAP}"}, options,
                                              lambda e: e["event"] == "playing", signal.SIGHUP)
             self.assertEqual((events[-1]["headline"], code), ("The game was closed.", 0))
-            self.assertEqual(self.running("sleep 45.33"), "")
+            self.assertEqual(self.running(NAP), "")
         self.assertIn("Fake Game", os.listdir(disk))
 
     def test_nohup(self):
@@ -947,10 +949,10 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual((folder / "played").read_text(), "data")
 
     def test_playing_is_stopped_with_everything_it_started(self):
-        self.engine.run = lambda *a: RunSpec(["/bin/sh", "-c", "(exec sleep 46.22) & echo on; exec sleep 46.22"])
+        self.engine.run = lambda *a: RunSpec(["/bin/sh", "-c", f"(exec {NAP}) & echo on; exec {NAP}"])
         code, lines, _seconds = run.play(self.game, limit=1)
         self.assertEqual((code, lines), (None, ["on"]))
-        self.assertEqual(self.running("sleep 46.22"), "")
+        self.assertEqual(self.running(NAP), "")
 
     def test_how_long_a_game_ran(self):
         """The first start gets the engine, which can take minutes. That a game broke at once has to be noticed then, too."""
