@@ -69,6 +69,8 @@ JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx", ".git", ".svn", ".v
 CORES = (("js/rpg_core.js", "rpgmaker-mv", "RPG Maker MV"), ("js/rmmz_core.js", "rpgmaker-mz", "RPG Maker MZ"))
 PLAYED = ()  # the engines above of which a real game was converted and played here; the others are "experimental"
 OURS = "game-transfer"  # the folder with our scripts, and our entry in package.json
+# The scripts of the engine and those that start it
+MAIN_SCRIPT = re.compile(r"js/((rpg|rmmz)_[^/]*|main|plugins)\.js", re.I)
 # The engine's own saves, also those it keeps while it writes new ones. All others are a plugin's.
 ENGINE_SAVE = re.compile(r"(global|config|file\d+)\.(rpgsave|rmmzsave)(\.bak|_)?")
 # The first versions of MV made the save folder's path of the page's address, without its "www"
@@ -164,10 +166,32 @@ def _game(source, root, manifest, page, core, system):
                   "runtime_here": any(_has(root, name) for name in RUNTIME_SIGNS),
                   "windows_switches": manifest.get("chromium-args"),
                   **filenames.look(root, lambda: _texts(root / web))}
-    if any("evalNWBin" in _text(root / web / name, 1 << 18) for name in (posixpath.basename(page), "js/main.js")):
+    whole, game.facts["compiled"] = _compiled(root, page, web)
+    if whole:
         game.problems.append("The game's program code was compiled for one exact Windows version of NW.js. No Mac version "
                              "can run it.")
     return game
+
+
+def _compiled(root, page, web):
+    """Scripts that load program code for one exact NW.js: (those without which there is no game, others)."""
+    scripts = [Path(top, name) for top, _folders, names in os.walk(root / web / "js") for name in names
+               if name.lower().endswith(".js")]
+    found = [path.relative_to(root).as_posix() for path in [root / page, *sorted(scripts)]
+             if "evalNWBin" in _text(path, 1 << 24)]
+    off, plugins = _plugins_off(root / web), posixpath.join(web, "js/plugins/")
+    whole = [name for name in found if name == page or MAIN_SCRIPT.fullmatch(posixpath.relpath(name, web or "."))]
+    return whole, [name for name in found if name not in whole and name[len(plugins):-3] not in off]
+
+
+def _plugins_off(web):
+    """The names of the plugins that are switched off in js/plugins.js: "var $plugins = [{...}, ...];"."""
+    text = _text(web / "js/plugins.js", 1 << 24)
+    try:
+        entries = json.loads(text[text.index("["):text.rindex("]") + 1])
+        return {entry["name"] for entry in entries if not entry["status"]}
+    except (ValueError, KeyError, TypeError):  # somebody has written it by hand
+        return set()
 
 
 def _texts(web):
@@ -235,6 +259,10 @@ def needs(game, config):
                         "The game brings a program file that only works on Windows. What it is for won't work on the Mac."
                         if len(others) == 1 else f"The game brings {len(others)} program files that only work on Windows. "
                         "What they are for won't work on the Mac.", files=others[:20]))
+    if game.facts["compiled"]:
+        out.append(Need("compiled", "Compiled program code", "plugin", "warning",
+                        "A plugin's program code was compiled for one exact Windows version of NW.js. What it is for "
+                        "won't work on the Mac, and the game may stop there.", files=game.facts["compiled"][:20]))
     skipped = _mp4_only(game)
     if skipped:
         out.append(Need("aac", "MP4 files", "plugin", "warning",

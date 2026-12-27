@@ -45,7 +45,9 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
   program (`_program`). That one uses `nw_elf.dll` (NW.js 0.13 on) or `ffmpegsumo.dll` (before), whatever it is called.
   When another one was chosen, the game is still the one whose files lie around it.
 - **Not ours**: Electron (`resources/app.asar`), plain web pages, a page that lies outside the game's folder.
-- **Impossible**: `evalNWBin`. That is program code compiled for one exact NW.js on one processor.
+- **Impossible**: `evalNWBin`. That is program code compiled for one exact NW.js on one processor. All scripts in `js/`
+  are searched for it (`_compiled`): in the page, the engine or `main.js` it is a problem, in a plugin that is switched
+  on only a warning. What today's NW.js does with such a file wasn't tried.
 
 What is copied: everything but the Windows files of NW.js (`RUNTIME_FILES`, `RUNTIME_TYPES`, only when that runtime lies
 in the game's folder), saves, `package.json`, and leftovers like `.DS_Store` and `.git`.

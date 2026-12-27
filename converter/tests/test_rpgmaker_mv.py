@@ -170,8 +170,23 @@ class RecognisingTests(Case):
             self.assertIsNone(mv.inspect(Source(put(self.tmp / name, files))), name)
 
     def test_compiled_code(self):
-        game = self.game(**{"www/index.html": "<script>nw.Window.get().evalNWBin(null, 'game.bin')</script>"})
-        self.assertIn("No Mac version", game.problems[0])
+        """Without the engine's own scripts there is no game; without one plugin there may be."""
+        load, plugins = "nw.Window.get().evalNWBin(null, 'x.bin')", [{"name": "on", "status": True},
+                                                                     {"name": "sub/off", "status": False}]
+        for number, (files, whole, named) in enumerate((
+                ({"www/index.html": f"<script>{load}</script>"}, True, []), ({"www/js/main.js": load}, True, []),
+                ({"www/js/rpg_core.js": load}, True, []), ({"www/js/plugins.js": load}, True, []),
+                ({"www/js/plugins/on.js": load, "www/js/plugins/sub/off.js": load}, False, ["www/js/plugins/on.js"]),
+                ({"www/js/plugins/on.js": "", "www/js/libs/a.js": load}, False, ["www/js/libs/a.js"]),
+                ({"www/js/plugins/sub/off.js": load}, False, []))):
+            files = {"www/js/plugins.js": f"var $plugins =\n{json.dumps(plugins)};\n", **files}
+            game = self.game(name=str(number), **files)
+            self.assertEqual(["No Mac version" in text for text in game.problems], [True] * whole, files)
+            needs = [need for need in mv.needs(game, {}) if need.id == "compiled"]
+            self.assertEqual([(need.status, need.files) for need in needs], [("warning", named)] * bool(named), files)
+        game = self.game(mz_game, name="mz", **{"js/plugins/on.js": load, "js/plugins.js": "// nothing"})
+        self.assertEqual((game.problems, game.facts["compiled"]), ([], ["js/plugins/on.js"]))
+        self.assertTrue(self.game(mz_game, name="mz 2", **{"js/rmmz_managers.js": load}).problems)
 
 
 class ChecklistTests(Case):
