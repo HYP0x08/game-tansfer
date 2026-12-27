@@ -278,6 +278,7 @@ ANSWERED = {
                "GetSystemMetrics"},
     "kernel32": {"GetPrivateProfileStringA", "GetPrivateProfileIntA", "WritePrivateProfileStringA", "CopyFileA",
                  "RtlMoveMemory", "MultiByteToWideChar", "WideCharToMultiByte", "GetTickCount", "Sleep"},
+    "shell32": {"SHGetFolderPathA", "SHGetSpecialFolderPathA"},
     "winmm": {"TimeGetTime"}}
 PICTURE_MEMORY = re.compile(r"(object_id|__id__)\s*\*\s*2\s*\+\s*16")  # the only use of RtlMoveMemory that works
 LIGHTS = "kgl2.klib"  # a library that VX Ace games bring for light and shadow. mkxp-z's kgl2_wrap.rb stands in for it

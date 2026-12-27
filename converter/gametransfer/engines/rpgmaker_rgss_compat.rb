@@ -316,6 +316,37 @@ module Win32API_Impl
     end
   end
 
+  module Shell32  # where the user's folders are. saves.rb has some of its own for that.
+    FOLDERS = { 0x00 => "Desktop", 0x05 => "Documents", 0x10 => "Desktop", 0x1A => "AppData/Roaming",
+                0x1C => "AppData/Local" }
+
+    class SHGetFolderPathA
+      include Arguments
+
+      def call(args)
+        answer(args[1], args[4])
+        0
+      end
+
+      # Any other number: the user's folder itself. The higher bits only say that the folder has to be made.
+      # Games leave 260 bytes for a path, and each character of a Chinese title needs three. If that isn't enough, the
+      # path begins at the save folder, which is the current one.
+      def answer(number, buffer)
+        return unless buffer.is_a?(String)
+        name = FOLDERS[number.to_i & 0xFF] || ""
+        folder = GameTransfer.windows(name)
+        fill(buffer, (folder.bytesize < buffer.bytesize ? folder : "Windows/" + name) + "\0")
+      end
+    end
+
+    class SHGetSpecialFolderPathA < SHGetFolderPathA
+      def call(args)
+        answer(args[2], args[1])
+        1
+      end
+    end
+  end
+
   module Winmm
     TimeGetTime = Kernel32::GetTickCount
   end

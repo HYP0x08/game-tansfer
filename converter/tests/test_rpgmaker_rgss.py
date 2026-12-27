@@ -683,6 +683,7 @@ CHECKS = r'''
 GAME, HOME = GameTransfer::GAME, ENV["HOME"]
 SAVED = lambda { |name| System::FOUND.call(File.join(GameTransfer::HERE, name)) }  # is it really in the save folder?
 OURS = lambda { |name| System::READ.call(File.join(GAME, name)) }                  # the game's own file, unchanged?
+WINDOWS = lambda { |library, function, *values| Win32API.new(library, function, "", "l").call(*values) }
 
 check("the save folder is the current one") do
   Dir.pwd == GameTransfer::HERE && System::MOUNTS == [GameTransfer::HERE, GameTransfer::START, GAME].uniq
@@ -793,6 +794,24 @@ check("Windows' folder for settings") do
   File.write(ENV["APPDATA"] + "\\\u5192.dat", "s")
   SAVED["Windows/AppData/Roaming/\u5192.dat"] && File.exist?(ENV.fetch("APPDATA").b + "\\\u5192.dat".b)
 end
+check("asking Windows for its folders") do
+  documents, settings, desktop, short = "\0" * 260, "\0" * 260, "\0" * 260, "\0" * 30
+  Dir.rmdir(ENV["USERPROFILE"] + "/Desktop")
+  WINDOWS["shell32.dll", "SHGetFolderPath", 0, 5, 0, 0, documents] == 0 &&
+    WINDOWS["shell32", "SHGetSpecialFolderPathA", 0, settings, 0x801A, 1] == 1 &&
+    WINDOWS["shell32", "SHGetSpecialFolderPath", 0, desktop, 0x10, 0] == 1 &&
+    WINDOWS["shell32", "SHGetFolderPathA", 0, 5, 0, 0, short] == 0 && WINDOWS["shell32", "SHGetFolderPath", 0] == 0 &&
+    documents.delete("\0") == ENV["USERPROFILE"] + "/Documents" && settings.delete("\0") == ENV["APPDATA"] &&
+    [documents, settings, desktop, short].all? { |folder| File.directory?(folder.delete("\0")) }
+end
+check("the user's folders in Windows") do
+  ["Documents", "My Documents", "Saved Games", "Desktop"].all? do |name|
+    Dir.mkdir(ENV["USERPROFILE"] + "\\#{name}\\My Game")
+    File.write(ENV["USERPROFILE"] + "/#{name}/My Game/Save1.dat", "s") && SAVED["Windows/#{name}/My Game/Save1.dat"]
+  end
+end
+check("the user's name is nobody's") { "Hello " + ENV["USERNAME"] == "Hello Player" }
+check("Windows' names in any case") { [ENV["AppData"], ENV.fetch("UserName")] == [ENV["APPDATA"], "Player"] }
 check("names without an encoding, or in that of the game's country") do
   File.write("\u5192\u9669.txt".b, "1")
   found = Dir.glob("\u5192*.txt".b)
@@ -802,7 +821,6 @@ check("names without an encoding, or in that of the game's country") do
 end
 check("mkxp-z's folder for settings") { System.data_directory == GameTransfer::SAVES + "/" }
 
-WINDOWS = lambda { |library, function, *values| Win32API.new(library, function, "", "l").call(*values) }
 check("a library in every spelling") do
   ["user32", "USER32", "User32.dll", "user32.DLL", "C:\\Windows\\System32\\user32.dll", "./user32.dll"].all? do |name|
     WINDOWS[name, "GetActiveWindow"] == 42
@@ -1006,7 +1024,7 @@ class ScriptTests(Games):
         start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"# caf\\xE9, in another encoding\"], " \
                 "[2, 'y', '', \"ENV['APPDATA']\"]]\n" + STAND_INS
         lines = self.ruby(folder, start, self.part("compat"), self.part("saves"), self.temp / "checks.rb",
-                          CFG_TEXT=json.dumps(settings))
+                          CFG_TEXT=json.dumps(settings), USERNAME="the user of this Mac")
         self.assertEqual(self.contents(folder), before)  # the game's folder is only read
         return lines
 
@@ -1245,8 +1263,8 @@ class EngineTests(Games):
             before = self.contents(folder)
             for code in (ANSWERED + FIRST_START + more + CHECKS, SECOND_START):
                 checks.write_text(CHECK + code, encoding="utf-8")
-                with mock.patch.dict(os.environ, CHECKS=str(checks)), mock.patch.object(rgss, "run", self.unseen), \
-                        mock.patch.object(rgss, "_scripts", prepared):
+                with mock.patch.dict(os.environ, CHECKS=str(checks), USERNAME="the user of this Mac"), \
+                        mock.patch.object(rgss, "run", self.unseen), mock.patch.object(rgss, "_scripts", prepared):
                     _code, console, _seconds = run.play(folder, limit=60)
                 self.assertIn(f"RGSS version {version} ", console[0])
                 lines = (self.home / "checks.txt").read_text(encoding="utf-8").splitlines()

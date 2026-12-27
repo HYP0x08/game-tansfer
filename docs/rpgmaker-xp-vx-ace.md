@@ -154,7 +154,9 @@ signed), and `run` must not change the user's game either. `rpgmaker_rgss_saves.
   seen any more. When it has another date, it came with a new version of the game and is seen again.
 - **The folder can't be reached** (a disk that isn't connected): the game shows a message and ends. It creates nothing:
   a game that started with an empty list of saves would look as if they were lost.
-- `%APPDATA%` and `%USERPROFILE%` lead into the save folder, when a script asks for them.
+- **The user's folders in Windows** are below `Windows/` in the save folder: `%USERPROFILE%`, with `Documents`,
+  `My Documents`, `Saved Games` and `Desktop` in it, `%APPDATA%` and `%LOCALAPPDATA%`. They are made when a script names
+  one of these. `%USERNAME%` is always `Player`: games show the name, and the Mac user's is nobody's business.
 - **Names without an encoding**, or in the one of the game's country, become UTF-8 first (`utf8()`). See "Pitfalls".
 
 Saves that lie beside the Windows program are copied into the empty save folder once (`SaveSpec.seed`), not into the
@@ -178,6 +180,7 @@ names up as Windows and Ruby do there: the library may be in a folder and in any
 | `CopyFile` | the same |
 | `RtlMoveMemory` | only for pictures, see below |
 | `MultiByteToWideChar`, `WideCharToMultiByte` | text conversion. Code page 0 is UTF-8 here, as everything that came from Windows is (file names); a text that isn't valid UTF-8 is read in the encoding of the game's country (from `Game.ini`) |
+| `SHGetFolderPath`, `SHGetSpecialFolderPath` | the user's folders in Windows, see above |
 | `GetSystemMetrics` (0 and 1), `GetTickCount`, `timeGetTime`, `Sleep` | |
 | `KGL2.klib`, a library for light and shadow that VX Ace games bring | mkxp-z's `kgl2_wrap.rb`. It goes into the app when a script names the library, or when the scripts are in an encrypted archive and can't be read |
 | Any other | returns 0 and is named once in the log: `[Win32API] [user32:SetWindowPos] ...` |

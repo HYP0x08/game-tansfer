@@ -226,6 +226,13 @@ module GameTransfer
       true
     end
 
+    # The folder that stands for the user's folder in Windows, or one in it.
+    def windows(name = "")
+      folder = File.join(SAVES, "Windows", name).chomp("/")
+      make(folder)
+      folder
+    end
+
     # Let mkxp-z look for pictures, sounds and data in the save folder first. The folders it has are relative to the
     # start folder, so they have to be added again with their full paths.
     def mount
@@ -472,24 +479,23 @@ class Bitmap
   end
 end
 
-# Windows tells programs where to keep their files. These games join the texts without looking, so without them they
-# would stop with an error; with them such files get into the save folder, too.
+# Windows tells programs who the user is and where to keep files. These games join the texts without looking, so without
+# them they would stop with an error; with them such files get into the save folder, too.
 class << ENV
   %w[[] fetch].each do |name|
     before = "game_transfer_#{name}"
     alias_method before, name
-    define_method(name) do |*args, &block|
-      value = __send__(before, *args, &block)
+    define_method(name) do |variable, *rest, &block|
+      variable = variable.upcase if variable =~ /\A(user(name|profile)|(local)?appdata)\z/i  # any case is right there
+      value = __send__(before, variable, *rest, &block)
       String === value ? GameTransfer.utf8(value) : value
     end
   end
 end
+ENV["USERNAME"] = "Player"  # not the name of the Mac's user: games show it, and it gets into pictures and videos
 # (Looking at bytes: a script can have a character in another encoding, and then Ruby refuses to search in the text.)
-if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s.b =~ /APPDATA|USERPROFILE/n }
-  home = File.join(GameTransfer::SAVES, "Windows")
-  { "USERPROFILE" => home, "APPDATA" => home + "/AppData/Roaming", "LOCALAPPDATA" => home + "/AppData/Local" }
-    .each do |name, folder|
-      ENV[name] ||= folder
-      GameTransfer.make(folder)
-    end
+if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s.b =~ /appdata|userprofile/ni }
+  ENV["USERPROFILE"] = GameTransfer.windows
+  ENV["APPDATA"], ENV["LOCALAPPDATA"] = GameTransfer.windows("AppData/Roaming"), GameTransfer.windows("AppData/Local")
+  ["Documents", "My Documents", "Saved Games", "Desktop"].each { |name| GameTransfer.windows(name) }
 end
