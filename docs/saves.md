@@ -15,6 +15,11 @@ Every backend names exactly one folder, `SaveSpec.folder`:
 The converted app has it in its Info.plist (`GameTransferSaves`), so `saves <app>` works wherever the app is moved.
 "Play without converting" uses the same folder: playing first and converting later keeps the progress.
 
+A Godot game can also write beside its program. That isn't this folder: an app can't keep it (a folder called `save` or
+`saves` there gets a warning), and "Play without converting" keeps it in a place of its own, `~/Library/Application
+Support/Game Transfer/Beside the program/<title>` ([godot.md](godot.md), "Playing without converting"). `saves` neither
+shows nor moves it.
+
 `<title>` is the game's own title (`saves.default_folder`), not the program's name: many games call their program
 "Start Game", and two of them would load and overwrite each other's `file1.rpgsave`. A version number at the end
 ("Ver1.02") is left out, so that the next version finds the saves; a plain number stays, because "Quest 2" isn't

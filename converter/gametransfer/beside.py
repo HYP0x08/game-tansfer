@@ -69,12 +69,12 @@ class Beside:
     def keep(self):
         """After the game. Returns what the user has to know, or None. Another window of the game may do that at the same
         time: only the files that this one has changed are touched, each in one step."""
-        now = self._files()
-        new = [path for path in now if now[path][:2] != self.before.get(path, ())[:2]]
-        gone = [path for path in self.before if path not in now]
-        if not new and not gone:
-            return None
         try:
+            now = self._files()
+            new = [path for path in now if now[path][:2] != self.before.get(path, ())[:2]]
+            gone = [path for path in self.before if path not in now]
+            if not new and not gone:
+                return None
             self.place.mkdir(parents=True, exist_ok=True)
             with _alone(self.place):
                 deleted = _deleted(self.place) - set(new) | {path for path in gone if os.path.lexists(self.game / path)}

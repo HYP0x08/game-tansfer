@@ -161,6 +161,20 @@ class PlayTests(test_godot.Files):
         self.assertRegex(said[0], "beside its program couldn't be kept: ")
         self.assertNotRegex(language.translate(said[0], "zh-Hans"), "[a-z]{3}")
 
+    def test_when_it_cant_be_read_after_the_game(self):
+        """For example a folder that the game has locked."""
+        real, looks = beside.Beside._files, []
+
+        def files(self):
+            looks.append(1)
+            if len(looks) > 1:
+                raise PermissionError(13, "Permission denied")
+            return real(self)
+        with mock.patch.object(beside.Beside, "_files", files):
+            _lines, said = self.play('echo 1 > "$here/a"')
+        self.assertRegex(said[0], "beside its program couldn't be kept: ")
+        self.assertFalse(self.place.exists())
+
     def test_the_names_of_other_versions(self):
         """The next version of a game goes on with these files, as with its saves. Another game doesn't."""
         for title, same in (("Quest v1.2", True), ("Quest", True), ("Quest 2", False)):
