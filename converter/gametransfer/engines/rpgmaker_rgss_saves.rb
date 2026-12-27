@@ -128,15 +128,23 @@ module GameTransfer
       path.start_with?(GAME + "/") ? target : path
     end
 
-    # The path to use for opening a file with this mode: "rb", "a+", File::WRONLY | File::CREAT, ...
+    # Is a file with this mode opened for writing, too? "rb", "a+", File::WRONLY | File::CREAT, ...
+    def writes?(mode)
+      return mode.to_s[/\A[^:]*/] =~ /[wa+]/ ? true : false unless Integer === mode
+      mode & (File::WRONLY | File::RDWR | File::CREAT | File::APPEND | File::TRUNC) != 0
+    end
+
+    # The path to use for opening a file with this mode.
     def opening(given, mode)
-      if Integer === mode
-        return reading(given) if mode & (File::WRONLY | File::RDWR | File::CREAT | File::APPEND | File::TRUNC) == 0
-        return writing(given, mode & File::TRUNC == 0)
-      end
-      letters = mode.to_s[/\A[^:]*/]
-      return reading(given) unless letters =~ /[wa+]/
-      writing(given, letters !~ /w/)
+      return reading(given) unless writes?(mode)
+      writing(given, Integer === mode ? mode & File::TRUNC == 0 : mode[/\A[^:]*/] !~ /w/)
+    end
+
+    # What a game writes gets into the file as it is, as on Windows. The engine's Ruby makes UTF-8 of it first
+    # (Encoding.default_internal). For data like Marshal.dump(200) that ends with an error.
+    def unchanged(mode, options)
+      said = [:binmode, :encoding, :external_encoding, :internal_encoding].any? { |key| options.key?(key) }
+      said || String === mode && mode =~ /[b:]/ ? options : options.merge(:internal_encoding => nil)
     end
 
     # On Windows the lines of a file end with "\n" for a program that opens it without "b", although the file has
@@ -317,8 +325,9 @@ class File
   def initialize(name, *rest, **options)
     options = GameTransfer.options(rest, options)
     mode = rest[0] || options[:mode] || options[:flags]
-    path = GameTransfer.opening(name, mode)
-    game_transfer_initialize(path, *rest, **GameTransfer.lines(path, mode, options))
+    path, writes = GameTransfer.opening(name, mode), GameTransfer.writes?(mode)
+    options = writes ? GameTransfer.unchanged(mode, options) : GameTransfer.lines(path, mode, options)
+    game_transfer_initialize(path, *rest, **options)
   end
 
   class << self
@@ -395,6 +404,7 @@ class << IO
     define_method(name) do |path, data, *rest, **options|
       options = GameTransfer.options(rest, options)
       keep = !rest[0].nil? || options[:mode].to_s =~ /a|\+/
+      options = GameTransfer.unchanged(options[:mode], options) if name == "write"
       __send__(before, GameTransfer.writing(path, keep), data, *rest, **options)
     end
   end

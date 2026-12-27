@@ -669,6 +669,7 @@ class BuildTests(Games):
 # ---- our Ruby scripts --------------------------------------------------------------------------------------------------
 # What mkxp-z provides, just enough for an ordinary Ruby to run our scripts.
 STAND_INS = r'''
+Encoding.default_external = Encoding.default_internal = "UTF-8"
 require "json"
 require "zlib"
 CFG = JSON.parse(ENV["CFG_TEXT"])
@@ -793,12 +794,30 @@ check("bytes, and files that aren't texts, stay as they are") do
 end
 check("data in files that are named like texts") do
   ["\x04\b{\x06:\vvolumei\r", "a\rb\r\nc", "a\r\nb", "\r\0\n\0", (0..255).to_a.pack("C*")].all? do |data|
-    data = data.dup.force_encoding("UTF-8")  # the engine's Ruby refuses to write other bytes without "b"
-    File.open("volume.ini", "w") { |f| f.write(data) }
-    File.write("volume.cfg", data)
+    File.open("volume.ini", "w") { |f| f.write(data.b) }  # .b: as Marshal, Zlib and pack make it
+    File.write("volume.cfg", data.b)
     [File.open("volume.ini", "r") { |f| f.read }, File.open("volume.ini").read, File.read("volume.cfg"),
      IO.readlines("volume.cfg").join].all? { |found| found.b == data.b }
   end && %w[Data/packed.txt Data/wide.txt].all? { |n| File.read(n).b == OURS[n] }
+end
+check("whatever a game writes gets there as it is") do
+  data, sign = Marshal.dump([200, 40_000]) + "\r\n\xFF".b, "\xB3\xC7".dup.force_encoding("GBK")
+  ways = ["w", "a", "w+", "a+", "r+", File::WRONLY | File::CREAT, File::RDWR | File::CREAT].map do |mode|
+    File.binwrite("bytes.dat", "")
+    File.open("bytes.dat", mode) { |f| f.write(data); f << sign; f.print("é") }
+    File.binread("bytes.dat") == data + sign.b + "é".b
+  end
+  File.binwrite("bytes.dat", "1234")
+  File.write("bytes.dat", data, 2)
+  back = File.open("bytes.txt", "w+") { |f| f.write("é"); f.rewind; f.read }
+  ways.all? && File.binread("bytes.dat") == "12" + data && [back, back.encoding] == ["é", Encoding::UTF_8]
+end
+check("unless it says what it wants") do
+  File.open("bytes.txt", "w:GBK") { |f| f.write("é") }
+  File.open("wide.txt", "w", :encoding => "UTF-16LE") { |f| f.write("é") }
+  read = File.open("bytes.txt", "wb+") { |f| f.write("é"); f.rewind; f.read.encoding }
+  File.binread("wide.txt") == "\xE9\0".b && read == Encoding::BINARY &&
+    File.open("bytes.txt", "w+:GBK") { |f| f.write("é"); f.rewind; f.read } == "é"
 end
 check("adding to the game's file") do
   File.open("Texts/log.txt", "a") { |f| f.puts("two") }

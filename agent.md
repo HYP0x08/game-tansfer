@@ -82,6 +82,8 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   `ENV["AppData"]` is found in any case, `FindWindow` means `FindWindowA`. A missing `ENV` text stops the game.
 - **Change what a game reads only when it didn't write it.** Reading `\r\n` as `\n` also changed settings that a game had
   written with `Marshal`: volume 8 became 5. Try such a change with every byte from 0 to 255, written and read again.
+- **The engine's Ruby has other settings than Ruby in Terminal.** It sets `Encoding.default_internal`, so data that a
+  game writes without `b` ended with an error, but only in the engine. Tests of our scripts have to set the same.
 
 ## RPG Maker 2000 and 2003
 
