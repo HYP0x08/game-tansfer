@@ -39,10 +39,9 @@ Tests that need a real runtime or a real game are skipped unless the environment
 | `GAMETRANSFER_TEST_DISK` | a folder on a disk with another format: `test_saves` keeps the chosen saves there. Make small disk images (`hdiutil create -size 64m -fs ExFAT -volname x x.dmg`, `hdiutil attach -nobrowse -mountpoint ...`): exFAT, FAT32, HFS+ and APFS differ in how they list names and in what they can do in one step |
 
 The Unity backend has its own suite: `cd engines/unity && PYTHONPATH=converter python3.11 -m unittest discover -s
-converter/tests` (several minutes; run modules side by side). `test_preflight` has one assertion that is out of date
-upstream ("steam or fmod" vs. "steam, fmod or unity_player"). `test_cancel_...` and `test_no_scene` can fail when many
-modules run at once; they pass alone. `test_lifted_instructions_...` fails when `tools/il2cpp/venv` was made with a
-broken Python (agent.md, "Python").
+converter/tests` (several minutes; six modules side by side take less than one). All of it passes, except
+`test_lifted_instructions_...` when `tools/il2cpp/venv` was made with a broken Python (agent.md, "Python").
+`test_convert` there makes whole apps of made-up games, with `/usr/bin/true` as Unity's player, and starts none.
 
 ## Before saying that a kind of game works
 

@@ -176,6 +176,8 @@ More in `docs/file-names.md`.
   -10, the only message is "replacing existing signature") when it is called `ゲーム`, `é` or `한`: letters that macOS
   splits into a letter and a mark. The split form signs, but then Godot 3.6 crashes at its start. `AppBuilder` calls the
   program `Game` in such cases. The .app itself may have any name.
+  Unity games were hit too: with a が, é or 한 in the title they failed at the very end. Tests with other Japanese titles
+  had passed, and nobody had tried this one. A pitfall found in one engine is worth a look at the others.
 - **Files from a CD are read-only, and Finder can lock files; a copy keeps both.** Then the app can't be signed again or
   deleted, and the game can't write to such a save. `macapp.clone` and `saves.py` unlock every copy (`paths.unlock`).
 - **Apps need links.** macOS 26 can store them on exFAT and FAT disks, too: apps on such disks had a sound signature and
@@ -312,6 +314,18 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   the first line of a `finally` or `except`, which then doesn't clean up. So: `cancel.later()` around the first kind, and
   `atexit` for whatever must not stay (a started game, a temporary folder). `fixtures.stopped(..., functions={...})`
   cancels before every line and shows what is left.
+- **KeyboardInterrupt also comes in the middle of Python's own library.** Of 144 cancels at random lines of a process pool
+  7 hung, got lost or came out as "cannot release un-acquired lock". Block the signal while the pool works
+  (`signal.pthread_sigmask`), ask for it in between (`signal.sigpending`), and take every error after a cancel for the
+  cancel. game-porter's `gameport/cancel.py` does that.
+- **The workers of a process pool outlive a parent that was killed**, and wait for work for ever. Each needs a thread that
+  waits for the parent's end (`multiprocessing.parent_process().join()`).
+- **Replacing a file takes two renames, and a cancel can come between them.** Then the old one is gone and the new one
+  isn't there. Put both into one `try`, and on `BaseException` move the old one back if its place is empty.
+- **`shutil.rmtree` loses against a program that still writes there.** Rename the folder first: whatever uses its old name
+  fails from then on.
+- **In Python 3.10 `Path.rename` doesn't call `os.rename`.** A test that replaced the latter did nothing there. Run the
+  tests on every Python that is supported, not only on the one at hand.
 
 ## macOS shell
 
@@ -325,14 +339,60 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 
 ## Game Porter import
 
-- Tests of `engines/unity` that wait for a process (`test_cancel_...`, `test_no_scene`) fail when many test modules run
-  at once and pass alone. `test_preflight` has one assertion that is out of date upstream.
+- **"Damaged" needs proof.** An encrypted file looks just like a damaged one. A Unity file is called incomplete only when
+  the game itself names it and it is missing, or when it ends before its own header or table says so. The size in the
+  header alone proves nothing: tools that repack a game's files may leave the old one there.
+- **A file in the game's folder needn't belong to the game.** An update with fewer scenes leaves the old ones there. The
+  first version of the damage check refused such games for a file that nothing opens.
+- **A number from a damaged file can be anything.** A loop that counts to it runs for minutes, a buffer of that size takes
+  gigabytes. Compare it with what the file can hold first.
+- **A shader that compiles can still draw nothing.** Metal took every program that was made for Unity 6's player, also in
+  a game of 2021.3. But those programs wait for a function constant that an older player never sets, and Metal makes no
+  pipeline from them. Compare with what Unity itself made for that player (docs/unity.md), not only with the compiler.
+- **Equal Direct3D code isn't an equal program.** Unity stores such code once for all passes that use it, and game-porter
+  wrote each pass's Metal program over that place. The last one won: an outline in the fill's color, a pass that takes the
+  nearest pixel but smooths. Comparing with Unity's own shaders didn't show it, because none of them has such passes.
+- **Unity changes such things within a version.** 2021.3.9 and 2021.3.10 write shader objects differently, and the
+  players of 2022.3.22 and 2022.3.45 want different headers. Read it from the files at hand, not from a table of versions.
+- **Code for one Unity version that no test runs can be broken from the start.** The part for 2020.3 had a wrong name in
+  it since game-porter's first release, so every such game stopped at its first shader. `test_shader_layouts` there makes
+  up a shader in each of the four forms. No game is needed for that.
+- **What makes something count as complete has to come last.** Unity's two Mac players of a version share a folder. The
+  folder of the second was there while it was still being copied; after a cancel every conversion took it for whole and
+  made apps with parts missing.
+- **While the garbage collector has stopped a game's threads, nothing on its way may wait for one of them.** Not for our
+  own locks, and not for malloc's either (`VirtualAlloc` used `calloc`). With six threads that take memory all the time,
+  the runtime before got stuck in every run (`pehost_threads_test.c`).
+- **macOS's usual mutex isn't fair.** A thread that takes it again and again can keep another one waiting for as long as
+  it likes. Where somebody has to get it, use `PTHREAD_MUTEX_POLICY_FAIRSHARE_NP`.
+- **A stopped thread can take a lock's only wake-up with it.** macOS wakes one of those that wait for a
+  `pthread_mutex_t`. When pehost's garbage collector had stopped just that thread, nobody woke the others, the collector
+  among them, and the game stood still for good. A lock that a thread needs to let others go on is tried again and again
+  (`lock_threads` in `k32_thread.c`), never waited for.
+- **A count that two locks guard isn't guarded.** pehost's threads gave up their own reference under one lock, their
+  handles under another. When both happened at once, 7 to 9% of the threads' records leaked. The count is atomic now, and
+  only two functions change it. The fix alone made the freeze above more frequent: test the whole after each step.
+- **A Mach port's name goes a moment after the thread it was for.** `pthread_join` returns earlier. A test that counts
+  them waits until the process has one thread (`proc_pidinfo`).
+- **A cancel can leave a `cp` behind.** When Ctrl-C comes while Python starts it, Python doesn't know of it, and it goes
+  on writing into the folder that is being removed. Remove until the folder is gone, and build where nobody looks.
+- **A test waits until its stand-in runs** before it looks for what that writes. On a busy Mac a small program can take
+  seconds to start. A `sleep` at the beginning of the stand-in shows such a mistake every time.
+- **macOS doesn't permit a signal to the group of a process that has just ended** and wasn't waited for: that is a
+  `PermissionError`, not a `ProcessLookupError`. A conversion failed with it when Unity ended just as it was stopped.
+- **A tool that reads a game's files can run for ever.** With one in twenty randomly damaged AssetBundles HLSLcc did.
+  Whatever is started needs a limit.
+- **Unity looks into `data.unity3d` first, for each of its files.** The converter began with the loose ones. After a new,
+  packed version of a game was unpacked over an old one, it asked for the wrong Unity, or switched a file to Metal that
+  nobody opens. In what order an engine looks is a question for the engine's own code, not a guess.
 - `engines/unity` holds a **commit** of game-porter (`engines/unity.commit`). Uncommitted work there isn't included:
   commit it there, then run `scripts/update_unity.sh`.
 - **After an import, run `tests/run.py unity`.** It names what is new for people: sentences of game-porter without a
   Chinese text, and warnings that only its log has. A sentence that nobody sees goes into `tests/unity-not-shown.txt`.
 - **Test translations with the real texts.** Made-up reasons in a test hid that the real ones had no translation. Copy
   them from the source, or let the source say them.
+- **A text that `translate` changed isn't always translated.** The placeholder of another one ("{} can't be converted.")
+  can take in a whole sentence. So a test for missing translations looks for English that is left.
 - **Never let a Mac thread wait in a signal handler.** That breaks off what it was waiting for in the kernel. CoreAudio's
   thread never recovers from it: the sound was gone until the game was restarted. Stop threads with `thread_suspend`.
 - **Unity 6 has other names for the engine functions of objects**: `Camera::get_targetTexture_Injected(System.IntPtr)`
