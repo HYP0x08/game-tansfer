@@ -37,7 +37,7 @@ def typed(ap, argv, needed="Say which game: its .exe or its folder."):
     spaces has no quotes around it, or there is no game at all."""
     args, more = ap.parse_known_args(argv)
     unknown = [word for word in more if word.startswith("-")]
-    if "output" in args:
+    if "output" in args and not unknown:
         if more and not args.output:  # argparse doesn't wait for it any more when an option came before it
             args.output = more.pop(0)
         if args.output and not os.path.lexists(args.game) and os.path.lexists(f"{args.game} {args.output}"):

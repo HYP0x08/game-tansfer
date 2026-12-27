@@ -97,6 +97,9 @@ class SlipTests(CommandCase):
                 self.assertRegex(self.said(command, *options, language="zh-Hans"), "^请写上.*。$")
 
     def test_an_option_that_doesnt_exist(self):
+        for command in ("check", "play", "convert", "saves"):
+            for words in (["--tset"], ["--tset", "off"], ["x", "--tset"]):
+                self.assertEqual(self.said(command, *words), "There is no option --tset.")
         self.assertEqual(self.said("convert", "x", "--tset", "off", "y"), "There is no option --tset.")
         self.assertEqual(self.said("check", "--jsn", "x", language="zh-Hans"), "没有 --jsn 这个选项。")
 
