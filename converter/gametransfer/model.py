@@ -1,6 +1,7 @@
 """What the engine backends and the common pipeline tell each other. See docs/architecture.md for the contract."""
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -36,9 +37,9 @@ class Source:
     def __init__(self, path):
         self.path = expand(path).absolute()
         try:
-            if not self.path.exists():
-                raise InputError(f"{self.path} doesn't exist.")
-            self.is_file = self.path.is_file()
+            self.is_file = stat.S_ISREG(os.stat(self.path).st_mode)
+        except (FileNotFoundError, NotADirectoryError):
+            raise InputError(f"{self.path} doesn't exist.") from None
         except OSError as exc:
             raise self._refused(exc) from None
         self.folder = self.path.parent if self.is_file else self.path  # where the game's other files would be
@@ -56,7 +57,7 @@ class Source:
         where = exc.filename or self.path
         if isinstance(exc, PermissionError):
             return InputError(f"macOS doesn't allow access to {where}. Allow it in System Settings > Privacy & "
-                              "Security > Files and Folders, or, if the files belong to another user, in Finder under "
+                              "Security > Files & Folders, or, if the files belong to another user, in Finder under "
                               "File > Get Info > Sharing & Permissions.")
         return InputError(f"{where} can't be read: {exc.strerror or exc}.")
 
@@ -80,7 +81,7 @@ class Source:
         if self.is_file:
             return [self.path] if self.path.suffix.lower() == ".exe" else []
         found = [p for p in self.files() if p.suffix.lower() == ".exe"]
-        return [p for p in found if not self.UNINSTALLER.search(plain(p.name))] or found
+        return [p for p in found if not self.UNINSTALLER.search(p.name)] or found
 
     def find(self, *names):
         """The first of these paths (relative to the folder, any case) that exists, or None."""

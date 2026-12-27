@@ -15,7 +15,29 @@ an RPG Maker game and is a Godot game.
 | Godot | a pack that starts with `GDPC`: a `.pck` file, or appended to the .exe (which then ends with `GDPC`) |
 
 Order: Unity, MV/MZ and NW.js, XP/VX/Ace, 2000/2003, Godot. The chosen folder is looked at first, then its subfolders
-down to three levels (unpacked archives); two games on the same level are an error that names them.
+down to three levels (unpacked archives), at most 400 folders on each; two games on the same level are an error that
+names them.
+
+`model.Source` gives the names in a folder. It compares them as macOS does (any case, `が` as one or two characters),
+leaves out macOS's own notes (`.DS_Store`, `._Game.exe`), and a file that can't be looked at doesn't hide the others.
+When macOS doesn't let us read what was chosen, the user is told so, and where to allow it: it would look empty.
+
+## A folder, or one program in it
+
+A chosen folder is the game. A chosen program may lie among other games, in Downloads for example:
+
+- A program that is a whole game itself (`whole_folder=False`, like a Godot game in one file) is that game, not the one
+  whose files lie around it.
+- A Unity program needs the `_Data` folder with its own name, unless it is one of Unity's own files.
+- What the program itself is (an installer, a packed program) counts more than the files around it. In a chosen folder
+  it is the other way round: `data.win` next to `setup.exe` is a GameMaker game.
+- In a chosen folder, uninstallers are left out as long as there are other programs.
+
+## The app's name
+
+The program's name, else the title, else the folder's name: the first one that says anything about the game.
+`detect.generic` tells: "Game_x64 (1)", "Project1" and "开始游戏" don't, "2048" does. The folder for the saves
+([saves.md](saves.md)) uses the same rule, but begins with the title.
 
 ## Recognised, but there is no backend yet
 
@@ -28,7 +50,7 @@ the engine's name and a plain "can't convert those yet". A new backend goes into
 
 - **Archives** (.zip, .rar, .7z, .lzh): "unpack it first". We don't unpack: names in Japanese or Chinese archives need
   the right code page, and Finder or The Unarchiver ask for it.
-- **Installers** (Inno Setup, NSIS, InstallShield) are named as such.
+- **Installers** (Inno Setup, NSIS, InstallShield) are named as such, unless there is a game next to them.
 - **Enigma Virtual Box** packs a whole game (often RPG Maker MV) into one .exe: sections `.enigma1`/`.enigma2`. Such a
   program is recognised and the user is asked for the unpacked game.
 - UPX, MPRESS, ASPack, VMProtect and Themida are named when the engine isn't recognised.

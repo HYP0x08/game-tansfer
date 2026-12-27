@@ -180,5 +180,9 @@
 "Choose a folder outside the one where the games normally keep their saves.": "请选择游戏默认存档文件夹以外的位置。",
 "This game doesn't say where it keeps its saves, so they can't be kept in another folder.": "这个游戏没有说明存档放在哪里，所以不能换到别的文件夹。",
 "This folder has too many folders to look through. Choose the game's own folder.": "这个文件夹里的子文件夹太多，没有全部找过。请直接选择游戏自己的文件夹。",
-"{} can't be read: {}.": "无法读取 {}：{}。"
+"{} can't be read: {}.": "无法读取 {}：{}。",
+"macOS doesn't allow access to {}. Allow it in System Settings > Privacy & Security > Files & Folders, or, if the files belong to another user, in Finder under File > Get Info > Sharing & Permissions.": "macOS 不允许访问 {}。请在“系统设置 > 隐私与安全性 > 文件与文件夹”中允许；如果这些文件属于另一个用户，请在访达的“文件 > 显示简介 > 共享与权限”中修改。",
+"The server sent another part of the file than the one that was asked for, or the file there has changed.": "服务器发来的不是所要的那部分文件，或者服务器上的文件已经更换。",
+"Open the app and see whether it plays: a check can be wrong. The details are in the report.": "请打开 App 看看能不能玩：检查也可能误判。详细信息在报告里。",
+"{} isn't there.": "找不到 {}。"
 }

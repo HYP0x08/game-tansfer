@@ -14,7 +14,6 @@ from pathlib import Path
 
 from . import engines
 from .model import Game, InputError, Source, plain_name, plain_text
-from .paths import plain
 from .pe import opened
 
 # Words that say nothing about the game: the program of every RPG Maker game is called Game.exe, that of many Chinese
@@ -40,9 +39,8 @@ def generic(name):
 def app_name(game):
     """The .app's name: the program's own name when it says something, else the title, else the folder's."""
     for name in (game.exe.stem if game.exe else "", game.title, game.folder.name):
-        name = plain_name(name, "")
         if not generic(name):
-            return name
+            return plain_name(name)
     return plain_name(game.title or game.folder.name)
 
 
@@ -210,7 +208,7 @@ def _match(folder, pattern):
     """The first file or folder that fits the pattern, or None."""
     first, _, rest = pattern.lower().partition("/")
     for name in Source.names(folder):
-        if fnmatchcase(plain(name).lower(), first):
+        if fnmatchcase(name.lower(), first):
             hit = _match(folder / name, rest) if rest else folder / name
             if hit:
                 return hit

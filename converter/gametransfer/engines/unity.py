@@ -108,14 +108,14 @@ def _folder(*names):
     return "/".join((SUPPORT, *names))
 
 
-def save_folder(company, product, identifier, version, home=None):
+def save_folder(company, product, identifier, version):
     """Where a converted app keeps its saves ("~/..."), or None. Unity 6000.0 uses a folder named after the app's
     identifier (<company>/<product> is that of the real Mac game then); otherwise it is <company>/<product>, or in an
     older Unity unity.<company>.<product> when that exists already."""
     own, new, old = _folder(identifier), _folder(company, product), _folder(f"unity.{company}.{product}")
     if (version or "").startswith("6000.0."):
         return own
-    return new and next((f for f in (new, own, old) if f and os.path.lexists(paths.expand(f, home))), new)
+    return new and next((f for f in (new, own, old) if f and os.path.lexists(paths.expand(f))), new)
 
 
 def app_save_folder(app, info):

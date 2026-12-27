@@ -12,6 +12,10 @@ things work is in `docs/`.
   into one file. An .exe alone is a valid input, and so is a folder.
 - **One small .exe may be only the engine.** Many Godot games are offered as two downloads, `X.exe` and `X.pck`. Say
   which file is missing instead of "not a game".
+- **The files next to a chosen program may be another game's.** With a Unity game unpacked into Downloads, every other
+  .exe there was taken for it.
+- **A folder that macOS doesn't let us read looks empty**, and "No Windows game was found here" is the wrong answer
+  then. `os.listdir` says what happened (`Source.check`); `Path.exists()` hides it from Python 3.14 on.
 
 ## Godot
 
@@ -189,9 +193,19 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   alone. `test_preflight` has one assertion that is out of date upstream.
 - `engines/unity` holds the last **commit** of game-porter. Uncommitted work there (as of 2026-12-26: picture.py,
   picture.c, thread suspension) isn't included. Commit it there, then run `scripts/update_unity.sh`.
+- **A pipe ends when the last program has closed it**, not when the one we started ends. Something that game-porter had
+  left running kept the converter waiting for ever. `unity.convert` stops reading at the "done" event.
 
 ## Downloads
 
 - `https://dl.nwjs.io/versions.json` is gone (404); the list is `https://nwjs.io/versions.json`.
 - mkxp-z publishes no releases, and its automatic builds are deleted after 90 days: never point a download at them.
 - GitHub redirects release files to signed links that expire. Resolve the link again before each retry.
+- **Go on with a broken download only when it is certain to be the same file**: its checksum is known, or the rest comes
+  with the same ETag. And read `Content-Range`: not every server sends the part that was asked for.
+- **Python doesn't always notice that a connection broke.** When the server has said how much it sends, `read(n)` just
+  gives less. When the answer comes in chunks (GitHub's own archives), it raises `IncompleteRead`, which isn't an
+  `OSError`.
+- **`truncate(n)` doesn't move the position in the file.** Without a `seek(n)` the next write leaves zeros in between.
+- **A Python from python.org has no certificates** until the user installs them. `remotezip._trusted` gives it macOS's
+  own list. Never switch the check off.

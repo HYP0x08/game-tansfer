@@ -76,6 +76,7 @@ class WindowsProgramTests(unittest.TestCase):
     def test_images_that_claim_too_many_colours(self):
         """A damaged one can say billions, and going through them would take hours."""
         image = bytearray(fixtures.dib(32, 8))
+        image[40 + 255 * 4:] = bytes((30, 200, 10, 0)) + b"\xff" * 32 * 32 + bytes(4 * 32)  # drawn in the last of the 256
         for colours in (1000, 0xFFFFFFFF):
             struct.pack_into("<I", image, 32, colours)
             self.assertEqual(icons.bitmap(bytes(image))[2][:4], bytes((10, 200, 30, 255)), colours)

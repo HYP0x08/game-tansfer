@@ -54,9 +54,11 @@ class NameTests(unittest.TestCase):
     def test_the_apps_name(self):
         def name(exe, title, folder="Folder"):
             return detect.app_name(Game("x", "X", title, Path("/") / folder, exe=exe and Path(exe)))
+        self.assertEqual(name("Natsumajo.exe", "夏の庭"), "Natsumajo")
         self.assertEqual(name("开始游戏.exe", "夏の庭"), "夏の庭")
         self.assertEqual(name("Game_x64.exe", "Project1", "夏の庭 v1.2"), "夏の庭 v1.2")
         self.assertEqual(name("Game.exe", "???"), "Folder")  # nothing of it is left in a file name
+        self.assertEqual(name("Game.exe", 'Day/Night: "Two"?'), "Day Night Two")
         self.assertEqual(name("Game.exe", "ゲーム", "www"), "ゲーム")
 
     def test_names_in_any_case_and_form(self):
@@ -84,7 +86,7 @@ class ProgramTests(Files):
             self.file(f"{number}/{name}")
             game, backend = detect.identify(self.tmp / str(number))
             self.assertEqual((game.engine, game.support, backend), (engine, "recognized", None), name)
-        self.file("notes/._data.win")  # what macOS writes next to a file on a disk for Windows
+        self.file("notes/._data.xp3")  # what macOS writes next to a file on a disk for Windows
         with self.assertRaisesRegex(InputError, "No Windows game"):
             detect.identify(self.tmp / "notes")
 
@@ -98,14 +100,18 @@ class ProgramTests(Files):
             self.assertEqual((game.engine, game.whole_folder), (("installer", "packed")[number], False))
         self.file("2/a.exe", SETUP)
         self.assertEqual(detect.identify(self.tmp / "2")[0].engine, "installer")
-        self.file("2/Hero.exe", fixtures.exe(version={"ProductName": "Hero"}))
+        self.file("2/Hero.exe", fixtures.exe(version={"ProductName": "Hero's Tale"}))
         game, _ = detect.identify(self.tmp / "2")
-        self.assertEqual((game.engine, game.title, game.exe.name), ("unknown", "Hero", "Hero.exe"))
+        self.assertEqual((game.engine, game.title, game.exe.name), ("unknown", "Hero's Tale", "Hero.exe"))
 
     def test_a_program_that_is_damaged(self):
         self.file("a.exe", b"")
         self.file("b.exe", fixtures.exe())
         self.assertEqual(detect.identify(self.tmp)[0].exe.name, "b.exe")
+
+    def test_a_program_that_is_packed(self):
+        hero = self.file("Hero.exe", fixtures.exe(sections=[("UPX0", b"packed")]))
+        self.assertRegex(detect.identify(hero)[0].problems[0], "wasn't recognised.* It is packed with UPX, which hides")
 
     def test_uninstallers(self):
         for number, name in enumerate(("unins000.exe", "Uninstall.exe", "UNINST.EXE", "卸载.exe", "アンインストール.exe")):
@@ -114,12 +120,14 @@ class ProgramTests(Files):
             game = self.file(f"{number}/夏.exe", fixtures.exe())
             self.assertEqual(Source(self.tmp / str(number)).programs(), [game], name)
             self.assertEqual(Source(uninstaller).programs(), [uninstaller])  # this one was chosen
+        self.file("5/Zoo.exe")
         self.assertEqual(Source(self.file("5/Uninspired.exe").parent).programs()[0].name, "Uninspired.exe")
 
     def test_a_chosen_program_among_other_files(self):
         """Downloads, for example: the rest of the folder isn't part of it, and may be chosen as the output folder."""
         hero = self.file("Hero.exe", fixtures.exe())
-        self.assertEqual((detect.identify(hero)[0].engine, detect.identify(hero)[0].whole_folder), ("unknown", False))
+        game, _ = detect.identify(hero)
+        self.assertEqual((game.engine, game.title, game.whole_folder), ("unknown", "Hero", False))
         self.assertTrue(detect.identify(self.tmp)[0].whole_folder)
         self.file("something.jar")
         self.assertFalse(detect.identify(hero)[0].whole_folder)
@@ -144,11 +152,39 @@ class ProgramTests(Files):
 
 
 class FolderTests(Files):
+    def test_what_isnt_a_game_yet(self):
+        """The answer says what to do."""
+        for name, data in (("Star.app/Contents/Info.plist", b""), ("star.ZIP", b"PK"), ("packed/star.7z", b"7z"),
+                           ("damaged/Hero.exe", b"MZ"), ("notes/Readme.txt", b"")):
+            self.file(name, data)
+        for name in ("a", "b"):
+            self.unity(folder=f"two/{name}/Star")
+        for name, answer in (("gone.exe", "gone.exe doesn't exist"), ("star.ZIP/x", "ZIP/x doesn't exist"),
+                             ("Star.app", "Mac app already"), ("star.ZIP", "star.ZIP is an archive. Unpack it first"),
+                             ("packed", r"only an archive here \(star.7z\)"), ("two", "more than one game: a/Star, b/St"),
+                             ("damaged", "Hero.exe is not a Windows program"), ("notes", "No Windows game was found"),
+                             ("notes/Readme.txt", "No Windows game was found")):
+            with self.assertRaisesRegex(InputError, answer):
+                detect.identify(self.tmp / name)
+        self.assertIs(detect.identify(self.file("star.exe/Star_Data/data.unity3d").parents[1])[1], unity)
+
+    def test_which_folders_are_looked_through(self):
+        """Not those of macOS or in an app, and no links: they may lead anywhere, even back."""
+        for name in (".Trash", "__MACOSX", "Star.app"):
+            self.unity(folder=name)
+        away = self.unity(folder="away/a").parents[1]
+        (self.tmp / "game").mkdir()
+        (self.tmp / "game/link").symlink_to(away)
+        with self.assertRaisesRegex(InputError, "No Windows game was found"):
+            detect.identify(self.tmp / "game")
+        self.assertEqual(detect.identify(self.tmp)[0].folder, away / "a")
+
     def test_a_folder_with_many_folders(self):
         for number in range(60):
             (self.tmp / f"{number:02}").mkdir()
-        self.unity(folder="59/Star")
-        self.assertEqual(detect.identify(self.tmp)[0].title, "Star")
+        for name, folder in ("Star", "59/Star"), ("Moon", "58"):  # the one that isn't as deep comes first
+            self.unity(name, folder)
+            self.assertEqual(detect.identify(self.tmp)[0].title, name)
         with mock.patch("gametransfer.detect.MANY", 50):
             with self.assertRaisesRegex(InputError, "too many folders to look through"):
                 detect.identify(self.tmp)
@@ -188,6 +224,10 @@ class FolderTests(Files):
                 detect.identify(chosen)
         with self.assertRaisesRegex(InputError, "No Windows game was found"):  # the chosen folder itself can be read
             detect.identify(inner.parent)
+        chosen = self.file("Hero.exe", fixtures.exe())
+        self.closed(chosen)
+        with self.assertRaisesRegex(InputError, f"macOS doesn't allow access to {chosen}"):
+            detect.identify(chosen)
         with mock.patch("os.listdir", side_effect=OSError(5, "Input/output error", "/x")):
             with self.assertRaisesRegex(InputError, "^/x can't be read: Input/output error.$"):
                 detect.identify(inner.parent)

@@ -22,7 +22,8 @@ Everything about converting Unity games is documented there: start with `engines
   Python that works by trying it. `$GAMETRANSFER_UNITY_PYTHON` chooses one.
 - Its events and exit codes are the protocol of the whole project ([app-protocol.md](app-protocol.md)), so they pass
   through unchanged; the bridge only adds `saves` to the `done` event.
-- Ctrl-C and SIGTERM are passed on as SIGINT. game-porter then removes what it made and sends its own `done`.
+- Ctrl-C and SIGTERM are passed on as SIGINT. game-porter then removes what it made and sends its own `done`. It has a
+  minute for that; then it is ended, with everything it has started. An app that was finished already is kept.
 - Data (downloaded Unity players, Steam and FMOD packages, `local.json`): `engines/unity/tools/` in a checkout,
   `~/Library/Application Support/Game Transfer/unity/` for the standalone app (`$GAMEPORT_DATA_DIR`).
 
@@ -37,6 +38,10 @@ Unity's save folder can't be chosen, so the converter links it ([saves.md](saves
 | 6000.0 | the app's bundle identifier, `local.gameporting.<company>.<product>` |
 | others | `<company>/<product>` |
 | older games that already have it | `unity.<company>.<product>` |
+
+Unity 6000.0 never uses `<company>/<product>`: that is the folder of the real Mac game then, if there is one. The names
+come from the game's `app.info`. When one of them can't be a folder's (blank, `..`, with `/`, or beginning with `~`),
+the save folder isn't known, and nothing is linked or moved.
 
 After a conversion the folder is taken from the test start (where the game really wrote). `PlayerPrefs` are a file in
 `~/Library/Preferences`, which can't be linked: macOS replaces the file when it saves.

@@ -1,4 +1,5 @@
 """What a backend can use while it works: progress, notes, downloads (Context in docs/architecture.md)."""
+import fcntl
 import hashlib
 import os
 import time
@@ -6,7 +7,7 @@ from pathlib import Path
 
 from .model import ToolError
 from .paths import runtimes_dir
-from .remotezip import CHUNK, RemoteZipError, _open
+from .remotezip import CHUNK, RemoteZipError, WrongPart, _mark, _open, _read, _whole_size
 
 
 def sha256(path):
@@ -18,42 +19,82 @@ def sha256(path):
 
 
 def fetch(url, dst, checksum=None, progress=None, retries=4):
-    """Download url to the file dst (through dst.part, which a later try takes up again when the server allows it).
-    progress(done, total or None). Raises RemoteZipError or OSError."""
-    dst, part = Path(dst), Path(f"{dst}.part")
+    """Download url to the file dst. progress(done, total or None). Raises RemoteZipError or OSError.
+
+    A connection that breaks is taken up where it stopped, but only when it is certain to be the same file: because the
+    checksum will show it, or because the server still has the same mark for it (ETag). With a checksum even a later
+    call does that, so what has arrived stays in dst.<checksum>.part when this one fails or is cancelled."""
+    dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    while True:
-        done = part.stat().st_size if part.exists() else 0
+    part, out, keep = _part(dst, checksum)
+    with out:
+        done, mark, pieces = out.tell(), None, False
         try:
-            with _open(url, {"Range": f"bytes={done}-"} if done else None) as answer:
-                if answer.status != 206:
-                    done = 0  # the server starts from the beginning
-                length = answer.headers.get("Content-Length")
-                total = done + int(length) if length else None
-                with open(part, "ab" if done else "wb") as out:
-                    while True:
-                        data = answer.read(CHUNK)
-                        if not data:
-                            break
-                        out.write(data)
-                        done += len(data)
-                        if progress:
-                            progress(done, total)
-            if total is None or done == total:
-                break
-            raise RemoteZipError("The connection was closed too early.")
-        except (RemoteZipError, OSError) as exc:
-            if "answered 416" in str(exc):  # nothing left to send, or a part of something else
+            while True:
+                try:
+                    with _open(url, {"Range": f"bytes={done}-"} if done else None) as answer:
+                        if answer.status == 206:
+                            total, pieces = _whole_size(answer, done, mark=mark), True
+                        else:  # all of it
+                            length = answer.headers.get("Content-Length") or ""
+                            done, total, pieces = 0, int(length) if length.isdigit() else None, False
+                        mark = None if checksum else _mark(answer)
+                        _cut(out, done)
+                        for data in iter(lambda: _read(answer, CHUNK), b""):
+                            out.write(data)
+                            done += len(data)
+                            if progress:
+                                progress(done, total)
+                    if total is not None and done != total:
+                        raise RemoteZipError("The connection was closed too early.")
+                except (RemoteZipError, OSError) as exc:
+                    if not retries or getattr(exc, "errno", None) == 28:  # 28: the disk is full
+                        raise
+                    if isinstance(exc, WrongPart) or not (checksum or mark):
+                        done = 0
+                    retries -= 1
+                    time.sleep(1)
+                    continue
+                out.flush()
+                if not checksum or sha256(part) == checksum:
+                    os.replace(part, dst)
+                    return dst
+                _cut(out, 0)
+                if not pieces:
+                    raise RemoteZipError(f"{url} arrived damaged, or the file there has changed (wrong checksum).")
+                done = 0  # the pieces weren't of the same file
+        finally:
+            if part.exists() and not (keep and out.tell()):
                 part.unlink()
-            if not retries or getattr(exc, "errno", None) == 28:  # 28: the disk is full
-                raise
-            retries -= 1
-            time.sleep(1)
-    if checksum and sha256(part) != checksum:
-        part.unlink()
-        raise RemoteZipError(f"{url} arrived damaged, or the file there has changed (wrong checksum).")
-    os.replace(part, dst)
-    return dst
+
+
+def _part(dst, checksum):
+    """(path, open file, whether to keep it) for what arrives. With a checksum it is what an earlier call has left,
+    unless another conversion is just writing to that."""
+    if checksum:
+        path = Path(f"{dst}.{checksum[:16]}.part")
+        out = open(path, "ab")
+        try:
+            fcntl.flock(out, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _is_open(path, out):  # else the other one has finished it since it was opened here
+                return path, out, True
+        except OSError:
+            pass
+        out.close()
+    path = Path(f"{dst}.{os.getpid()}.part")
+    return path, open(path, "wb"), False
+
+
+def _is_open(path, out):
+    try:
+        return os.path.samestat(os.stat(path), os.fstat(out.fileno()))
+    except FileNotFoundError:
+        return False
+
+
+def _cut(out, size):
+    out.seek(size)
+    out.truncate()
 
 
 class Context:
@@ -106,4 +147,4 @@ class Context:
         try:
             return fetch(url, dst, sha256, self.progress(message))
         except (RemoteZipError, OSError) as exc:
-            raise ToolError(f"{message} didn't work: {exc}") from None
+            raise ToolError(f"{message} didn't work: {getattr(exc, 'strerror', None) or exc}") from None
