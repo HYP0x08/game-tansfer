@@ -39,6 +39,8 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 - A copy deployed for web browsers has only the page, with `package.json` inside `www/`. It is converted like the
   others.
 - A `package.json` that people edited may have a byte order mark, comments or a comma too many. `_json` accepts all.
+- Another page or a script may come first (`main`: a launcher beside `www`, for example). It is still started first, but
+  the engine, title and saves are those of the folder with RPG Maker's scripts (`facts["web"]`).
 - The start page may have options (`index.html?test`). They are kept.
 - The user may choose `Game.exe`, the game's folder, or `www`. All lead to the same game (`_roots`).
 - **Other programs in the folder** (a launcher, one for the settings): the app gets its name and icon from NW.js's own

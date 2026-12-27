@@ -41,10 +41,10 @@ function below(folder, file) {
     return file === folder ? '' : file.indexOf(folder + '/') === 0 ? file.slice(folder.length + 1) : null;
 }
 
-// game: the game's folder. page: its first page ("www/index.html"). saves: the save folder. original: the Windows
-// game's folder when `game` only has links to it. Node gives a module's folder without links, so its paths lead there.
-function makeFinder(game, page, saves, original) {
-    var web = path.posix.dirname(page).replace(/^\.\/?/, '');
+// game: the game's folder. web: the folder in it that has the page ("www" or ""). saves: the save folder. original: the
+// Windows game's folder when `game` only has links to it. Node gives a module's folder without links, so its paths lead
+// there.
+function makeFinder(game, web, saves, original) {
     var saveFolders = (web ? [web + '/save', 'save'] : ['save']).map(function (name) { return name.toLowerCase(); });
     var places = [game, path.dirname(process.execPath)];  // on Windows the game is where the running program is
     [game, original].forEach(function (folder) {
@@ -194,11 +194,11 @@ function wrap(home, name, style, find) {
 
 var finder = null;
 
-exports.install = function (game, page, saves, original) {
+exports.install = function (game, web, saves, original) {
     if (finder) {
         return;
     }
-    finder = makeFinder(game, page, saves, original);
+    finder = makeFinder(game, web, saves, original);
     Object.keys(PLANS).forEach(function (name) {
         wrap(fs, name, 'sync', finder);
         wrap(fs, name, 'callback', finder);

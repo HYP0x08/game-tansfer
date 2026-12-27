@@ -24,7 +24,7 @@
     // ---- the save folder -----------------------------------------------------------------------------------------
     try {
         files = require(path.join(nw.__dirname, 'game-transfer', 'files.js'));
-        files.install(nw.__dirname, settings.main, saves, settings.original);
+        files.install(nw.__dirname, settings.web, saves, settings.original);
     } catch (e) {
         report('error The save folder could not be set up: ' + (e && e.stack || e));
     }

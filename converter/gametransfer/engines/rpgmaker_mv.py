@@ -90,17 +90,19 @@ def inspect(source):
         page, options = _page(root, manifest)
         if not page:
             continue
-        web = posixpath.dirname(page)
-        core = next((c for c in CORES if (root / web / c[0]).is_file()), None)
+        # A launcher or a script of the game's own may come first and lie elsewhere: that doesn't make it another engine
+        web, core = next(((web, core) for web in (posixpath.dirname(page), "www", "") for core in CORES
+                          if _has(root / web, core[0])), (posixpath.dirname(page), None))
         system = _json(root / web / "data" / "System.json")
         system = system if isinstance(system, dict) else {}
         lost = _lost_script(root, page, web)
-        if not (core or lost in [file for file, *_names in CORES] or manifest and _nwjs_folder(root)):
+        rpg_maker = core or lost and lost.endswith(("js/rpg_core.js", "js/rmmz_core.js"))
+        if not rpg_maker and not (manifest and _nwjs_folder(root)):
             continue
-        game = _game(source, root, manifest, page, core, system)
+        game = _game(source, root, manifest, page, web, core, system)
         game.facts["options"] = options
         if lost:
-            game.problems.append(_incomplete(posixpath.join(web, lost)))
+            game.problems.append(_incomplete(lost))
         return game
     return _without_a_page(source)
 
@@ -133,10 +135,11 @@ def _nwjs_folder(root):
 
 def _lost_script(root, page, web):
     """A script of RPG Maker that the page or js/main.js wants and that isn't there, or None."""
-    code = re.sub(r"<!--.*?-->", "", _text(root / page, 1 << 18), flags=re.DOTALL)
-    code += _text(root / web / "js/main.js", 1 << 18)
-    wanted = re.findall(r"""["'](js/(?:rpg_core|rmmz_core|main)\.js)["']""", code)
-    return next((name for name in wanted if not _has(root / web, name)), None)
+    html = re.sub(r"<!--.*?-->", "", _text(root / page, 1 << 18), flags=re.DOTALL)
+    wanted = [posixpath.join(folder, name)
+              for folder, code in ((posixpath.dirname(page), html), (web, _text(root / web / "js/main.js", 1 << 18)))
+              for name in re.findall(r"""["'](js/(?:rpg_core|rmmz_core|main)\.js)["']""", code)]
+    return next((name for name in wanted if not _has(root, name)), None)
 
 
 def _incomplete(name):
@@ -150,7 +153,8 @@ def _without_a_page(source):
     sign, page = _sign(folder), _main(manifest)[0]
     if not sign:
         return None
-    game = _game(source, folder, manifest, page or "www/index.html", None, {})
+    usual = page or "www/index.html"
+    game = _game(source, folder, manifest, usual, posixpath.dirname(usual), None, {})
     game.facts["options"], game.evidence = "", [f"it has {sign}"]
     closed = game.exe and detect._closed(game.exe, detect._program(game.exe))
     packed = folder / "package.nw"
@@ -220,8 +224,8 @@ def _main(manifest):
     return posixpath.normpath(path.replace("\\", "/").lstrip("/")), options
 
 
-def _game(source, root, manifest, page, core, system):
-    web = posixpath.dirname(page)
+def _game(source, root, manifest, page, web, core, system):
+    """page: the first one; web: the folder with the game itself. Both are relative to root."""
     window = manifest.get("window") if isinstance(manifest.get("window"), dict) else {}
     texts = [system.get("gameTitle"), window.get("title"), manifest.get("product_string")]
     title = next((t.strip() for t in texts if isinstance(t, str) and t.strip()), None)
@@ -237,7 +241,7 @@ def _game(source, root, manifest, page, core, system):
     game = Game(engine=engine, engine_name=name, title=title, folder=root,
                 engine_version=version, exe=exe, support="supported" if engine in PLAYED else "experimental",
                 evidence=[f"it has {posixpath.join(web, file)}" if file else f"package.json starts {page} with NW.js"])
-    game.facts = {"page": page, "window": [window.get("width"), window.get("height")],
+    game.facts = {"page": page, "web": web, "window": [window.get("width"), window.get("height")],
                   "encrypted": bool(system.get("hasEncryptedImages") or system.get("hasEncryptedAudio")),
                   "runtime_here": bool(_sign(root)),
                   "windows_switches": manifest.get("chromium-args"),
@@ -351,7 +355,7 @@ def _mp4_only(game):
     """MP4 files without a copy in another format beside them. NW.js can't play AAC sound (nor can the one for Windows,
     unless the game brings another ffmpeg.dll). RPG Maker itself uses .webm and .ogg, but plugins may not."""
     found = []
-    for top, _folders, names in os.walk(game.folder / posixpath.dirname(game.facts["page"])):
+    for top, _folders, names in os.walk(game.folder / game.facts["web"]):
         others = {n.rsplit(".", 1)[0].lower() for n in names if re.search(r"\.(webm|ogg|rpgmvo|ogg_|mp3|wav)$", n, re.I)}
         for name in names:
             stem, _dot, kind = name.lower().rpartition(".")
@@ -453,7 +457,7 @@ def build(game, runtime, app, ctx):
 def _own_files(game):
     """[(path, path relative to the game's folder)] of the game's own files and folders: everything but the Windows
     files of NW.js, the saves and package.json. The folder with the page is taken apart, because the saves are in it."""
-    web = posixpath.dirname(game.facts["page"])
+    web = game.facts["web"]
     out = []
 
     def add(folder, prefix):
@@ -510,7 +514,7 @@ def _manifest(game, profile, saves, **more):
         out.pop(key, None)
     out.update({"name": profile, "main": game.facts["page"] + game.facts["options"], "window": window,
                 "inject_js_start": f"{OURS}/page.js", "chromium-args": " ".join(SWITCHES + switches),
-                OURS: dict(more, engine=game.engine, saves=saves, main=game.facts["page"], lost=translate(LOST),
+                OURS: dict(more, engine=game.engine, saves=saves, web=game.facts["web"], lost=translate(LOST),
                            start=out.get("inject_js_start"))})
     return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
 
@@ -519,7 +523,7 @@ def _icons(game):
     window = _package(game.folder).get("window")
     named = window.get("icon") if isinstance(window, dict) else None
     names = [named] if isinstance(named, str) and named else []
-    names.append(posixpath.join(posixpath.dirname(game.facts["page"]), "icon/icon.png"))
+    names.append(posixpath.join(game.facts["web"], "icon/icon.png"))
     return [game.folder / name for name in names if (game.folder / name).is_file()]
 
 
@@ -528,7 +532,7 @@ def saves(game):
     """In www/save, or in "save" beside www: there the first versions of MV keep them, and also newer ones that were
     packed into one program. The other folder often has what the author's own tests left. The engine's saves belong
     together, because global.rpgsave lists the others, so they come from one folder. Those of plugins come from both."""
-    web = posixpath.dirname(game.facts["page"])
+    web = game.facts["web"]
     places = {name: _save_files(game.folder / name) for name in dict.fromkeys((posixpath.join(web, "save"), "save"))}
     taken, *others = sorted(places, key=lambda name: _last_saved(places[name]), reverse=True)
     old = others and SAVES_BESIDE_WWW.search(_text(game.folder / web / "js/rpg_managers.js", 1 << 22))

@@ -158,6 +158,23 @@ class RecognisingTests(Case):
         self.assertEqual(mv._json(folder / "package.json"), {
             "main": "www/index.html", "window": {"title": 'a // b /* c */ " ,}', "width": 800}})
 
+    def test_a_first_page_of_the_games_own(self):
+        """A launcher or a script beside www, which opens the game itself: it's an RPG Maker game all the same."""
+        for number, first in enumerate(("launcher.html?a=1", "main.js", "start/launcher.html")):
+            game = self.game(name=str(number), **{
+                "package.json": {"main": first}, first.partition("?")[0]: "<script src='js/main.js'>", "js/main.js": "",
+                "start/js/main.js": "", "www/movies/A.mp4": b""})
+            self.assertEqual((game.engine, game.title, game.engine_version, game.problems, game.facts["page"]),
+                             ("rpgmaker-mv", "さくらの冒険", "1.6.2", [], first.partition("?")[0]))
+            self.assertEqual([path.parent.name for path in mv.saves(game).seed], ["save", "save"])
+            own = dict((name, path) for path, name in mv._own_files(game))
+            self.assertLessEqual({first.partition("?")[0].split("/")[0], "www/index.html"}, set(own))
+            self.assertNotIn("www", own)  # its saves would be in there
+            self.assertIn("aac", [need.id for need in mv.needs(game, {})])
+            self.assertEqual(mv._icons(game), [game.folder / "www/icon/icon.png"])
+            package = json.loads(mv._manifest(game, "profile", "~/saves"))
+            self.assertEqual((package["main"], package["game-transfer"]["web"]), (first, "www"))
+
     def test_other_nwjs_games(self):
         game = self.game(nw_game)
         self.assertEqual((game.engine, game.title, game.app_name, game.support, game.facts["page"], game.facts["options"]),
@@ -639,7 +656,7 @@ const fs = require('fs'), path = require('path'), url = require('url');
 const [script, game, saves, original] = process.argv.slice(2), r = {};
 fs.mkdirSync(saves, {recursive: true});
 const files = require(script);
-files.install(game, 'www/index.html', saves, original);
+files.install(game, 'www', saves, original);
 process.chdir(game);
 const web = path.join(game, 'www'), text = f => fs.readFileSync(f, 'utf8');
 (async () => {
@@ -936,7 +953,7 @@ class PageScriptTests(Case):
     def page(self, scenario, testing="", saves=None, engine="rpgmaker-mv", start=None):
         saves = saves or self.tmp / "saves"
         app = put(self.tmp / "app", {"www/index.html": "", "package.json": {
-            "window": {"title": "My Game"}, "game-transfer": {"saves": str(saves), "main": "www/index.html",
+            "window": {"title": "My Game"}, "game-transfer": {"saves": str(saves), "web": "www",
                                                               "engine": engine, "lost": "Lost saves.", "start": start}},
             **{f"game-transfer/{name}": text for name, text in mv._scripts()}})
         (self.tmp / "test.js").write_text(PAGE_TEST, encoding="utf-8")
