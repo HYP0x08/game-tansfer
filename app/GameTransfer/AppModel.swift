@@ -459,9 +459,20 @@ final class AppModel: ObservableObject {
         if done { setGame(nil) } else { refreshPreflight() }
     }
 
+    /// The app that was made. nil: it was moved or deleted since, and this has said so.
+    private func finishedApp() -> URL? {
+        guard let app = result?.app else { return nil }
+        if FileManager.default.fileExists(atPath: app.path) { return app }
+        let folder = app.deletingLastPathComponent().path.withTilde, alert = NSAlert()
+        alert.messageText = String(localized: "“\(app.lastPathComponent)” isn't in its folder any more")
+        alert.informativeText = String(localized: "Move it back to “\(folder)” first.")
+        _ = ask(alert)
+        return nil
+    }
+
     /// Opens the app, unless the real game already has saves here: then it asks first (see OpenGamePlan).
     func openGame() {
-        guard let result, let app = result.app else { return }
+        guard let result, let app = finishedApp() else { return }
         guard case .askAboutSaves(let testMode)? = result.openGamePlan else {
             open(app)
             return
@@ -494,7 +505,8 @@ final class AppModel: ObservableObject {
 
     /// Starts the game through its protected test-mode launcher, which keeps the real saves out of reach.
     func playInTestMode() {
-        guard let command = result?.testMode else { return }
+        // The launcher looks for the app next to its own folder.
+        guard let command = result?.testMode, finishedApp() != nil else { return }
         do { try TestMode.launch(command) } catch { _ = ask(NSAlert(error: error)) }
     }
 
@@ -503,7 +515,7 @@ final class AppModel: ObservableObject {
     }
 
     func showInFinder() {
-        if let app = result?.app { showFile(app) }
+        if let app = finishedApp() { showFile(app) }
     }
 
     // MARK: Quitting, and the language

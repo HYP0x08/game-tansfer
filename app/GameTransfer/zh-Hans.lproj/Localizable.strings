@@ -123,6 +123,8 @@
 "Plays with separate, empty saves. Your own saves stay as they are." = "使用单独的空存档，不会动你自己的存档。";
 "Report" = "报告";
 "Convert Another Game" = "转换别的游戏";
+"“%@” isn't in its folder any more" = "“%@”已经不在原来的文件夹里了";
+"Move it back to “%@” first." = "请先把它移回“%@”。";
 "Back" = "返回";
 "The Mac app was made" = "Mac App 已经做好";
 "The conversion couldn't start" = "转换没能开始";

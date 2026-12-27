@@ -205,6 +205,7 @@ enum UISnapshots {
             check("ui-plain-conversion", result.checks.isEmpty && icon == untested && result.openGamePlan == .openApp
                       && result.saves == nil && argv.first == model.game?.path && !argv.contains { $0.hasPrefix("--") && $0 != "--progress-json" },
                   argv.joined(separator: " "))
+            check("ui-open-game", opened(model, model.openGame) == [result.app?.path], result.app?.path ?? "no app")
             check("ui-said-once", result.whatToKnow == ["The Steam overlay", "Windows-only plug-in not included: steam_api64.dll."]
                       && result.whatWasDone.count == 3 && result.nextSteps == ["Open the app and play."],
                   result.whatToKnow.joined(separator: " | "))
@@ -221,6 +222,7 @@ enum UISnapshots {
                       && !result.whatToKnow.contains(result.checks[0].message), "\(detail); the reason stands with the check only")
         case "existing-saves":
             check("ui-checks-unavailable", states == "boot=unavailable" && !result.attention && icon == untested, detail)
+            checkMovedApp(model, result)
             checkTestMode(model, result)
         case "odd":  // fields of another type than expected: they are left out, the result stays
             check("ui-odd-fields", states == "boot=unavailable" && result.evidence == nil && result.saves == nil
@@ -231,6 +233,38 @@ enum UISnapshots {
             break
         }
     }
+
+    /// The buttons that need the finished app, after somebody has moved it to another folder.
+    @MainActor static func checkMovedApp(_ model: AppModel, _ result: ConversionResult) {
+        guard let app = result.app, let command = result.testMode else { return check("ui-moved-app", false, "no app") }
+        let screen = Reading(ResultView(model: model, result: result)), buttons = ["Open Game", "Play in Test Mode", "Show in Finder"]
+        let unexpected = model.ask, folder = app.deletingLastPathComponent().path
+        var said: [String] = []
+        model.ask = { alert in
+            said.append("\(alert.messageText). \(alert.informativeText)")
+            render(alert, "5-message-moved")
+            return .abort
+        }
+        let shown = opened(model) { whileMoved(app) { buttons.forEach(screen.press) } }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.5))  // a launcher would have written its note by then
+        check("ui-moved-app", buttons.map(screen.buttons) == [[true], [true], [true]] && shown.isEmpty && !exists(launchNote(command))
+                  && said == Array(repeating: "“Stub Game.app” isn't in its folder any more. Move it back to “\(folder)” first.", count: 3),
+              "opened: \(shown), launched: \(exists(launchNote(command))), said: \(said)")
+        model.ask = unexpected
+        check("ui-show-in-finder", opened(model, model.showInFinder) == ["in Finder: \(app.path)"], "the app in its folder")
+    }
+
+    /// Does something while the finished app is in another folder.
+    static func whileMoved(_ app: URL?, _ body: () -> Void) {
+        guard let app else { return }
+        let away = URL(fileURLWithPath: "\(work)/Moved.app")
+        try? FileManager.default.moveItem(at: app, to: away)
+        body()
+        try? FileManager.default.moveItem(at: away, to: app)
+    }
+
+    /// Where the stub's launcher of the test mode notes that it was started.
+    static func launchNote(_ command: URL) -> URL { command.deletingLastPathComponent().appendingPathComponent("logs/stub-launch.log") }
 
     /// Open Game when the real game already has saves: the question asked, and test mode really starts the launcher
     /// (the stub's only writes logs/stub-launch.log).
@@ -245,10 +279,9 @@ enum UISnapshots {
         render(alert, "5-question-saves")
 
         guard let command = result.testMode else { return }
-        let marker = command.deletingLastPathComponent().appendingPathComponent("logs/stub-launch.log")
         model.playInTestMode()
-        wait { FileManager.default.fileExists(atPath: marker.path) }
-        let wrote = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
+        wait { exists(launchNote(command)) }
+        let wrote = (try? String(contentsOf: launchNote(command), encoding: .utf8)) ?? ""
         check("ui-test-mode", wrote.contains(command.lastPathComponent), wrote.trimmingCharacters(in: .newlines))
     }
 
@@ -825,7 +858,14 @@ enum UISnapshots {
         for mode in ["boot-tested", "check-failed", "existing-saves", "crash"] {
             guard let result = convert(model, mode, snapshot: mode == "boot-tested") else { continue }
             render(ResultView(model: model, result: result), "4-result-\(mode)", height: 820)
-            if mode == "existing-saves" { render(AppModel.savesAlert(for: result), "5-question-saves") }
+            if mode == "existing-saves" {
+                render(AppModel.savesAlert(for: result), "5-question-saves")
+                model.ask = { alert in
+                    render(alert, "5-message-moved")
+                    return .abort
+                }
+                whileMoved(result.app, model.showInFinder)
+            }
             goBack(model, game)
         }
     }

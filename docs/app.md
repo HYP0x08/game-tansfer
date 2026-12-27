@@ -62,6 +62,8 @@ It shows what the converter answers, so a new backend needs no change here.
   warning, a check and in the summary is shown once. Next steps that only name the save folder are left out: the row
   "Game saves" shows it, and stays right when the saves are moved from there.
 - **Open Game** asks first when `existing_saves` isn't empty, and offers the test mode.
+- **Open Game, Play in Test Mode and Show in Finder** first look whether the app is still in its folder (`finishedApp`),
+  and say so when it isn't. Otherwise nothing visible happens: what the launcher of the test mode writes, nobody sees.
 - **Closing the window** stops nothing. The app stays in the Dock and quits by itself when a game that was played with
   the window closed has ended; after a conversion the window comes back. **Quitting** asks, then closes the game or
   cancels the conversion, and waits for that.
