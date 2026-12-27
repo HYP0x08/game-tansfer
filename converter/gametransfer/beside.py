@@ -67,8 +67,8 @@ class Beside:
         shutil.rmtree(copy, ignore_errors=True)
 
     def keep(self):
-        """After the game. Returns what the user has to know, or None. Another window of the same game may do that at the
-        same time: only the files that this one has changed are touched, each in one step."""
+        """After the game. Returns what the user has to know, or None. Another window of the game may do that at the same
+        time: only the files that this one has changed are touched, each in one step."""
         now = self._files()
         new = [path for path in now if now[path][:2] != self.before.get(path, ())[:2]]
         gone = [path for path in self.before if path not in now]
@@ -86,9 +86,9 @@ class Beside:
                     _move(self._list(deleted), self.place / folders.DELETED)
         except OSError as exc:
             return f"What the game has written beside its program couldn't be kept: {reason(exc)}."
-        return (f"The game has written, changed or deleted files beside its program: {some(sorted(new + gone))}. Your own "
-                f"copy of the game stays as it was. The changes are kept in {shown(self.place)}, and the game finds them "
-                "again the next time you play it this way.")
+        return (f"The game has written, changed or deleted files beside its program: {some(sorted(new + gone))}. Your "
+                f"own copy of the game stays as it was. The changes are kept in {shown(self.place)}, and the game finds "
+                "them again the next time you play it this way.")
 
     def _list(self, deleted):
         file = self.resources / folders.DELETED

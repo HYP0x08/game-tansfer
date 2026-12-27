@@ -223,6 +223,36 @@ class PackTests(Files):
             self.assertEqual((found.custom, found.get("s"), found.get("t", 7)), (["product", "demo"], chosen, 7))
         self.assertEqual(Settings(project(values)[:-9], 4).get("s.macos"), "first")  # cut off: what is there is used
 
+    def test_settings_in_a_text_file(self):
+        """The engine reads project.godot when project.binary is missing: a game that somebody has packed again."""
+        text = ('; a comment\nconfig_version=5\n\n[application]\n\nconfig/name="Say \\"hi\\"\\n\\u3068"\n'
+                'config/description="two\nlines=3 [x]\n"\nrun/main_scene="res://main.tscn"\n'
+                'config/features=PackedStringArray("4.6", "C#")\nconfig/use_custom_user_dir=true\nboot/minimum=-1.5\n'
+                '[display]\nwindow/size/mode=3\nwindow/stretch/mode=&"canvas_items"\nwindow/x=Vector2(1, 2)\n'
+                '[input]\nup={\n"deadzone": 0.5,\n"events": [Object(InputEventKey,"device":-1)\n]\n}\nlast=7\n').encode()
+        files = {"main.tscn": b"[gd_scene]", "project.godot": text}
+        with Pack(self.file("a.pck", pack(files))) as found:
+            self.assertEqual(found.settings().values, {
+                "config_version": 5, "application/config/name": 'Say "hi"\nと', "application/run/main_scene":
+                "res://main.tscn", "application/config/description": "two\nlines=3 [x]\n", "application/boot/minimum": -1.5,
+                "application/config/features": ["4.6", "C#"], "application/config/use_custom_user_dir": True,
+                "display/window/size/mode": 3, "display/window/stretch/mode": "canvas_items", "input/last": 7})
+        files["project.godot"] = text.replace(b', "C#"', b"")
+        game_, both = self.identify(self.file("a.pck", pack(files))), dict(game(), **{"project.godot": text})
+        self.assertEqual((game_.problems, game_.facts["main_scene"]), ([], ["res://main.tscn"]))
+        self.assertEqual(self.identify(self.file("a.pck", pack(both))).title, "Small: game", "that one goes first")
+
+    def test_settings_beside_the_program(self):
+        """override.cfg can name another save folder. Seen with the engine: docs/godot.md."""
+        exe = self.file("Hero/Hero.exe", embedded(game()))
+        self.file("Hero/more.pck", pack(game()))  # has this game's title as its makers wrote it
+        self.file("Hero/override.cfg", b'[application]\nconfig/name="Other"\nconfig/use_custom_user_dir=true\n'
+                                       b'config/custom_user_dir_name="Studio/Own"\n')
+        found = self.identify(exe)
+        self.assertEqual((found.title, godot.saves(found).folder), ("Other", "~/Library/Application Support/Studio/Own"))
+        off = {"application/config/disable_project_settings_override": True}
+        self.assertEqual(self.identify(self.file("Hero/Hero.exe", embedded(game(more=off)))).title, "Small: game")
+
     def test_settings_of_another_type(self):
         """A damaged project, or one edited by hand: every setting that is asked for, with a value of every kind."""
         asked = {"_custom_features", *TYPES, "application/config/use_custom_user_dir", "application/run/print_header",
@@ -632,6 +662,26 @@ class ProgramTests(Files):
         with self.assertRaises(ToolError):
             godot.prepare(self.game(), self.ctx)
         self.assertEqual(list((self.temp / "data/runtimes/godot").iterdir()), [])  # nothing half-done stays
+
+    def test_a_version_that_never_came_out(self):
+        """A build made after 4.3 says 4.3.1. The nearest older release is taken, and it isn't looked for again."""
+        def missing(*names):
+            def zip_of(url):
+                if any(f"/{name}-stable/" in url for name in names):
+                    raise RemoteZipError(f"The server answered 404 for {url}")
+                return FakeTemplates(url)
+            return mock.patch.object(godot, "RemoteZip", zip_of)
+        program = fixtures.exe(sections=[(".rdata", b"\x004.4.3.rc.custom_build\\0"), ("pck", bytes(8))])
+        found = self.identify(self.file("a.exe", embedded(game(KINDS[5]), KINDS[5], program=program)))
+        with missing("4.4.3", "4.4.2"):
+            for _ in range(2):
+                self.assertEqual(godot.prepare(found, self.ctx).name, "4.4.3-stable")
+        self.assertEqual([url.split("/")[-2] for url in FakeTemplates.asked], ["4.4.1-stable"])
+        shutil.rmtree(self.temp / "data")
+        with missing("4.4.3", "4.4.2", "4.4.1", "4.4"), self.assertRaisesRegex(ToolError, "no official Mac version"):
+            godot.prepare(found, self.ctx)
+        self.assertEqual(godot._releases("4.3.1-stable"), ["4.3.1-stable", "4.3-stable"])
+        self.assertEqual([godot._releases(one) for one in ("4.3-stable", "4.3.1-rc2")], [["4.3-stable"], ["4.3.1-rc2"]])
 
     def test_the_editors_copy(self):
         FakeTemplates("").fetch("macos.zip", self.temp / "macos.zip", lambda done, total: None)

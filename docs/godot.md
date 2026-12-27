@@ -49,6 +49,10 @@ the game's makers changed.
   else from the pack's header, which knows no status. `_build()` looks for the words behind the number first: a pattern
   that begins with a fixed character is searched 5 to 40 times as fast. (A Downloads folder with 150 programs took 52
   seconds before, now 7.)
+- **A version that never came out**: a build that somebody made after the release of 4.3 calls itself `4.3.1.rc`, and
+  there is no 4.3.1. When the server answers 404, the nearest older release of the same minor version is taken
+  (`_releases()`); the cache keeps it under the name that was asked for. (Read in the source: an engine looks only at the
+  major and minor version of a pack. Such a game wasn't tried.)
 - An engine opens only some packs. 3.x: format 1. 4.0 to 4.4: 2. 4.5, 4.6: 2 and 3. 4.7, 4.8: 2 to 4. And none from a
   newer minor version. So always take the game's own version, never "the newest one".
 
@@ -75,6 +79,8 @@ Little-endian. Header: `GDPC`, format, major, minor, patch (5 × u32). Then:
   the Variant types differently from 5 on. `name.macos` goes before `name`; with several such variants Godot 4 takes
   the first and Godot 3 the last. A setting can have a value of any type (a project edited by hand, damage):
   `Settings.get()` alone sees to it that a text is a text (`TYPES`).
+- When `project.binary` is missing, the engine reads `project.godot`, the same settings as a text: a game that somebody
+  has packed again. 4.6.1 started such a game. (`Settings.add()` reads the simple values of such texts.)
 - Exported scenes and imported pictures are stored under other names: `main.tscn.remap` and `x.png.import` name the
   real file. A `uid://` main scene (4.4+) is looked up in `.godot/uid_cache.bin`; the text is base 34, `a` to `y`, `0`
   to `8`.
@@ -89,7 +95,9 @@ from the start of the .exe. A plain slice opens, and then nothing in it is found
 - **The pack**: `Contents/Resources/<program's name without its last extension>.pck`. Release templates of 4.6 have no
   `--main-pack`, `--path` or `--script`. The program's name has no dots, so that there is only one way to read it.
 - **`override.cfg`** (settings that win over the pack's): 3.x beside the program in `Contents/MacOS`; 4.x also in
-  `Contents/Resources`. From 4.6 on a project can switch it off.
+  `Contents/Resources`. From 4.6 on a project can switch it off. It can also change the title and the save folder, so
+  `_settings()` reads it, too: 4.6.1 used the folder that we say, and kept its own when the project had switched the file
+  off. A project can name another file for this (`project_settings_override`); that isn't looked at.
 - **More packs** that a game loads itself (add-ons, translations): beside the program worked in 3.0.6, 3.2.3, 3.6.3,
   4.2.2 and 4.6.1. Relative and `res://` paths worked in 3.0.6 and 4.6.1 only; those two change their working directory
   to `Contents/Resources`. So such files go to `Resources`, with a relative link in `MacOS`. (Data files directly in
@@ -121,9 +129,9 @@ Whose folder is it?
 - **A folder for all games** (`Games`, `游戏`) or any other name: not the game's.
 - **Desktop, Downloads and the like**: only `override.cfg` and packs are looked at, and nothing is said about the rest.
 
-Whoever follows the advice (a new folder with the name that the checklist gives, with only the game and these files) gets
-all of them into the app; `test_the_advice_works` does that for every reason. Never taken: programs and libraries of any
-system, read-me files, licences.
+Whoever follows the advice (a new folder with the name that the checklist gives, with only the game and these files)
+gets all of them into the app; `test_the_advice_works` does that for every reason. Never taken: programs and libraries
+of any system, read-me files, licences.
 
 Only files that can hold a pack are opened (`.pck`, `.exe`, Godot's endings for Linux programs), and none that is still
 in iCloud: macOS would fetch it. When a folder beside the game has the name of the app's program, or a pack that of its
@@ -153,8 +161,8 @@ real export was looked at.)
   we don't support).
 
 A game can also save beside its program (`OS.get_executable_path()`). On a Mac that is inside the signed app. We can't
-see that beforehand; a folder `save` or `saves` beside the program gets a warning. Played without converting, such a game
-keeps its saves ("Playing without converting", below). They don't get into an app that is made later.
+see that beforehand; a folder `save` or `saves` beside the program gets a warning. Played without converting, such a
+game keeps its saves ("Playing without converting", below). They don't get into an app that is made later.
 
 ## The test start
 
@@ -289,11 +297,19 @@ symbols: 3.6.3 and 4.6.1, including the name of the save folder; the 4.6.1 one a
 **Saves in a folder the user chose** (the engine's folder is a link): Natsumajo wrote its settings there and read a
 changed one back at the next start; a made-up 3.6.3 game wrote and renamed its log files there. The link stayed.
 
+**Made-up games in the real 4.6.1**, converted and started without a window: a pack with only `project.godot`; an
+`override.cfg` with a title and a save folder of its own (the engine wrote its log there), also one that is switched off;
+a data folder with the name of the app's program, which the game then found beside its program.
+
+**Playing and writing beside the program**: with a shell script as the engine, in every way that `test_beside.py` lists.
+The real engine wasn't tried, because playing opens a window.
+
 **Only recognised, not converted**: open-source games from GitHub. ROTA (3.6.1, `.exe` and `.pck`, custom save folder,
 Steam add-on), GDTLancer (3.5, embedded, own build), AMSG (4.0, embedded), HexChess (3.5.3, C#: refused). All their
 files fit the checksums.
 
 **Not tested**: playing, saving and loading by a person (step 3 in [testing.md](testing.md); until then the backend
 calls every Godot game "experimental"); a real Godot 3 game from start to end; games with native add-ons or GodotSteam;
-rc and beta versions; an .exe that was really signed after the export (only made up); sparse bundles, delta files;
+rc and beta versions; a C# game of Godot 3 whose assemblies lie outside the pack (it is refused because of its `.cs`
+files; no real export was looked at); a game on another disk, whose clones are real copies; an .exe that was really signed after the export (only made up); sparse bundles, delta files;
 macOS versions before 26; Intel Macs.

@@ -62,10 +62,10 @@ incomplete").
 - **Archives** (`detect.ARCHIVES`: .zip, .rar, .7z, .lzh, parts like .001 and .z01, pictures of CDs, ...): "unpack it
   first". We don't unpack: names in Japanese or Chinese archives need the right code page, and The Unarchiver asks for
   it.
-- **Shortcuts** (`.lnk`, `.url`, and Finder's aliases, whose files begin with `book....mark` under any name) only lead to
-  the game: the user is asked for the .exe itself.
-- **Downloads that broke off**: when the .exe is much shorter than its own table of sections says, that is the answer, and
-  not that the engine is unknown.
+- **Shortcuts** (`.lnk`, `.url`, and Finder's aliases, whose files begin with `book....mark` under any name) only lead
+  to the game: the user is asked for the .exe itself.
+- **Downloads that broke off**: when the .exe is much shorter than its own table of sections says, that is the answer,
+  and not that the engine is unknown.
 - **Archives that unpack themselves** (.exe) look like the game: "unpack it first", too. Known by what stands behind the
   program (7-Zip, RAR, LZH, CAB), by the resource `CABINET` (IExpress), or by a zip with an .exe in it. A zip without
   one may be the game's own data.
@@ -75,6 +75,8 @@ incomplete").
 - **Installers** (Inno Setup, NSIS, InstallShield, .msi) are named as such, unless there is a game next to them.
 - **Enigma Virtual Box** packs a whole game (often RPG Maker MV) into one .exe: sections `.enigma1`/`.enigma2`. Such a
   program is recognised and the user is asked for the unpacked game.
+- Not certain: a program is called an installer when the word `InstallShield` is anywhere in its first megabyte, and an
+  archive when the zip at its end has any .exe in it. The reason can be wrong then; the game can't be converted anyway.
 - UPX, MPRESS, ASPack, VMProtect and Themida are named when the engine isn't recognised.
 - **Programs for MS-DOS and Windows 3.1** begin with `MZ` like today's (`pe.is_old`). The user is pointed to DOSBox.
 - **Programs that were made to do harm** can name the same data millions of times. `pe.py` stops after 5,000 resources

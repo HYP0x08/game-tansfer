@@ -149,9 +149,12 @@ class Pack:
         return None if data is None else data.decode("utf-8", "replace")
 
     def settings(self):
-        """The project's Settings, or None when this pack has none that can be read (then it isn't a game's own)."""
+        """The project's Settings, or None when this pack has none that can be read (then it isn't a game's own). As the
+        engine does, the text file is taken when the other one is missing: somebody has packed the game again."""
         data = self.read("project.binary")
-        return Settings(data, self.version[0]) if data and data[:4] == b"ECFG" else None
+        if data is None:
+            return Settings(self.read("project.godot"), self.version[0]) if self.read("project.godot") else None
+        return Settings(data, self.version[0]) if data[:4] == b"ECFG" else None
 
     def path_of(self, path):
         """A "res://..." or "uid://..." path as names in `entries` are written, whether or not that file is there.
@@ -330,15 +333,24 @@ TYPES = {**{f"application/config/{key}": TEXT for key in ("name", "custom_user_d
          "application/config/features": LIST}
 
 
+# In project.godot and override.cfg: a [section], or a setting with its value. A text can have several lines
+LINE = re.compile(r'^\[([^\]\n]+)\]|^([^\s=\[;"][^\n=]*?)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\n]*)', re.M | re.S)
+QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f"}
+
+
 class Settings:
-    """project.binary: the project's settings that differ from the engine's defaults. `values` has them as stored;
-    get() answers as the engine does on this Mac, where "name.macos" goes before "name". Simple values, texts and lists
-    of texts are read; other types (colours, key bindings, ...) are left out."""
+    """project.binary, or the same as a text (project.godot): the project's settings that differ from the engine's
+    defaults. `values` has them as stored; get() answers as the engine does on this Mac, where "name.macos" goes before
+    "name". Simple values, texts and lists of texts are read; other types (colours, key bindings, ...) are left out."""
 
     def __init__(self, data, major, cpu="arm64"):
         self.major, self.values = major, {}
         try:
-            self._read(data)
+            if data[:4] == b"ECFG":
+                self._read(data)
+            else:
+                self.add(data)
         except struct.error:
             pass  # cut off: what was read until there is used
         custom = self.values.get("_custom_features")
@@ -360,6 +372,15 @@ class Settings:
             if value is not None:
                 self.values[key] = value
 
+    def add(self, text):
+        """The settings of a text file. They win over those that are here already, as override.cfg does."""
+        section = ""
+        for found in LINE.finditer(text.decode("utf-8", "replace")):
+            if found[1]:
+                section = found[1].strip() + "/"
+            elif _value(found[3].strip()) is not None:
+                self.values[section + found[2]] = _value(found[3].strip())
+
     def get(self, key, default=None):
         """A setting as the Mac engine sees it. With several matching variants ("name.macos", "name.release"), Godot 4
         takes the first, Godot 3 the last. A number becomes a text where one is expected; anything else of another type
@@ -370,6 +391,19 @@ class Settings:
         if value is None or types and not isinstance(value, types):
             return default
         return str(value) if types is TEXT else value
+
+
+def _value(text):
+    """The value of a setting in a text file, for the same types as _variant()."""
+    texts = [re.sub(r"\\(u[0-9a-fA-F]{4}|.)", lambda m: chr(int(m[1][1:], 16)) if len(m[1]) > 1 else
+                    ESCAPES.get(m[1], m[1]), one, flags=re.S) for one in QUOTED.findall(text)]
+    if text.startswith(('"', '&"')) and texts:
+        return texts[0]
+    if re.match(r"(Packed|Pool)StringArray\(", text):
+        return texts
+    if re.fullmatch(r"-?\d+(\.\d+)?", text):
+        return float(text) if "." in text else int(text)
+    return {"true": True, "false": False}.get(text)
 
 
 def _variant(data, major):

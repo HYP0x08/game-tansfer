@@ -162,7 +162,7 @@ def _read(source, exe, pack):
     if not re.search(r"\d", status):
         status = "stable"  # "rc" without a number is a build made between two releases: take the release
     number = ".".join(map(str, version if version[2] else version[:2]))
-    settings, label = pack.settings(), number if status == "stable" else f"{number} {status}"
+    settings, label = _settings(source, pack), number if status == "stable" else f"{number} {status}"
     get = settings.get if settings else lambda key, default=None: default
     own = [about.get("title"), exe.stem if exe else None, pack.path.stem]
     title = get(TITLE) or next((n for n in own if n and n != "Godot Engine"), pack.path.stem)
@@ -180,6 +180,19 @@ def _read(source, exe, pack):
         facts.update(_project(pack, settings, names, version), add_ons=_add_ons(source, pack, names),
                      **_beside(source.folder, exe, pack, title, facts["content"]), own_name=_own_name(title, own[1:]))
     return game
+
+
+def _settings(source, pack):
+    """The project's settings with those of an override.cfg beside the program, which win. Also the save folder and the
+    title can be in there. A project can switch that off (from Godot 4.6 on)."""
+    settings, override = pack.settings(), source.find("override.cfg")
+    if settings and override and not settings.get("application/config/disable_project_settings_override"):
+        try:
+            if override.is_file() and override.stat().st_size < 1 << 20:
+                settings.add(override.read_bytes())
+        except OSError:
+            pass
+    return settings
 
 
 def _beside(folder, exe, pack, title, content):
@@ -407,17 +420,17 @@ def needs(game, config):
                         f"too, in case the game reads it: {some(files)}.", files=files))
     if facts["left_out"]:
         out.append(Need("left-out", "Other files", "package", "warning",
-                        f"Other files next to the game aren't put into the app: {some(facts['left_out'])}. They may have "
-                        "nothing to do with it. If the game needs them, make a new folder called "
+                        f"Other files next to the game aren't put into the app: {some(facts['left_out'])}. They may "
+                        "have nothing to do with it. If the game needs them, make a new folder called "
                         f"“{facts['own_name']}”, put only the game and these files into it, and choose that folder.",
                         files=facts["left_out"]))
     kept = next((name for name in facts["around"] + facts["left_out"] if name.lower() in SAVES
                  and (game.folder / name).is_dir()), None)
     if kept:
         out.append(Need("saves-beside", "Saves", "package", "warning",
-                        f"There is a folder called {kept} next to the game. If the game keeps its saves there, the Mac app "
-                        "can't keep them: what is in an app must not change. Play the game without converting it then, and "
-                        "its saves stay."))
+                        f"There is a folder called {kept} next to the game. If the game keeps its saves there, the Mac "
+                        "app can't keep them: what is in an app must not change. Play the game without converting it "
+                        "then, and its saves stay."))
     if facts["unreadable"]:
         out.append(Need("unreadable", "Other files", "package", "warning",
                         f"Files next to the game that can't be read aren't put into the app: "
@@ -464,29 +477,44 @@ def prepare(game, ctx):
     if _ready(folder, checked=True):
         return folder
     archive = _editors_copy(facts)
-    origin = str(archive or TEMPLATES.format(facts["template"]))
+    origin = str(archive)
     if not archive:
         archive = ctx.work / "godot-template.zip"
-        _download(origin, archive, f"Downloading the Mac version of Godot {game.engine_version}", ctx)
+        message = f"Downloading the Mac version of Godot {game.engine_version}"
+        origin = _download(facts["template"], archive, message, ctx)
     ctx.stage(f"Unpacking the Mac version of Godot {game.engine_version}", 0.95)
     _unpack(archive, folder, origin, _cpu(facts), ctx)
     return folder
 
 
-def _download(url, dst, message, ctx):
-    """Only the Mac's part of the export templates, which are for all platforms together (up to 1.4 GB)."""
+def _download(template, dst, message, ctx):
+    """Only the Mac's part of the export templates, which are for all platforms together (up to 1.4 GB). Returns where
+    it came from."""
     ctx.stage(message, 0)
-    try:
-        remote = RemoteZip(url)
-        member = next((name for name in remote.members if name.endswith(("/macos.zip", "/osx.zip"))), None)
-        if not member:
-            raise RemoteZipError("the official files of this version have no Mac program.")
-        remote.fetch(member, dst, ctx.progress(message))
-    except (RemoteZipError, OSError) as exc:
-        if "answered 404" in str(exc):
-            raise ToolError(
-                "There is no official Mac version of the Godot build this game was made with.", url) from None
-        raise ToolError(f"{message} didn't work: {reason(exc)}", url) from None
+    for release in _releases(template):
+        url = TEMPLATES.format(release)
+        try:
+            remote = RemoteZip(url)
+            member = next((name for name in remote.members if name.endswith(("/macos.zip", "/osx.zip"))), None)
+            if not member:
+                raise RemoteZipError("the official files of this version have no Mac program.")
+            remote.fetch(member, dst, ctx.progress(message))
+            return url
+        except (RemoteZipError, OSError) as exc:
+            if "answered 404" not in str(exc):
+                raise ToolError(f"{message} didn't work: {reason(exc)}", url) from None
+            ctx.log(f"There is no official Godot {release}.")
+    raise ToolError("There is no official Mac version of the Godot build this game was made with.",
+                    TEMPLATES.format(template))
+
+
+def _releases(template):
+    """The release that is wanted, then the older ones of the same minor version. A build that somebody made after 4.3
+    calls itself 4.3.1, which may never have come out. An engine opens the packs of all patches of its minor version."""
+    number, status = template.split("-")
+    major, minor, *patch = number.split(".")
+    older = range(int(patch[0]) - 1, -1, -1) if patch and status == "stable" else ()
+    return [template, *(f"{major}.{minor}{f'.{i}' if i else ''}-{status}" for i in older)]
 
 
 def _unpack(archive, folder, origin, cpu, ctx):
@@ -633,8 +661,8 @@ def _picture_spec(facts, minor):
 
 # ---- playing without converting -------------------------------------------------------------------------------------
 def run(game, runtime, saves_folder, work):
-    """An app in the temporary folder with clones of the pack, or of the .exe with the pack in it, and of what lies beside
-    it. The engine finds a pack at the end of any file. No links: a game may write to what is beside its program."""
+    """An app in the temporary folder with clones of the pack, or of the .exe with the pack in it, and of what lies
+    beside it. The engine finds a pack at the end of any file. No links: a game may write to what is beside its program."""
     app = macapp.AppBuilder(work / f"{game.app_name}.app", game.app_name, game.title, macapp.identifier(ID, game.title))
     pack = _assemble(game, runtime, app)
     if game.facts["linkable"]:
