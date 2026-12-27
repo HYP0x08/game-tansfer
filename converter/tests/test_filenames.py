@@ -247,7 +247,7 @@ class NameTests(Files):
             try:
                 return filenames.lossy(raw).decode("gb2312")
             except UnicodeDecodeError:
-                return "".join(chr(byte) if byte < 128 else f"\{byte:03o}" for byte in raw)
+                return "".join(chr(byte) if byte < 128 else f"\\{byte:03o}" for byte in raw)
         for change, sure, names in (
                 (finder, False, ("標題", "系統", "開場", "武器", "森林", "夜晚", "廢墟")),
                 (lambda raw: raw.decode("gbk"), True, ("標題", "歸途", "開場", "廢墟", "獨白", "驚嚇"))):
