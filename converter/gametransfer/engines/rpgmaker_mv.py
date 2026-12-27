@@ -172,8 +172,12 @@ def _texts(web):
     for top, _folders, names in os.walk(web):
         for name in names:
             if name.lower().endswith((".json", ".js", ".html", ".css")):
+                try:
+                    data = Path(top, name).read_bytes()
+                except OSError:  # it is missed by the game, not here
+                    continue
                 for quote in (b'"', b"'") if not name.lower().endswith(".json") else (b'"',):
-                    for text in Path(top, name).read_bytes().split(quote):
+                    for text in data.split(quote):
                         if not text.isascii() and len(text) < 500:
                             yield text.rstrip(b"\\").decode("utf-8", "ignore")
 

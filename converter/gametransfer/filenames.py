@@ -5,17 +5,19 @@ becomes äÓñ{.png or 婎杮.png. But a game names its files in its own data, a
 happens in the copy that goes into the app; the game's own folder is never changed. docs/file-names.md has the details.
 
 What a backend puts into a game's facts:
-    code_page       the code page of the PC that packed the game
-    names_read_as   the one in which the unpacking program read the names
+    code_page       the code page that the names in the archive are in
+    names_read_as   the one in which the unpacking program read them; on a Mac in the game's own language it is the same
     settled         {name: right name} of those that these two don't tell
     names_garbled   whether any name changes
     names_unclear   the names that change, when they are too few to be sure: in the copy these files have both names
+    names_left      the garbled names that can't be put right
+    translated      whether the names are right, but not the ones that a translated game looks for
 """
-import codecs
 import os
 import re
 import unicodedata
 
+from .folders import _either
 from .macapp import clone
 from .model import Need
 
@@ -23,9 +25,11 @@ from .model import Need
 EAST_ASIA = ("cp932", "gbk", "cp950", "cp949")
 CODE_PAGES = (*EAST_ASIA, "cp1252", "cp1250", "cp1251", "cp1254")
 ALL_CODE_PAGES = (*CODE_PAGES, "cp1258", "cp874", "cp1253", "cp1255", "cp1256", "cp1257")
-# What programs in Western countries, and in Central and Eastern Europe, take the names in an old archive for
-GARBLED = ("mac_roman", "cp437", "latin-1", "cp850", "cp852", "cp866")
-DOS = ("cp437", "cp850", "cp852", "cp866")  # what Windows itself writes into a .zip outside of East Asia
+# What Windows itself writes into a .zip outside of East Asia, and the code page of all other texts on such a PC
+DOS = {"cp850": "cp1252", "cp437": "cp1252", "cp852": "cp1250", "cp866": "cp1251", "cp857": "cp1254"}
+# What Macs and other programs in the languages of Europe take the names in an old archive for
+GARBLED = ("mac_roman", "cp437", "latin-1", "cp850", "cp852", "cp866", "cp857", "mac_cyrillic", "mac_latin2",
+           "mac_greek", "mac_turkish", "mac_croatian", "mac_romanian")
 
 PAIR = re.compile(rb"[\x81-\xfe][\x40-\x7e\x80-\xfe]")  # one character in the code pages of East Asia
 LATIN = re.compile(rb"[A-Za-z]")
@@ -33,9 +37,12 @@ LATIN = re.compile(rb"[A-Za-z]")
 # of both, and the first bytes of marks
 CHARACTERS = {
     "cp932": ((0x82, 0x83, *range(0x88, 0x98)), (*range(0x98, 0xA0), *range(0xE0, 0xEB)), 0x40, (0x81,)),
-    "gbk": (range(0xB0, 0xD8), range(0xD8, 0xF8), 0xA1, (0xA1, 0xA2, 0xA3)),
+    "gbk": (range(0xB0, 0xD8), (0xA4, 0xA5, *range(0xD8, 0xF8)), 0xA1, (0xA1, 0xA2, 0xA3)),  # A4 and A5: kana
     "cp950": (range(0xA4, 0xC7), range(0xC9, 0xFA), 0x40, (0xA1, 0xA2, 0xA3)),
     "cp949": (range(0xB0, 0xC9), (), 0xA1, (0xA1, 0xA2, 0xA3))}
+# Signs that names have in every language, and that tell nothing: ² ½ Ⅱ ① ♥ 「 ㈱ ～
+SIGNS = re.compile("[ª°²³¹º¼-¾\u2070-\u209f\u2150-\u218f\u2460-\u24ff\u2600-\u27bf\u3000-\u3020\u3200-\u33ff"
+                   "\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65\uffe0-\uffe6\U00010000-\U0010ffff]")
 # The syllables that make up most of what is written in Korean. Their bytes are those of everyday Chinese characters.
 KOREAN = frozenset(
     "이다니에하기사가을를시지로용수는서의자정스있보인제리한동면일어합도해중전설모성유상대문려나은공고그데연목메선여장구경요계위비생원미작재라부확포우레표단"
@@ -50,21 +57,51 @@ WESTERN = re.compile(rb"(?<![A-Za-z\xc0-\xff])(?=[\xc0-\xff]{0,2}[A-Za-z])(?!\S*
 MARKS = re.compile(rb"[\x80\x84\x85\x8b\x91-\x97\x99\x9b\xa0\xa1\xa9-\xab\xae\xb0\xb2\xb3\xb7\xb9-\xbb\xbf]{1,2}"
                    rb"(?![\x80-\xff])")
 UNKNOWN = re.compile(rb"[\x80-\xff]{2}|[\x81-\x83\x86-\x89\x90\x98]")
-# A word in cp1251, the code page of Russian and Ukrainian: ДОМ, Дом or дом, but not доМ or ДОм. And the marks there
+# A word in cp1251, the code page of Russian and Ukrainian: ДОМ, Дом or дом, but not доМ, ДОм or дo with a Latin o
 BIG, SMALL = rb"\xa1\xa5\xa8\xaa\xaf\xb2\xc0-\xdf", rb"\xa2\xb3\xb4\xb8\xba\xbf\xe0-\xff"
-CYRILLIC = re.compile(rb"(?<![%s%s])(?:[%s]+|[%s]?[%s]+)(?![%s%s])" % (BIG, SMALL, BIG, BIG, SMALL, BIG, SMALL))
+CYRILLIC = re.compile(rb"(?<![a-z%s%s])(?:[%s]+|[%s]?[%s]+)(?![a-z%s%s])" % (BIG, SMALL, BIG, BIG, SMALL, BIG, SMALL))
 CYRILLIC_MARKS = {0x85, *range(0x91, 0x95), 0x96, 0x97, 0xA0, 0xA9, 0xAB, 0xAE, 0xB0, 0xB9, 0xBB}
+# The letters with accents in the languages of Europe: German, French, Spanish, Portuguese, Italian, Swedish, Danish and
+# Dutch; Turkish; Polish, Czech, Slovak, Hungarian, Romanian, Croatian. As bytes, big and small ones
+EUROPE = {codec: [frozenset((letters + letters.upper()).encode(codec, "ignore")) for letters in languages.split()]
+          for codec, languages in {
+              "cp1252": "äöüß éèàçêâîôûùëïœ áéíóúñü ãçáéíóúõâêôàü àèéìòù åäöé æøåé éëïöüèêó",
+              "cp1254": "çğıİöşüâîû",
+              "cp1250": "ąćęłńóśźż áčďéěíňóřšťúůýž áäčďéíĺľňóôŕšťúýž áéíóöőúüű ăâîşţ čćđšž"}.items()}
+LETTER = rb"A-Za-z\x8a\x8c-\x8f\x9a\x9c-\x9f\xa3\xa5\xaa\xaf\xb3\xb9\xba\xbc\xbe\xbf\xc0-\xff"
+# Such letters in a text. Some have the bytes of £, ³, º or ¿ in Western Europe: they count where these signs never are
+ACCENTED = re.compile(rb"[\x8a\x8c-\x8f\x9a\x9c-\x9f\xc0-\xff]|[\xa3\xa5\xaa\xaf\xb3\xba\xbc\xbe](?=[%s])|"
+                      rb"(?<=[%s])[\xb9\xbf]" % (LETTER, LETTER))
+KANA = re.compile("[\u3041-\u3096\u30a1-\u30fc]")
+
 NUMBERS = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a byte that is no text for it: 128 and up
-# Characters that only Apple's code pages for East Asia have, and the bytes that they were read from
-APPLE = {"\xa0": b"\xa0", "©": b"\xfd", "™": b"\xfe", "\uf880": b"\x81", "\uf881": b"\x82", "—": b"\x81\x5c",
-         "〜": b"\xa1\xab"}
+# Where Apple's code pages for East Asia aren't the ones of Windows: {what a Mac reads: the bytes}. U+F870 and up are
+# Apple's marks for a variant of the character before; ㈰ to ㈸ stand where Windows has ① to ⑳ and Ⅰ to Ⅴ
+APPLE = {
+    "cp932": {"\xa0": b"\xa0", "©": b"\xfd", "™": b"\xfe", "¥": b"\\", "—": b"\x81\x5c",
+              **{sign: bytes([0x87, 0x40 + i]) for i, sign in enumerate("㈰㈪㈫㈬㈭㈮㈯㉀㈷㉂㉃ ㈺ ㈾㈴ ㈻㈶㈳㈵㈼㈽㈿㈸") if sign != " "}},
+    "gbk": {"\xa0": b"\xa0", "©": b"\xfd", "™": b"\xfe", "ü\uf87f": b"\x80", "\uf880": b"\x81", "\uf881": b"\x82",
+            "〜": b"\xa1\xab", "⋯": b"\xa1\xad", "¢": b"\xa1\xe9", "£": b"\xa1\xea", "¥": b"\xa3\xa4", "‾": b"\xa3\xfe"},
+    "cp950": {"\xa0": b"\xa0", "©": b"\xfd", "™": b"\xfe", "\\\uf87f": b"\x80", "\uf880": b"\x81", "\uf881": b"\x82",
+              "·": b"\xa1\x45", "⋯": b"\xa1\x4b", "．\uf87e": b"\xa1\x50"},
+    "cp949": {"\xa0": b"\x80", "₩": b"\x81", "–\uf87f": b"\x82", "©": b"\x83", "＿\uf87f": b"\x84",
+              "—": b"\xa1\xaa", "‖": b"\xa1\xab", "〜": b"\xa1\xad", "¥": b"\xa1\xcd", "˜": b"\xa2\xa6"}}
+# Characters that Windows' code page for Japan has twice: the bytes that Python doesn't write for them
+TWICE = {pair.decode("cp932", "replace"): pair for pair in (
+    bytes([lead, second]) for lead in (0x81, 0x87, *range(0xED, 0xFD)) for second in range(0x40, 0xFD))}
+TWICE = {char: pair for char, pair in TWICE.items()
+         if len(char) == 1 and char.encode("cp932", "replace") not in (pair, b"?")}
+# All these, and what programs make of bytes that have no character in a code page: control characters and private ones
+SPECIAL = re.compile("(%s|[\x80-\x9f\ue000-\ue98b%s])" % ("|".join(sorted(
+    {re.escape(sign) for signs in APPLE.values() for sign in signs}, key=len, reverse=True)), "".join(TWICE)))
+PRIVATE = re.compile("[\ue000-\uf8ff]")
 SURE = 10  # characters of East Asia in all names together: enough to put them right without the game's data
 
 
 # ---- texts in an unknown code page -----------------------------------------------------------------------------------
 def likely_code_page(texts):
     """The code page that texts in an unknown one are most likely in: the one in which they consist of everyday
-    characters. None for Western languages, which nearly all programs can guess, and for texts in plain English."""
+    characters. None for the languages of Europe that european() tells apart, and for texts in plain English."""
     found = [text for text in texts if not text.isascii()]
     found = found[::1 + len(found) // 1000]
     raw = b"\n".join(text for text in found if not _western(text))[:20_000]
@@ -81,6 +118,26 @@ def likely_code_page(texts):
     return best if shares[best] >= 0.5 else None
 
 
+def european(texts):
+    """(the code page of texts in a language of Western or Central Europe, or None when they have no accents; whether
+    that is clear): the one in which most of the letters with accents belong to one language."""
+    found = b"".join(ACCENTED.findall(b"\n".join(texts)))
+    if not found:
+        return None, False
+    counts = [(letter, found.count(letter)) for letter in set(found)]
+    shares = {codec: max(sum(count for letter, count in counts if letter in letters)
+                         for letters in languages) / len(found) for codec, languages in EUROPE.items()}
+    best = max(EUROPE, key=shares.get)
+    second = max(share for codec, share in shares.items() if codec != best)
+    return best, len(found) >= 10 and shares[best] >= 0.9 and shares[best] - second >= 0.02
+
+
+def mostly_western(texts):
+    """Are texts, at least 10 of which have more than a to z, in a language of Western or Central Europe?"""
+    found = [text for text in texts if not text.isascii()]
+    return len(found) >= 10 and sum(map(_western, found)) > 0.8 * len(found)
+
+
 def _western(text):
     """There most letters with an accent stand in words among plain ones; à and è may be alone."""
     rest = WESTERN.sub(b"", text)
@@ -89,12 +146,12 @@ def _western(text):
 
 def _everyday(text, codec):
     """(share, number) of a text's characters beyond a to z that are among those of everyday words in a language. Rarer
-    ones count half, and what is no character there is subtracted. Marks don't count: they are at the same place in
-    several code pages."""
+    ones count half, and what is no character there is subtracted. Marks and signs don't count: every language has them,
+    and several code pages have them at the same place."""
     common, rarer, lowest, marks = CHARACTERS[codec]
     points = number = 0
     for char in text:
-        if char > "\x7f":
+        if char > "\x7f" and not SIGNS.match(char):
             raw = char.encode(codec, "replace")
             if raw[0] not in marks:
                 number += 1
@@ -141,45 +198,73 @@ def _one_language(text):
 
 
 def title(raw, codec):
-    """A title from a file whose code page is probably this one, or UTF-8."""
+    """A title from a file whose other texts are in this code page (None: not known), or UTF-8. A translated game may
+    have kept its Japanese title."""
     text = as_utf8(raw, codec)
-    for attempt in (codec or "cp1252", "cp1252") if text is None else ():
+    if text is not None:
+        return text
+    japanese = raw.decode("cp932", "replace")
+    if codec != "cp932" and KANA.search(japanese) and _everyday(japanese, "cp932")[0] >= 0.6:
+        return japanese
+    for attempt in (codec or european([raw])[0] or "cp1252", "cp1252"):
         try:
             return raw.decode(attempt)
         except UnicodeDecodeError:
             continue
-    return raw.decode(codec or "cp1252", "replace") if text is None else text
+    return raw.decode(codec or "cp1252", "replace")
+
+
+def decoded(raw, codec):
+    """A file's name from data that is in a code page, as the game's engine reads it. In the code pages of Europe a byte
+    without a character is the control character with its number: ー from Japan is \\x81[ there."""
+    if codec in EAST_ASIA:
+        return raw.decode(codec, "replace")
+    return "".join(bytes([byte]).decode(codec, "ignore") or chr(byte) for byte in raw)
 
 
 # ---- names back into bytes -------------------------------------------------------------------------------------------
-def _apples(error):
-    """For str.encode(): what to do with a character that the code page doesn't have."""
-    char = error.object[error.start]
-    if char in APPLE:
-        return APPLE[char], error.start + 1
-    if "\x80" <= char <= "\x9f":  # what some programs make of a byte that has no character in the code page
-        return bytes([ord(char)]), error.start + 1
-    raise error
-
-
-codecs.register_error("gametransfer.apple", _apples)
-
-
-def as_bytes(name, codec):
+def as_bytes(name, codec, utf8=True):
     """The bytes that a file's name can have had in its archive, if a program read them in this code page. Finder makes
     two exceptions. A name that happens to be valid UTF-8 is read as that: 系统 in a Chinese archive becomes ϵͳ. And one
     that is no text in the code page of the Mac's language gets numbers for its letters: \\203^\\203C."""
-    name, attempts, found = unicodedata.normalize("NFC", name), [codec], []
+    name, attempts, found = composed(name), [codec], []
     if re.search(r"\\[23][0-7][0-7]", name):
         attempts, name = ["latin-1"], NUMBERS.sub(lambda m: "\\" if m[1] == "\\" else chr(int(m[1], 8)), name)
-    elif not "\u0800" <= max(name) <= "\uffff":  # one or two characters of East Asia, read as one of UTF-8
+    elif utf8 and not any("\u0800" <= char <= "\uffff" for char in name):  # 1 or 2 characters of East Asia, read as one
         attempts.append("utf-8")
+    elif codec == "cp932" and not TWICE.keys().isdisjoint(name):
+        attempts.append("twice")
     for attempt in attempts:
         try:
-            found.append(name.encode(attempt, "gametransfer.apple"))
+            found.append(b"".join(_part_as_bytes(part, attempt) for part in SPECIAL.split(name)))
         except UnicodeEncodeError:
             continue
     return found
+
+
+def _part_as_bytes(part, codec):
+    if codec == "twice":
+        if part in TWICE:
+            return TWICE[part]
+        codec = "cp932"
+    if part in APPLE.get(codec, ()):
+        return APPLE[codec][part]
+    if "\x80" <= part <= "\x9f" and codec != "utf-8":  # the byte itself
+        return bytes([ord(part)])
+    if "\ue000" <= part <= "\ue98b":  # where a code page has room for characters of one's own, they are counted through
+        row, column = divmod(ord(part) - 0xE000, 188 if codec == "cp932" else 94)
+        if codec == "cp932" and row < 13:
+            return bytes([0xF0 + row, 0x40 + column + (column > 62)])
+        if codec == "cp949" and row < 2:
+            return bytes([(0xC9, 0xFE)[row], 0xA1 + column])
+        codec = {"gbk": "gb18030"}.get(codec, codec)
+    return part.encode(codec)
+
+
+def composed(name):
+    """A name with ガ as one character, as Windows writes it, and not as two, as some disks do. The characters that
+    Korea's code page has twice stay as they are, on a disk as well as here: only that tells their bytes."""
+    return re.sub("[^\u2000-\u2fff\uf900-\ufaff]+", lambda part: unicodedata.normalize("NFC", part[0]), name)
 
 
 def lossy(raw):
@@ -188,9 +273,9 @@ def lossy(raw):
     return PAIR.sub(lambda pair: bytes([pair[0][0], pair[0][1] | 128]), raw)
 
 
-def plain(name):
+def plain(name, form="NFKC"):
     """A file name without regard to case and to different forms of the same character."""
-    return unicodedata.normalize("NFKC", name).casefold().rstrip(" .")
+    return unicodedata.normalize(form, name).casefold().rstrip(" .")
 
 
 # ---- the right names -------------------------------------------------------------------------------------------------
@@ -203,33 +288,41 @@ def settle(said, files, facts):
     for name in files:
         raws = as_bytes(name, read_as)
         for raw in [raw for raw in raws if raw in said] or [whole[raw] for raw in raws if raw in whole]:
-            try:
-                better = raw.decode(facts["code_page"])
-            except UnicodeDecodeError:
+            better = decoded(raw, facts["code_page"])
+            if "\ufffd" in better:
                 continue
-            if plain(better) != plain(right_name(name, facts)):
-                out[name] = better
+            if plain(better, "NFC") != plain(right_name(name, facts), "NFC"):
+                out[composed(name)] = better
             break
     return out
 
 
 def right_name(name, facts):
     """The name that a file has on a PC of the game's language, which is the one that the game looks for."""
-    for stem, kind in ((name, ""), os.path.splitext(name)):
+    form, codec, read_as = composed(name), facts.get("code_page"), facts.get("names_read_as")
+    for stem, kind in ((form, ""), os.path.splitext(form)):
         if stem in facts.get("settled", ()):
-            return facts["settled"][stem] + kind
-    for raw in as_bytes(name, facts["names_read_as"]) if facts.get("names_read_as") and name else ():
+            better = facts["settled"][stem] + kind
+            return name if better == form else better
+    # On a Mac in the game's own language Höhle is no Chinese name that was taken for UTF-8, and neither is a smiley
+    utf8 = codec in EAST_ASIA and (codec != read_as or max(form, default="") < "\u0800" and not _one_language(form))
+    found = []
+    for raw in as_bytes(form, read_as, utf8) if read_as and name else ():
         try:
-            better = raw.decode(facts["code_page"])
+            better = raw.decode(codec)
         except UnicodeDecodeError:
             continue
-        return better if plain(better) != plain(name) else name
-    return name
+        # No byte that is no character there, and never a way into another folder
+        if not (re.search("[\uf8f0-\uf8f3]", better) or
+                re.search(r"[\\/\0]", better) and not re.search(r"[\\/]", form)):
+            found.append((read_as == "cp932" and not _natural(raw, codec), better))
+    better = min(found, key=lambda one: one[0])[1] if found else name  # the first one, or from Japan the first word
+    return name if plain(better, "NFC") == plain(form, "NFC") else better
 
 
 def readable(name, facts):
     """The name of a program or a folder as a person can read it; "" when it is garbled and can't be put right."""
-    if not name or not _guessed({name})[0]:
+    if not name or not _is_garbled(name):
         return name
     better = right_name(name, facts)
     return "" if better == name else better
@@ -247,26 +340,28 @@ def put_right(folder, facts):
         for name in folders + names:
             better = right_name(name, facts)
             if better != name and not os.path.lexists(os.path.join(top, better)):
-                (os.rename if facts["names_garbled"] else clone)(os.path.join(top, name), os.path.join(top, better))
+                _either(os.rename if facts["names_garbled"] else clone,
+                        os.path.join(top, name), os.path.join(top, better))
 
 
 def odd(folder):
     """The names in a game's folder, without endings, that have more than a to z."""
-    names = {name for _top, folders, files in os.walk(folder)
+    names = {composed(name) for _top, folders, files in os.walk(folder)
              for name in (*folders, *(os.path.splitext(file)[0] for file in files))}
     return {name for name in names if not name.isascii() or NUMBERS.search(name)}
 
 
 def look(folder, texts):
     """The facts for a game whose data is in Unicode, as all are since RPG Maker XP. texts(): the texts in its data,
-    among them the names of its files; none when they are encrypted. It is only asked when a name has more than a to z."""
+    among them the names of its files; none when they are encrypted. It is only asked when a name has more than a to
+    z."""
     files, said = odd(folder), set()
     for text in texts() if files else ():
         last = re.split(r"[\\/]", unicodedata.normalize("NFC", text))[-1]  # scripts have whole paths, with endings
         said.update((last, os.path.splitext(last)[0]))
-    known = set(map(plain, said))
-    fine = {name for name in files if plain(name) in known}
-    found, sure = _proven(files - fine, said, 2 if fine else 1), True
+    known = {plain(text, "NFC") for text in said}
+    fine = {name for name in files if plain(name, "NFC") in known}
+    found, sure = _proven(files - fine, said, bool(fine)), True
     if not found and not fine:
         found, sure = _guessed(files)
     facts = {"code_page": None, "names_read_as": None, "settled": {}, "names_garbled": False, "names_unclear": []}
@@ -275,7 +370,16 @@ def look(folder, texts):
         facts["settled"] = {**settle(set(_encoded(said, found[0])), files, facts), **{name: name for name in fine}}
         changed = sorted(name for name in files if right_name(name, facts) != name)
         facts["names_garbled"], facts["names_unclear"] = bool(changed) and sure, [] if sure else changed
+        if not changed:
+            facts["code_page"] = facts["names_read_as"] = None
+    facts["names_left"] = left(files - fine, facts)
     return facts
+
+
+def left(files, facts):
+    """The garbled names among these that can't be put right."""
+    return sorted(name for name in files if right_name(name, facts) == name and
+                  (NUMBERS.search(name) or PRIVATE.search(name) or facts["names_garbled"] and _is_garbled(name)))
 
 
 def _encoded(texts, codec):
@@ -286,47 +390,108 @@ def _encoded(texts, codec):
             continue
 
 
-def _proven(files, said, least):
-    """(code page of the PC, the one that the names were read in): the pair that makes most names, and at least so many,
-    some that the game's data has."""
-    best = (least - 1, None)
+def _proven(files, said, some_are_right):
+    """(code page of the names in the archive, the one that they were read in): the pair that makes most names some that
+    the game's data has.
+
+    Both can be the same one: a Mac in the game's own language only changes a few signs, and writes numbers for the
+    characters that it doesn't know. One name is enough to prove that. For two different ones it takes two names when
+    others are right as they are, so that a file that nobody uses doesn't count. And then single characters prove
+    nothing: a game in which the player types a name has all kana in its data."""
+    read = {codec: [[raw.lower() for raw in as_bytes(name, codec)] for name in files]
+            for codec in ((*ALL_CODE_PAGES, *GARBLED) if files else ())}
+    some_are_right, found = some_are_right or language(files), []
     for codec in (*CODE_PAGES, *DOS) if files else ():
-        wanted = {form.lower() for raw in _encoded(said, codec) for form in (raw, lossy(raw))}
-        for read_as in (*CODE_PAGES, *GARBLED) if wanted else ():
-            if read_as != codec:
-                hits = sum(any(raw.lower() in wanted for raw in as_bytes(name, read_as)) for name in files)
-                best = max(best, (hits, (codec, read_as)), key=lambda one: one[0])
-    return best[1]
+        wanted = {form.lower() for raw in _encoded(said, codec) for form in (raw, lossy(raw)) if len(raw) > 1}
+        longer = {raw for raw in wanted if len(raw) > 2} if some_are_right else wanted
+        for read_as in (codec, *(one for one in read if one != codec)):
+            names = wanted if read_as == codec else longer
+            hits = sum(any(raw in names for raw in raws) for raws in read[read_as])
+            if hits > bool(some_are_right and read_as != codec):
+                found.append((hits, codec, read_as))
+    most = max(found)[0] if found else 0
+    # When several have as many, the one that makes most of the other names everyday words
+    return max(((codec, read_as) for hits, codec, read_as in found if hits == most), default=None, key=lambda pair: sum(
+        any(_natural(raw, pair[0]) for raw in as_bytes(name, pair[1])[:1]) for name in files))
 
 
 def _guessed(files):
-    """(the same without the game's data, whether that is sure): from the names alone, when they are no words as they
-    are, but would be in another code page."""
-    text = " ".join(unicodedata.normalize("NFC", name) for name in files)
-    if any(_everyday(text, codec)[0] > 0.9 for codec in EAST_ASIA) or any(map(_words, [files] * 4, CODE_PAGES[4:])):
-        return None, False
-    best = (0.9, None, False)
-    # Characters without a picture (0x80 to 0x9f) come only from programs that make every byte the character with its number
-    for read_as in ("latin-1",) if re.search("[\x80-\x9f]", text) else (*GARBLED, "cp1252", *EAST_ASIA):
-        raws = [raw for name in files for raw in as_bytes(name, read_as)[:1]]
-        codec = likely_code_page(raws) if len(raws) == len(files) else None
+    """(the same without the game's data, whether that is sure): from the names alone, when most of them are no words as
+    they are, but would be in another code page."""
+    names = [name for name in files if not SIGNS.sub("", name).isascii() or NUMBERS.search(name)]
+    own = language(names) if names else None
+    if own or not names:  # there may still be a few signs and numbers
+        return own and (own, own), False
+    found = []
+    # Characters without a picture (0x80 to 0x9f) come only from programs that take every byte for a character's number
+    for read_as in ("latin-1",) if re.search("[\x80-\x9f]", "".join(names)) else (*GARBLED, "cp1252", *EAST_ASIA):
+        raws = [raw for name in names for raw in as_bytes(name, read_as, not _one_language(name))[:1]]
+        codec = likely_code_page(raws)
         if codec in EAST_ASIA and codec != read_as:
+            words = [number for number in (_natural(raw, codec) for raw in raws) if number]
             share, number = _everyday(b" ".join(raws).decode(codec, "replace"), codec)
-            best = max(best, (share, (codec, read_as), number >= SURE), key=lambda one: one[0])
-    return best[1:]
+            if len(words) > 2 / 3 * len(names) or share > 0.9 and len(raws) == len(names):
+                # Finder in Simplified Chinese loses something of the names from Taiwan, where it writes no numbers
+                read = [raw for name in names if not NUMBERS.search(name) for raw in as_bytes(name, read_as)[:1]]
+                lost = (codec, read_as) == ("cp950", "gbk") and read and all(raw == lossy(raw) for raw in read)
+                found.append((len(raws), len(words) / len(names) + share, (codec, read_as),
+                              max(number, sum(words)) >= SURE and not lost))
+    # The program read all names in one code page: first the one that has the characters of most, then the best words
+    return max(found, key=lambda one: one[:2])[2:] if found else (None, False)
 
 
-def _words(names, codec):
-    """Are most of these names words in a language of Europe?"""
-    raws = list(_encoded([unicodedata.normalize("NFC", name) for name in names if not NUMBERS.search(name)], codec))
-    raws = raws if codec == "cp1251" else [raw for raw in raws if _western(raw)]
-    return len(raws) > len(names) / 2 and (codec != "cp1251" or likely_code_page(raws) == codec)
+def _is_garbled(name):
+    """Is it no word, but would be in another code page?"""
+    return bool(not language({name}) and _guessed({name})[0])
+
+
+def language(names):
+    """The code page in which most of these names are words as they are, or None."""
+    whole = [SIGNS.sub("", name) for name in names if not NUMBERS.search(name)]
+    letters = [re.sub(r"\W", "", name) for name in whole]  # no ™, — and ·, which not every code page there has
+    kana = any(map(KANA.search, letters))  # the others: a few words are the same in Japan, China and Taiwan
+    words = {codec: (sum(_natural(raw, codec) > 0 for raw in _encoded(letters, codec)), kana and codec == "cp932",
+                     sum(bool(as_bytes(name, codec, False)) for name in names)) for codec in EAST_ASIA}
+    best = max(EAST_ASIA, key=words.get)
+    if words[best][0] > 2 / 3 * len(names):
+        # Garbled Korean names consist of everyday Chinese characters, too
+        korean = best != "cp949" and len(names) > 1 and likely_code_page(list(_encoded(letters, best))) == "cp949"
+        return None if korean else best
+    return next((codec for codec in (*CODE_PAGES[len(EAST_ASIA):], "cp1253") if _words(whole, codec, len(names))), None)
+
+
+def _natural(raw, codec):
+    """How many characters a name has in a code page of East Asia, if they are those of everyday words; else 0. Many
+    Chinese games have music with Japanese names."""
+    if codec not in EAST_ASIA:
+        return 0
+    text = raw.decode(codec, "replace")
+    kana = len(KANA.findall(text)) if codec == "gbk" else 0
+    share, number = _everyday(KANA.sub("", text) if kana else text, codec)
+    return kana + number if share > 0.9 or not number else 0
+
+
+def _words(names, codec, number):
+    """Are more than half of this number words in a language of Europe?"""
+    raws = list(_encoded(map(composed, names), codec))
+    if codec == "cp1253":  # Greek
+        raws = [raw for raw in raws if re.fullmatch("[^a-zΐά-ώ]+|[^a-zΐά-ώ]?[^A-ZΆ-ΏΑ-Ϋ]+", raw.decode(codec))]
+    elif codec != "cp1251":
+        raws = [raw for raw in raws if _western(raw)]
+    return len(raws) > number / 2 and (codec != "cp1251" or likely_code_page(raws) == codec)
 
 
 def need(facts):
     """The line in the checklist."""
+    if facts.get("names_left"):
+        return [Need("names", "File names", "package", "warning",
+                     "The program that unpacked the game has garbled some of its file names, and not all of them can "
+                     "be put right. The game may stop where it needs one of these files. Unpack it again with another "
+                     "program, for example The Unarchiver.", files=facts["names_left"][:20])]
     if facts.get("names_garbled"):
         return [Need("names", "File names", "package", "optional",
+                     "The game was translated, and looks for some of its files under other names. In the app they have "
+                     "these names; the game's own folder stays as it is." if facts.get("translated") else
                      "The program that unpacked the game has garbled some of its file names. They are put right in the "
                      "app; the game's own folder stays as it is.")]
     if facts.get("names_unclear"):

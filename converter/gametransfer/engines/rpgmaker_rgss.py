@@ -158,7 +158,8 @@ def _encoding_of(data, said=set):
     # is a proof: many Chinese games were made with the Japanese one, and others with the English one.
     if re.search(rb"RGSS\d+K", data, re.I):
         return "cp949"
-    return filenames.code_page_like(b"\n".join(values), said()) or filenames.likely_code_page(values) or "cp1252"
+    return (filenames.code_page_like(b"\n".join(values), said()) or filenames.likely_code_page(values) or
+            filenames.european(values)[0] or "cp1252")
 
 
 # ---- reading the scripts (only to look for what won't work) ----------------------------------------------------------
@@ -254,7 +255,10 @@ def _texts(code):
     out = set()
     for path in _listing(code.parent):
         if path.suffix.lower() == code.suffix.lower() and path.is_file():
-            data = path.read_bytes()
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
             for found in TEXT.finditer(data):
                 text = data[found.end():found.end() + found[1][0] - 5]
                 if not text.isascii():

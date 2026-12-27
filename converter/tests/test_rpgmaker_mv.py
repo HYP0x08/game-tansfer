@@ -369,6 +369,13 @@ class AppTests(RuntimeCase):
         shutil.rmtree(work)  # as the pipeline does afterwards
         self.assertEqual(snapshot(folder), before)
 
+    def test_data_that_cant_be_read(self):
+        """A picture whose name has more than a to z makes the converter read the data. The game is still recognised."""
+        folder = mv_game(self.tmp / "game", **{"www/img/pictures/霧.rpgmvp": "fog", "www/data/Map001.json": {}})
+        (folder / "www/data/Map002.json").symlink_to("not there")
+        (folder / "www/data/Map001.json").chmod(0)
+        self.assertEqual(detect.identify(folder)[0].engine_name, "RPG Maker MV")
+
     def test_garbled_names(self):
         """A program for unpacking has read the file names in a wrong code page. A map names the picture, a plugin's
         settings the music, and a script the face."""

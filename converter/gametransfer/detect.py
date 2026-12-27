@@ -75,7 +75,7 @@ def identify(path):
                 str(s.folder.relative_to(source.folder)) for s, _g, _b in inner[:5]) + ". Choose one of them.")
         found = inner[0][1:] if inner else None
     if not source.is_file or found and found[0].whole_folder or "\\" in source.path.name:
-        _check_folders(found[0].folder if found else source.folder)
+        _check_folders(*(found[0].folder, found[0].facts) if found else (source.folder, {}))
     if not found:
         try:
             found = recognise(_only_folder(source)), None
@@ -93,10 +93,11 @@ def identify(path):
     return game, backend
 
 
-def _check_folders(folder):
+def _check_folders(folder, facts):
     """Some programs for Windows write "www\\data\\Map001.json" into an archive. Finder makes one file of that, right in
-    the game's folder. (A game that was played on this Mac before may have left one or two such files.)"""
-    wrong = [name for name in Source.names(folder) if "\\" in ESCAPED.sub("", name)]
+    the game's folder. (A game that was played on this Mac before may have left one or two such files.) In a garbled
+    name it can be the half of a character: 表 is ï\\ there."""
+    wrong = [name for name in Source.names(folder) if "\\" in ESCAPED.sub("", filenames.right_name(name, facts))]
     wrong = [name for name in wrong if not os.path.isdir(folder / name.split("\\")[0])]
     if len(wrong) > 2:
         raise InputError(f"The files of this game aren't in their folders: one is called {wrong[0]}. The program that "

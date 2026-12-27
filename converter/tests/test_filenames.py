@@ -2,6 +2,7 @@
 unpacking has read in a wrong one. Everything is made up here. (The tests of the RPG Maker backends have whole games with
 such names; in test_rpgmaker_2k.py they are games whose data is in a code page, too.)"""
 import os
+import shutil
 import tempfile
 import unicodedata
 import unittest
@@ -18,7 +19,13 @@ TITLES = {
     "cp1251": ("Синий маяк", "Тень", "ЛЕС", "Он и я", "Білий кіт", "Год 2100"),
     "cp1252": ("A Canção", "Süße Nüsse", "L’été à Brême", "È tardi", "N° 5", "Épée", "MALDIÇÃO", "¿Qué?", "Año I", "ß")}
 # What unpacking programs make of the names in an archive from a Japanese PC. "numbers": Finder on a Chinese Mac
-WAYS = ("mac_roman", "cp437", "latin-1", "cp850", "gbk", "numbers")
+WAYS = ("mac_roman", "cp437", "latin-1", "cp850", "gbk", "numbers", "mac_cyrillic", "mac_latin2", "mac_greek")
+# Texts in languages of Europe whose code pages have the same bytes for other letters
+LINES = {"cp1252": ("Ich höre nichts.", "Die Tür ist zu.", "Schöne Grüße!", "Es wird früh hell.", "Das Mädchen fehlt.",
+                    "Über den Fluß?", "Wir müssen zurück."),
+         "cp1250": ("Nikogo nie widać.", "Drzwi są zamknięte.", "Już świta.", "Nic więcej nie pamiętam.", "Zgubiliśmy się.",
+                    "Tu jest łąka."),
+         "cp1254": ("Kimse görünmüyor.", "Kapı kilitli, açılmıyor.", "Güneş doğuyor.", "Işık söndü, çok karanlık.")}
 
 
 def garbled(name, read_as="mac_roman"):
@@ -77,6 +84,24 @@ class TextTests(unittest.TestCase):
         self.assertIsNone(filenames.code_page_like("カモメ".encode("cp932"), []))
         self.assertIsNone(filenames.code_page_like("カモメ".encode("cp932"), ["儌"]))  # one of three, read as Chinese
 
+    def test_languages_of_europe(self):
+        for codec, lines in LINES.items():
+            texts = [line.encode(codec) for line in lines]
+            self.assertEqual(filenames.european(texts), (codec, True))
+            self.assertEqual(filenames.european(texts[:1])[1], False)  # too little to be sure
+        self.assertEqual(filenames.european([b"Where am I?", b"\x93Here.\x94 \xa9 2003"]), (None, False))
+        for title, codec in (("Żółty latawiec", "cp1250"), ("Küçük ışık", "cp1254"), ("Příliš starý dům", "cp1250")):
+            self.assertEqual(filenames.title(title.encode(codec), None), title)
+        quotes = [b"Don\x92t go!", b"\x93Hello, Anna.\x94", b"I\x92m lost\x85"] * 4
+        self.assertEqual((filenames.mostly_western(quotes), filenames.mostly_western(quotes[:9])), (True, False))
+        self.assertFalse(filenames.mostly_western(quotes[:8] + [title.encode("cp932") for title in TITLES["cp932"]]))
+
+    def test_a_translated_game_with_its_first_title(self):
+        for title in ("カモメ", "ゆめの話", "ドラゴンの塔"):
+            self.assertEqual(filenames.title(title.encode("cp932"), "gbk"), title)
+        for title in TITLES["gbk"]:
+            self.assertEqual(filenames.title(title.encode("gbk"), "gbk"), title)
+
     def test_utf8(self):
         for text in ("Épée", "Синий маяк", "Το φως", "霧", "안개", "plain", ""):
             self.assertEqual(filenames.as_utf8(text.encode()), text)
@@ -126,7 +151,11 @@ class NameTests(Files):
     def test_names_that_are_right(self):
         for number, names in enumerate((
                 self.NAMES, TITLES["gbk"], TITLES["cp950"], TITLES["cp949"], TITLES["cp1251"], ("Tür", "Öl", "é"),
-                ("Coração", "Árvore"), ("Żółty", "Łąka"), ("Işık", "Gök"), ("Φως",), ("אור",), ("a", "b"))):
+                ("Coração", "Árvore"), ("Żółty", "Łąka"), ("Işık", "Gök"), ("Φως",), ("אור",), ("a", "b"),
+                # with signs that no country has for itself
+                ("ボス①", "ボス②", "フィールド①", "フィールド②", "タイトル"), ("ボスⅠ", "ボスⅡ", "ダンジョンⅠ", "ダンジョンⅡ"),
+                ("ときめき♥", "どきどき♥", "ワクワク♥"), ("전투①", "전투②", "마을🏠"), ("森林♥", "城镇🎵", "战斗①"),
+                ("Стоги½", "Курортные²"), ("「霧」", "止ま·", "ねこ™"))):
             for step, texts in enumerate(([], names[:1], names)):
                 facts = self.look(names, texts)
                 self.assertEqual((facts["names_garbled"], facts["names_unclear"]), (False, []), names)
@@ -144,6 +173,95 @@ class NameTests(Files):
         others = {garbled(name, "latin-1") for name in (*self.NAMES, *TITLES["cp932"][:-1])}  # the game may know them so
         facts = self.look(["Café", *others], ["Café"])
         self.assertEqual((facts["names_garbled"], facts["names_unclear"]), (False, []))
+
+    def test_a_mac_in_the_game_s_own_language(self):
+        """It takes a few signs for others, and writes numbers for what it doesn't know. One such name is enough to find
+        that out, and all others stay as they are."""
+        for codec, right, wrong, others in (
+                ("cp932", "霧の夜～終章―", "霧の夜〜終章—", ["カモメ", "背景_01"]),
+                ("cp932", "霧②", "霧㈪", ["カモメ", "背景_01"]),
+                ("gbk", "雨夜～然后…", "雨夜〜然后⋯", ["主角", "表情_01", "天空_1"]),
+                ("gbk", "戦闘", r"\221\351\352L", ["主角", "表情_01", "天空_1"]),
+                ("cp950", "雨‧夜…", "雨·夜⋯", ["主角", "背景_01"]),
+                ("cp949", "집∼밤―", "집〜밤—", ["안개", "배경_01"])):
+            facts = self.look([wrong, *others], [right, others[0]])
+            self.assertEqual((facts["code_page"], facts["names_read_as"], facts["names_garbled"]), (codec, codec, True), right)
+            self.assertEqual([filenames.right_name(name, facts) for name in (wrong, *others)], [right, *others])
+            facts = filenames.look(self.tmp / "game", list)  # the data is encrypted
+            self.assertEqual((facts["names_garbled"], facts["names_unclear"]), (False, [wrong]))
+            shutil.rmtree(self.tmp / "game")
+
+    def test_single_characters_prove_nothing(self):
+        """RPG Maker's script for typing a name has every kana as a text. In GBK 五 and 六 have the bytes of き and せ in Big5."""
+        names = ["五", "六", "森林", "背景_01"]
+        facts = self.look(names, ["森林", *"あいうえおかきくけこさしすせそ"])
+        self.assertEqual([filenames.right_name(name, facts) for name in names], names)
+
+    def test_music_from_japan_in_a_chinese_game(self):
+        names = [*TITLES["gbk"], "蓝天", "城镇", "カモメ", "オープニング"]
+        facts = self.look([name.encode("gbk").decode("mac_roman") for name in names])
+        self.assertEqual([filenames.right_name(name.encode("gbk").decode("mac_roman"), facts) for name in names], names)
+        self.assertEqual((facts["code_page"], facts["names_garbled"]), ("gbk", True))
+
+    def test_korean_names_on_a_chinese_computer(self):
+        """There they consist of everyday Chinese characters."""
+        for read_as in ("gbk", "cp950"):
+            wrong = {name.encode("cp949").decode(read_as): name for name in TITLES["cp949"]}
+            facts = self.look(wrong)
+            self.assertEqual({name: filenames.right_name(name, facts) for name in wrong}, wrong)
+            self.tmp.joinpath("game").rename(self.tmp / read_as)
+
+    def test_names_that_have_lost_something(self):
+        """Finder in Simplified Chinese does that to names from Taiwan. Programs on a Chinese PC don't."""
+        def finder(raw):
+            try:
+                return filenames.lossy(raw).decode("gb2312")
+            except UnicodeDecodeError:
+                return "".join(chr(byte) if byte < 128 else f"\{byte:03o}" for byte in raw)
+        for change, sure, names in (
+                (finder, False, ("標題", "系統", "開場", "武器", "森林", "夜晚", "廢墟")),
+                (lambda raw: raw.decode("gbk"), True, ("標題", "歸途", "開場", "廢墟", "獨白", "驚嚇"))):
+            facts = self.look([change(name.encode("cp950")) for name in names])
+            self.assertEqual((facts["code_page"], facts["names_garbled"], bool(facts["names_unclear"])),
+                             ("cp950", sure, not sure))
+            shutil.rmtree(self.tmp / "game")
+
+    def test_zipped_by_windows_in_europe(self):
+        """It writes the names in DOS's code page."""
+        for dos, names in (("cp850", ("Höhle", "Mädchen")), ("cp852", ("Łąka", "Wieża")), ("cp866", ("Пещера", "Лес"))):
+            wrong = [name.encode(dos).decode("mac_roman") for name in names]
+            facts = self.look(wrong, names)
+            self.assertEqual([filenames.right_name(name, facts) for name in wrong], list(names))
+            shutil.rmtree(self.tmp / "game")
+
+    def test_characters_that_a_code_page_has_twice(self):
+        """Japan's has some of its rarer ones twice. Korea's has 있 and 268 others for different readings: the two are only
+        told apart as long as the name isn't normalised. What stands for no character becomes a private one."""
+        for name in ("新名称", "仅显示", "历史", "机关"):
+            facts = {"code_page": "gbk", "names_read_as": "cp932"}
+            self.assertEqual(filenames.right_name(name.encode("gbk").decode("cp932"), facts), name)
+        wrong = "音乐".encode("gbk").decode("cp949")
+        self.assertNotEqual(unicodedata.normalize("NFC", wrong), wrong)
+        self.assertEqual(filenames.right_name(wrong, {"code_page": "gbk", "names_read_as": "cp949"}), "音乐")
+        self.assertEqual(filenames.right_name(unicodedata.normalize("NFD", "ガ"), {}), unicodedata.normalize("NFD", "ガ"))
+        self.assertEqual(filenames.composed(unicodedata.normalize("NFD", "ガÖ")), "ガÖ")
+
+    def test_names_that_nobody_can_put_right(self):
+        """The checklist says so, whatever became of the others."""
+        lost = garbled("灯台守", "cp437")
+        for names, texts, left in (([garbled(name) for name in self.NAMES] + [lost], self.NAMES, [lost]),
+                                   (["カモメ", r"\377\376"], ["カモメ"], [r"\377\376"]), ([r"\377\376"], [], [r"\377\376"])):
+            facts = self.look(names, texts)
+            need, = filenames.need(facts)
+            self.assertEqual((facts["names_left"], need.status, need.files), (left, "warning", left))
+            self.assertIn("not all of them can be put right", need.summary)
+            shutil.rmtree(self.tmp / "game")
+
+    def test_never_a_way_into_another_folder(self):
+        for name in ("a¥b", r"a\057b", r"a\000b", r"\212\057"):  # ¥ is \\ on a Mac in Japanese
+            for codec in ("cp932", "gbk"):
+                right = filenames.right_name(name, {"code_page": codec, "names_read_as": "cp932"})
+                self.assertNotRegex(right.replace(name, ""), r"[\\/\0]")
 
     def test_the_data_is_only_read_when_needed(self):
         folder = self.put("game", ["Pictures/title.png", "readme.txt"])

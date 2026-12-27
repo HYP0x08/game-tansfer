@@ -1,6 +1,7 @@
 """RPG Maker 2000/2003 with small games made up here: databases, maps, a Windows program and an installer in their real
 formats. No game files, no network. With GAMETRANSFER_TEST_RUNTIMES (a runtimes cache that has EasyRPG Player) one game
 is also converted and started for real, with an empty home folder, without a window and sound."""
+import functools
 import io
 import lzma
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 from unittest import mock
 
 import fixtures
+from test_filenames import LINES
 from gametransfer import boot, convert, detect, filenames, macapp, pipeline, saves
 from gametransfer.engines import rpgmaker_2k as rm
 from gametransfer.language import translate
@@ -58,10 +60,11 @@ def file(header, content):
 
 
 def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_page="cp1252",
-         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ", shown=(), said=()):
+         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ", shown=(), said=(),
+         music=None):
     """A game's folder. names: what its database calls the title picture, the system picture, the chipset of its only
     map, and one that no map uses; have: those of them that are there as files, or "all"; shown: pictures that only an
-    event on the map names; said: what people say there."""
+    event on the map names; said: what people say there; music: what the list of maps names for the only one."""
     folder.mkdir(parents=True)
     raw = [name.encode(code_page) for name in names]
     system = {0x11: raw[0], 0x13: raw[1], 0x16: number(1), 0x17: number(1), 0x1F: group({1: b"(OFF)"})}
@@ -70,7 +73,12 @@ def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_pa
     (folder / "RPG_RT.ldb").write_bytes(file("LcfDataBase", group({
         0x0B: many([{0x01: b"Anna"}]), 0x14: many([{0x01: b"a", 0x02: raw[2]}, {0x01: b"b", 0x02: raw[3]}]),
         0x15: group({k: v.encode(code_page) for k, v in (terms or {0x72: "New Game"}).items()}), 0x16: group(system)})))
-    places = number(2) + number(0) + group({0x01: b"Top"}) + number(1) + group({0x01: b"First", 0x04: number(1)})
+    first = {0x01: b"First", 0x04: number(1)}
+    if music:
+        first.update({0x0B: number(2), 0x0C: group({1: music.encode(code_page)})})
+        (folder / "Music").mkdir()
+        (folder / "Music" / f"{music}.mid").write_bytes(b"MThd")
+    places = number(2) + number(0) + group({0x01: b"Top"}) + number(1) + group(first)
     start = group({0x01: number(1), 0x02: number(5), 0x03: number(5)})
     (folder / "RPG_RT.lmt").write_bytes(file("LcfMapTree", places + bytes([2, 0, 1, 1]) + start))
     shows = b"".join(number(11110) + b"\0" + number(len(raw)) + raw + number(14) + bytes(14)
@@ -101,6 +109,7 @@ def numbers(raw):
     return "".join("\\\\" if b == 92 else chr(b) if b < 127 else f"\\{b:03o}" for b in raw)
 
 
+@functools.lru_cache(None)
 def picture(width, height):
     """A PNG with a palette, as these games have them, in many colours."""
     def chunk(kind, data):
@@ -356,15 +365,17 @@ class RecognisingTests(Base):
 class FileNameTests(Base):
     """File names that a program for unpacking has read in the wrong code page."""
 
-    def check(self, change, garbled=True, names=NAMES, code_page="cp932", terms=JAPANESE, **more):
-        """change: what became of a file's name. Is the game recognised, and are the names right again in the app?"""
+    def check(self, change, garbled=True, names=NAMES, code_page="cp932", terms=JAPANESE, zipped=None, **more):
+        """change: what became of a file's name. Is the game recognised, and are the names right again in the app?
+        zipped: the code page of the names in the archive, if it isn't the one of the game's data"""
         folder = self.make(f"game {len(list(self.tmp.iterdir()))}", names=names, have="all", code_page=code_page,
                            terms=terms, **more)
         right = self.files(folder)
-        for path in list(folder.rglob("*.png")):
+        for path in [*folder.rglob("*.png"), *folder.rglob("*.mid")]:
             path.rename(path.parent / change(path.name))
         before, game = self.files(folder), self.look(folder)
-        self.assertEqual((game.facts["code_page"], game.facts["encoding"]), (code_page, rm.CODE_PAGES[code_page]))
+        self.assertEqual((game.facts["code_page"], game.facts["encoding"]),
+                         (zipped or code_page, rm.CODE_PAGES[code_page]))
         self.assertEqual((game.facts["names_garbled"], game.facts["missing"]), (garbled, []), before)
         self.assertEqual("names" in self.needs(game), garbled)
         copy = self.tmp / f"copy of {folder.name}"
@@ -441,8 +452,79 @@ class FileNameTests(Base):
         self.check(lambda name: name, garbled=False, names=("a", "b", "c", "d"), shown=shown)
         self.check(lambda name: name.encode("cp932").decode("mac_roman"), names=("a", "b", "c", "d"), shown=shown)
 
-    def test_finder_on_a_japanese_mac(self):
+    def test_finder_on_a_mac_in_the_game_s_language(self):
         self.check(lambda name: name.replace("～", "〜").replace("―", "—"))
+        for names, code_page, terms in ((("标题…", "系统", "雨夜～", "世界"), "gbk", CHINESE),
+                                        (("標題…", "系統", "開場", "武器"), "cp950", TAIWANESE)):
+            self.check(lambda name: name.replace("…", "⋯").replace("～", "〜"), names=names, code_page=code_page,
+                       terms=terms)
+
+    def test_zipped_by_windows_in_europe(self):
+        """There it writes the names in DOS's code page, which isn't the one of the game's data."""
+        for dos, code_page, names in (("cp850", "cp1252", ("Höhle", "Mädchen", "Tür", "Öl")),
+                                      ("cp852", "cp1250", ("wieża", "łąka", "noc", "góra")),
+                                      ("cp866", "cp1251", ("Пещера", "Лес", "Дом", "Ящик"))):
+            for read_as in ("mac_roman", dos):
+                self.check(lambda name: name.encode(dos).decode(read_as), read_as != dos, names=names,
+                           code_page=code_page, zipped=dos if read_as != dos else None, terms=None,
+                           said=LINES.get(code_page, ("Кто здесь?", "Никого не видно.", "Дверь заперта.")))
+
+    def test_letters_that_several_code_pages_have(self):
+        """The bytes of á and ö are the same in several. The texts tell which one it is."""
+        for code_page, names in (("cp1250", ("góra", "król", "a", "b")), ("cp1254", ("köy", "gökyüzü", "a", "b")),
+                                 ("cp1252", ("Höhle", "Öl", "a", "b"))):
+            self.check(lambda name: name, garbled=False, names=names, code_page=code_page, terms=None,
+                       said=LINES[code_page])
+        self.assertEqual(rm.CODE_PAGES["cp1254"], "ibm-5350_P100-1998")
+
+    def test_names_with_a_backslash(self):
+        """The second byte of ソ, 表, 能 and 予 is one. That doesn't make a folder of what is before it."""
+        folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
+        for name in ("操作表.txt", "ソフト.txt", "能力.txt", "予告.txt"):
+            (folder / name.encode("cp932").decode("mac_roman")).write_text("")
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / path.name.encode("cp932").decode("mac_roman"))
+        self.assertEqual(sum("\\" in path.name for path in folder.iterdir()), 4)
+        self.assertTrue(detect.identify(folder)[0].facts["names_garbled"])
+        for name in ("Picture\\a.png", "Picture\\b.png", "Sound\\c.wav"):  # these do
+            (folder / name).write_text("")
+        with self.assertRaisesRegex(InputError, "aren't in their folders"):
+            detect.identify(folder)
+
+    def test_music_that_only_the_list_of_maps_names(self):
+        self.check(lambda name: name.encode("cp932").decode("mac_roman"), names=("a", "b", "c", "d"), music="町のテーマ")
+
+    def test_a_translated_game_whose_files_have_their_first_names(self):
+        """With English texts the player looks for what they are on an English PC, control characters and all."""
+        first = ("森の塔", "主人公～1", "基本", "タイトル")
+        names = [name.encode("cp932").decode("latin-1") for name in first]
+        said = [line.encode("cp1252").decode("latin-1") for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
+        folder = self.make(names=names, have="all", code_page="latin-1", said=said)
+        for wrong, right in zip(names, first):
+            path = next(folder.rglob(f"{wrong}.png"))
+            path.rename(path.parent / f"{right}.png")
+        game = self.look(folder)
+        self.assertEqual((game.facts["encoding"], game.facts["missing"], game.facts["names_left"]),
+                         (rm.CODE_PAGES["cp1252"], [], []))
+        self.assertIn("The game was translated", self.needs(game)["names"].summary)
+        rm._copy(game, self.tmp / "copy")
+        self.assertEqual({Path(name).stem for name in self.files(self.tmp / "copy") if name.endswith(".png")},
+                         {"\x90X‚Ì“ƒ", "Žå\x90lŒö\x81`1", "Šî–{", "ƒ^ƒCƒgƒ‹"})
+
+    def test_the_code_page_that_the_game_names_itself(self):
+        folder = self.make(names=NAMES, have="all", code_page="cp932")
+        with open(folder / "RPG_RT.ini", "ab") as file:
+            file.write(b"[EasyRPG]\r\nEncoding=932\r\n")
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / path.name.encode("cp932").decode("mac_roman"))
+        game = self.look(folder)
+        self.assertEqual((game.facts["code_page"], game.facts["encoding"], game.facts["missing"]), ("cp932", None, []))
+
+    def test_names_that_nobody_can_put_right(self):
+        folder = self.make(names=NAMES, have="all", code_page="cp932", terms=JAPANESE)
+        (folder / "Title" / "タイトル.png").rename(folder / "Title" / r"\377\376.png")
+        need = self.needs(self.look(folder))["names"]
+        self.assertEqual((need.status, need.files), ("warning", [r"\377\376"]))
 
     def test_unpacked_on_a_chinese_pc(self):
         def on_that_pc(name):
@@ -835,6 +917,23 @@ class RealPlayerTests(Base):
         log = next((self.tmp / "out").glob("*-test-mode/boot-test/console.txt")).read_text(encoding="utf-8")
         self.assertIn("Loading game 夢の～ゲーム", log)
         self.assertNotIn("Image not found", log)
+
+    def test_names_in_a_translated_game(self):
+        """It finds pictures whose names have control characters: those that a Western PC makes of Japanese ones."""
+        said = [line.encode("cp1252").decode("latin-1") for line in ("Who’s there?", "I don’t know…", "“Hello, Anna.”") * 4]
+        first = ("森の塔", "主人公～1", "基本", "タイトル")
+        folder = self.make(names=[name.encode("cp932").decode("latin-1") for name in first], have="all",
+                           code_page="latin-1", said=said, exe=None)
+        for path in list(folder.rglob("*.png")):
+            path.rename(path.parent / path.name.encode("latin-1").decode("cp932"))
+        (self.tmp / "data").mkdir()
+        (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
+        events = []
+        convert.convert(folder, self.tmp / "out", test="quiet", emit=events.append)
+        self.assertEqual((events[-1]["result"], events[-1]["evidence"]), ("built", "boot-tested"), events[-1])
+        log = next((self.tmp / "out").glob("*-test-mode/boot-test/console.txt")).read_text(encoding="utf-8")
+        self.assertIn("--encoding ibm-5348_P100-1997", log)
+        self.assertNotRegex(log, "Image not found|Cannot find: (Title|System)")
 
 
 if __name__ == "__main__":

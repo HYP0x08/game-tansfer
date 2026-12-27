@@ -208,7 +208,8 @@ class RecogniseTests(Games):
                                         ("纸船", "gbk", "J"), ("学校", "gbk", "J"), ("學校", "cp950", "J"),
                                         ("안개 등대", "cp949", ""), ("찔레꽃", "cp949", "K"),
                                         ("A Canção", "cp1252", "E"), ("Süße Nüsse", "cp1252", ""),
-                                        ("Синий маяк", "cp1251", "E"), ("Тень", "cp1251", "")):
+                                        ("Синий маяк", "cp1251", "E"), ("Тень", "cp1251", ""),
+                                        ("Cień księżyca", "cp1250", ""), ("Küçük ışık", "cp1254", "")):
             text = ini(1, title).replace("104E", "104" + letter)
             path = self.game(1, f"{title} {encoding}", text.encode(encoding))
             self.assertEqual(self.identify(path).title, title, encoding)
@@ -510,6 +511,13 @@ class BuildTests(Games):
             "Audio/BGM/カモメ.mid", "Graphics/Pictures/霧.png", "Data/Map001.rvdata2", "Data/Scripts.rvdata2", "mkxp.json",
             "灯台守.ini"})
         self.assertEqual(self.contents(folder), before)
+
+    def test_data_that_cant_be_read(self):
+        """A picture whose name has more than a to z makes the converter read the data. The game is still recognised."""
+        folder = self.garbled("game", change=str)
+        (folder / "Data/Map002.rvdata2").write_bytes(dump(["霧"]))
+        (folder / "Data/Map002.rvdata2").chmod(0)
+        self.assertEqual(self.identify(folder).engine_name, "RPG Maker VX Ace")
 
     def test_garbled_names_in_an_encrypted_game(self):
         """There is nothing to compare them with. These are too few to be sure, so the app has both names."""

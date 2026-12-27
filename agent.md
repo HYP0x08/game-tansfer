@@ -105,11 +105,24 @@ More in `docs/file-names.md`.
 - **An encrypted game has nothing to compare with.** When the names alone aren't enough, give the files both names. A
   clone takes no space, and a wrong name that nobody asks for does no harm.
 - **On a Mac in Chinese the garbled names are plain ASCII**: `\203^\203C`. A rule that looks for odd letters misses them.
+- **A Mac in the game's own language garbles names, too.** Apple's code pages for East Asia aren't the ones of Windows:
+  ～ becomes 〜, … becomes ⋯, and 戦 in a Chinese archive becomes numbers. One such name stops a game. Test with
+  `__CF_USER_TEXT_ENCODING` for the game's own country, not only for others.
+- **When several explanations fit, the one that changes least has to win.** Names of numbers fit every pair of code
+  pages. The first one in the list was taken, and seven right names of the same game became nonsense.
+- **`unicodedata.normalize("NFC", name)` destroys names.** Korea's code page has 268 Chinese characters twice, and NFC
+  makes one of the two. macOS keeps them apart. Use `filenames.composed()`.
+- **Python's code pages aren't Windows' either**: no private characters (U+E000 and up) in cp932 beyond F9 and none in
+  cp949, an error where Windows has a control character, and one of two for the characters that cp932 has twice.
+- **Signs say nothing about a language**: ① Ⅱ ♥ ² and emoji are in names everywhere. Counted as "no word", they made
+  intact Japanese music (`ボス①.ogg`) Chinese.
+- **Windows packs names in MS-DOS's code page in Europe** (850, 852, 866), while the game's data is in the one of Windows.
 - **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
 - **The same bytes are a title in several languages.** The letter in the library's name (`RGSS104J.dll`) is no proof:
   most Chinese games for RPG Maker XP were made with the Japanese one. Everyday characters tell the languages apart,
   and better still the letters in the game's own texts.
-- **Korean looks like everyday Chinese**: the same bytes. Only a list of common syllables tells them apart.
+- **Korean looks like everyday Chinese**: the same bytes, in texts and in garbled file names. Only a list of common
+  syllables tells them apart, and does it very well: two names are enough.
 - **Dots and quotes don't tell the language.** `……` and `「` have the same bytes in the Chinese and the Korean code page,
   and in Russian texts dashes and quotes aren't letters. Counting them made most Korean and Russian dialogues Chinese.
 - **Test such rules with thousands of real words and sentences in every language**, also those that are fine as they

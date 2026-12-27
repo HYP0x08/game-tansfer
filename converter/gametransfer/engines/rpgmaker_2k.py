@@ -19,7 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from .. import filenames, macapp, macho, saves as save_folders
-from ..filenames import EAST_ASIA, GARBLED, PAIR, likely_code_page, lossy, plain, right_name
+from ..filenames import DOS, EAST_ASIA, EUROPE, GARBLED, PAIR, decoded, likely_code_page, lossy, plain, right_name
 from ..language import translate
 from ..model import (Action, BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError,
                      reason)
@@ -57,7 +57,10 @@ DYNRPG = {"dyntextplugin", "kazeparticles", "particleeffects", "dynparams", "gam
 
 # Code pages of Windows: Python's name (filenames.CODE_PAGES) and the player's
 CODE_PAGES = {"cp932": "ibm-943_P15A-2003", "gbk": "windows-936-2000", "cp950": "Big5", "cp949": "windows-949-2000",
-              "cp1252": "ibm-5348_P100-1997", "cp1250": "ibm-5346_P100-1998", "cp1251": "ibm-5347_P100-1998"}
+              "cp1252": "ibm-5348_P100-1997", "cp1250": "ibm-5346_P100-1998", "cp1251": "ibm-5347_P100-1998",
+              "cp1254": "ibm-5350_P100-1998"}
+TOLD = {b"932": "cp932", b"936": "gbk", b"950": "cp950", b"949": "cp949", b"1252": "cp1252", b"1250": "cp1250",
+        b"1251": "cp1251", b"1254": "cp1254"}  # what RPG_RT.ini may say, for the player
 
 SETTINGS = """[Video]
 Fullscreen=0
@@ -239,25 +242,46 @@ def _spoken(events):
             yield text
 
 
-def _code_page(said, files, texts, names):
-    """(code page of the game or None, the one its file names were read in, whether it is proven: by files, or by
-    enough of the game's texts).
+def _code_page(said, files, texts, names, told):
+    """(code page of the game's texts or None, whether that is proven: by files, or by enough texts; the one that the
+    file names were in, the one they were read in). told: the code page that RPG_RT.ini names, if it does.
 
     Old archives have file names as bytes, and don't say in which code page. The same bytes are in the game's data. So
     the code page in which a file's name gives these bytes is the one in which the unpacking program read them; when the
     game's texts are in another one, the names are garbled."""
     by_texts, count = likely_code_page(texts), len(PAIR.findall(b" ".join(texts)))
-    some = by_texts and count >= 10
-    likely = by_texts if some else likely_code_page([*texts, *(name for _folder, name in names)])
-    wanted = {form.lower() for text in said for form in (text, lossy(text))}
-    hits = {codec: sum(any(raw.lower() in wanted for raw in filenames.as_bytes(name, codec)) for name in files)
-            for codec in sorted([*CODE_PAGES, *GARBLED], key=lambda codec: codec != likely)}
-    best = max(hits, key=hits.get)
-    if not hits[best]:
-        return likely, likely, count >= SURE and by_texts in EAST_ASIA
-    if best in GARBLED or some or likely == "cp932":  # the one that can't be taken for another
-        return likely or "cp1252", best, True
-    return best, best, True
+    europe, clear = filenames.european(texts)
+    # What people say counts more than the names of files: a translated game may still have the first ones
+    known = told or (by_texts if count >= 10 else None)
+    if not known and (clear or filenames.mostly_western(texts)):
+        known = europe or "cp1252"
+    likely = known or likely_code_page([*texts, *(name for _folder, name in names)])
+    order = sorted((*CODE_PAGES, *GARBLED), key=lambda codec: codec != (likely or europe))
+    read = {codec: [filenames.as_bytes(name, codec) for name in files] for codec in order}
+
+    def best(texts):
+        """(how many names are among these texts, the code page in which most are)"""
+        wanted = {form.lower() for text in texts for form in (text, lossy(text))}
+        hits = {codec: sum(any(raw.lower() in wanted for raw in raws) for raws in read[codec]) for codec in order}
+        found = max(order, key=hits.get)
+        # Names like Höhle are the same in several code pages of Europe. Then it depends on the texts.
+        same = [codec for codec in EUROPE if hits[codec] == hits[found]]
+        return hits[found], found, found not in same or same == [found] or clear or not europe
+    hits, read_as, proven = best(said)
+    if hits and likely and (read_as in GARBLED or known or likely == "cp932"):  # the one that can't be taken for another
+        return likely, proven or read_as != likely, likely, read_as
+    if hits and read_as in GARBLED:
+        return europe or "cp1252", True, europe or "cp1252", read_as
+    if hits:
+        return read_as, proven, read_as, read_as
+    # Windows itself writes names in DOS's code page into a .zip in Europe, so the bytes aren't those in the data.
+    found = [(*best({decoded(text, codec).encode(dos, "replace") for text in said})[:2], dos)
+             for dos, codec in sorted(DOS.items(), key=lambda one: one[1] != europe) if likely in (None, codec)]
+    hits, read_as, dos = max(found, key=lambda one: one[0], default=(0, None, None))
+    if hits:
+        return DOS[dos], True, dos, read_as
+    codec = likely or (europe if clear else None)
+    return codec, clear and codec == europe or count >= SURE and by_texts in EAST_ASIA, codec, codec
 
 
 # ---- recognising -----------------------------------------------------------------------------------------------------
@@ -325,18 +349,25 @@ def _look_into(game, db, places, first, setup, maps):
         said |= _texts(one.get(0x51, b"")) if odd else set()
         talk += _spoken(one.get(0x51, b"")) if len(talk) < ENOUGH else ()
     names = _names(db, places, heads, maker)
+    said |= {name for _folder, name in names} if odd else set()  # the list of maps names music, too
 
     title = setup.get("gametitle", b"")
     texts = [title, *(one.get(0x01, b"") for one in people), *(terms.get(n, b"") for n in range(0x6E, 0x9A)), *talk]
-    codec, read_as, proven = _code_page(said, odd, texts, names)
-    facts = game.facts = {"maker": maker, "code_page": codec, "encoding": CODE_PAGES[codec] if proven else None,
+    codec, proven, packed, read_as = _code_page(said, odd, texts, names, TOLD.get(setup.get("encoding")))
+    proven = proven and "encoding" not in setup  # the player reads it there itself
+    facts = game.facts = {"maker": maker, "code_page": packed, "encoding": CODE_PAGES[codec] if proven else None,
                           "names_read_as": read_as, "settled": {}, "maps": len(gone.union(maps)),
                           "maps_gone": [f"Map{number:04}.lmu" for number in sorted(gone)]}
+    if packed != codec:  # as they are in the archive
+        said = {decoded(text, codec).encode(packed, "replace") for text in said}
     facts["settled"] = filenames.settle(said, odd, facts) if codec else {}
     own = game.exe.stem if game.exe and game.exe.stem.lower() != "rpg_rt" else game.folder.name
     game.title = filenames.title(title, codec or likely_code_page([title])) or right_name(own, facts)
     names_right = {place: {name: right_name(name, facts) for name in stems} for place, stems in files.items()}
     facts["names_garbled"] = any(old != new for stems in names_right.values() for old, new in stems.items())
+    facts["names_left"] = filenames.left(odd, facts)
+    # A game from Japan with English texts, and files whose names are still right: it would look for Šî–{.png now
+    facts["translated"] = facts["names_garbled"] and packed != read_as and filenames.language(odd) == read_as
     facts.update(_missing(db, system, heads, names, codec or "cp1252", setup.get("fullpackageflag") == b"1",
                           {place: set(map(plain, stems.values())) for place, stems in names_right.items()}))
     if first in gone:
@@ -347,8 +378,8 @@ def _look_into(game, db, places, first, setup, maps):
 def _missing(db, system, heads, names, codec, says_complete, have):
     """The files that the game names and doesn't have, those that it surely uses first."""
     def shown(entry):
-        return f"{entry[0]}/{entry[1].decode(codec, 'replace')}"
-    missing = {(place, name) for place, name in names if not _has(have, place, name.decode(codec, "replace"))}
+        return f"{entry[0]}/{decoded(entry[1], codec)}"
+    missing = {(place, name) for place, name in names if not _has(have, place, decoded(name, codec))}
     chipsets = {chipset[0]: chipset.get(0x02) for chipset in _list(db.get(0x14))}
     used = {("ChipSet", chipsets.get(_number(head.get(0x01, b"\1"))[0])) for head in heads}
     used |= {(place, system.get(n)) for place, n in (("System", 0x13), ("Title", 0x11))}
