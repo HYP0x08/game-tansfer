@@ -120,6 +120,9 @@ when they are there.
 ## Limits
 
 - Settings in `~/Library/Preferences/*.plist` (Unity's PlayerPrefs) can't be linked.
+- Whoever deletes **all** saves that were copied from the Windows game gets them again with the next `play` or
+  conversion, also when settings are left. It is noted that they were copied (`Saves/.left-behind.json`), but that isn't
+  used here: somebody who empties the folder to start again with the saves from Windows would get none, without a word.
 - The link is per user and per Mac. On another Mac, choose the folder again there: the saves in it are picked up.
 - Two Macs playing at the same time from one synced folder overwrite each other's saves, as with any synced file.
 - Two different games with the same title have the same save folder, wherever it is. (Godot does the same with a game's
