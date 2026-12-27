@@ -260,7 +260,11 @@ make_up() {
   print "not really a program" > $ace/Game.exe
 }
 
+# The standalone app takes these helper programs of the Unity part along. In a fresh checkout nobody has built them yet.
+helpers=($repo/engines/unity/tools/{hlslcc/build/hlslcc_cli,metalcheck/metalcheck,launcher/gameport-launcher,soundloops/soundloops}(N*))
+
 standalone_tests() {
+  (( ${#helpers} == 4 )) || return
   make_up
   keep build-without-mkxpz env GAMETRANSFER_BUILD_DIR=$work/without GAMETRANSFER_DATA_DIR=$work/empty zsh $app/build_app.sh --bundle &
   keep build-half-mkxpz env GAMETRANSFER_BUILD_DIR=$work/half GAMETRANSFER_DATA_DIR=$work/half zsh $app/build_app.sh --bundle &
@@ -402,11 +406,15 @@ expect real-not-a-program 2 '+result   failed' '+Stub Game.exe is not a Windows 
 expect real-play 2 '+result   failed' '+Stub Game.exe is not a Windows program, or it is damaged.'
 
 # ---- The standalone app ------------------------------------------------------------------------------------------------------------------
-expect build-standalone 0 '-Note: mkxp-z'
-expect build-without-mkxpz 0 "+Note: mkxp-z isn't built"
-check standalone-without-mkxpz test ! -e $work/without/GameTransfer.app/Contents/Resources/runtimes
-expect build-half-mkxpz 1 "+mkxp-z isn't complete, BUILD.txt is missing"
-if [[ $(cat $work/build-standalone.code) == 0 ]]; then
+if (( ${#helpers} == 4 )); then
+  expect build-standalone 0 '-Note: mkxp-z'
+  expect build-without-mkxpz 0 "+Note: mkxp-z isn't built"
+  check standalone-without-mkxpz test ! -e $work/without/GameTransfer.app/Contents/Resources/runtimes
+  expect build-half-mkxpz 1 "+mkxp-z isn't complete, BUILD.txt is missing"
+else
+  print "SKIP everything about the standalone app (it needs the helper programs of the Unity part: zsh engines/unity/setup.sh)"
+fi
+if [[ $(cat $work/build-standalone.code 2> /dev/null) == 0 ]]; then
   standalone=$work/standalone/GameTransfer.app
   moved="$work/Some Folder/GameTransfer.app"
   no_outside_paths() {  # nothing in the app names this checkout or the home folder it was built in
@@ -494,7 +502,8 @@ if [[ -n ${GAMETRANSFER_TEST_GAME:-} ]]; then
   # it is what happened to the saves, when --saves was given.
   expect real-game 0 '+result   built' '+app      ' '+check    boot skipped' '+  - Recognised the game: ' "+saves    $work/saves-real/" \
     '+The game now keeps its saves in' '-Saves are kept in'
-  expect standalone-game 0 '+result   built' '+app      ' '+check    boot skipped' "+saves    $home-game/Library/" '-Saves are kept in'
+  (( ${#helpers} == 4 )) && expect standalone-game 0 '+result   built' '+app      ' '+check    boot skipped' \
+    "+saves    $home-game/Library/" '-Saves are kept in'
 else
   print "SKIP real-game, standalone-game (no Windows game here; name one with GAMETRANSFER_TEST_GAME=<game>)"
 fi

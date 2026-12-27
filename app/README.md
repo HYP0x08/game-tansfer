@@ -81,6 +81,8 @@ zsh app/tests/test_build_dmg.sh   # the dmg script, about a minute
 GAMETRANSFER_TEST_GAME=<Windows game> zsh app/tests/run_tests.sh   # also converts that game with both kinds of app
 ```
 
+Without the helper programs of the Unity part (`zsh engines/unity/setup.sh`) the tests of the standalone app are skipped.
+
 **Tests show no window and play no sound**, not even for a second: somebody is working on this Mac. Both scripts keep to
 that. What can't be tested this way (the app's real window, a test start, a running game) is only done after asking the
 user. Until then it counts as not tested.
