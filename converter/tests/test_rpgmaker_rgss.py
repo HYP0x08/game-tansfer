@@ -722,7 +722,8 @@ FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.tx
          "System/note.txt": b"note", "System/cut.txt": b"cut it", "System/a.rb": b"$loaded = ['a']",
          "System/b.rb": b"$loaded << 'b'", "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old",
          "Data/Test.rvdata2": dump(5), "Data/quest.txt": b"name=Slime\r\nitem=1\r\n",
-         "Data/quest.dat": b"name=Slime\r\nitem=1\r\n", "Data/packed.gz": gzip.compress(b"packed")}
+         "Data/quest.dat": b"name=Slime\r\nitem=1\r\n", "Data/packed.txt": b"a\rb\r\nc", "Data/wide.txt": b"a\0\r\n\0",
+         "Data/packed.gz": gzip.compress(b"packed")}
 CHECK = r'''
 def check(name)
   result = begin
@@ -769,6 +770,15 @@ check("bytes, and files that aren't texts, stay as they are") do
    File.read(QUEST, :mode => "rb"), File.open(QUEST, "r+") { |f| f.read }, File.read("Data/quest.dat"),
    File.open(QUEST, "r", :universal_newline => false) { |f| f.read }, File.open(QUEST, :newline => :lf) { |f| f.read },
    File.open("Data/quest.dat").read].all? { |found| found.b == OURS[QUEST] }
+end
+check("data in files that are named like texts") do
+  ["\x04\b{\x06:\vvolumei\r", "a\rb\r\nc", "a\r\nb", "\r\0\n\0", (0..255).to_a.pack("C*")].all? do |data|
+    data = data.dup.force_encoding("UTF-8")  # the engine's Ruby refuses to write other bytes without "b"
+    File.open("volume.ini", "w") { |f| f.write(data) }
+    File.write("volume.cfg", data)
+    [File.open("volume.ini", "r") { |f| f.read }, File.open("volume.ini").read, File.read("volume.cfg"),
+     IO.readlines("volume.cfg").join].all? { |found| found.b == data.b }
+  end && %w[Data/packed.txt Data/wide.txt].all? { |n| File.read(n).b == OURS[n] }
 end
 check("adding to the game's file") do
   File.open("Texts/log.txt", "a") { |f| f.puts("two") }
@@ -887,7 +897,7 @@ check("a file somewhere else") { File.write(HOME + "/other.txt", "o"); System::F
 check("chdir") do
   Dir.chdir("Graphics") { File.write("c.txt", "c"); File.exist?("Pictures/back.png") } && SAVED["Graphics/c.txt"]
 end
-check("copy_stream") { IO.copy_stream("Game.ini", "copy.ini"); File.read("copy.ini") == File.read("Game.ini") }
+check("copy_stream") { IO.copy_stream("Game.ini", "copy.ini"); File.binread("copy.ini") == File.binread("Game.ini") }
 check("scripts in files") { load("System/a.rb"); require("./System/b.rb"); $loaded == %w[a b] }
 check("a picture that the game wrote") do
   IO.copy_stream("Graphics/Pictures/back.png", "Graphics/shot.png")
@@ -973,7 +983,7 @@ end
 check("writing it") do
   WRITE.call(["Opt", "Vol", "80", "./Game.ini"]) == 1 && WRITE.call(["Opt", "Vol", "90", "./Game.ini"]) == 1 &&
     WRITE.call(["Game", "New", "1", "./Game.ini"]) == 1 && NUMBER.call(["Opt", "Vol", 5, "./Game.ini"]) == 90 &&
-    File.binread("Game.ini") == OURS["Game.ini"] + "New=1\r\n[Opt]\r\nVol=90\r\n" && SAVED["Game.ini"]
+    File.read("Game.ini").b == OURS["Game.ini"].gsub("\r\n", "\n") + "New=1\n[Opt]\nVol=90\n" && SAVED["Game.ini"]
 end
 check("odd arguments") do
   setting(0, 0, "x") == "x" && READ.call(["Game", "Title", 0, 0, 0, nil]) == 0 && WRITE.call([nil, 0, 0, nil]) == 0 &&

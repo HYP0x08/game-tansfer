@@ -198,8 +198,18 @@ work, and gets the points through mkxp-z's `Bitmap#raw_data`. Windows has the lo
 alpha; mkxp-z the highest line first and red, green, blue, alpha. So pictures in saves from Windows are right, too.
 
 **Lines of texts.** On Windows, Ruby gives `\n` for the `\r\n` in a file that was opened without `b`. So a game may cut
-its own quests or settings with `split("\n")`. `lines()` in `saves.rb` does the same, but only for reading (`r`) and for
-names like `.txt`, `.ini`, `.csv`: other files hold data, and a game that forgot the `b` there must still get all bytes.
+its own quests or settings with `split("\n")`. `lines()` in `saves.rb` does the same, but only
+
+- for reading (`r`) and for names like `.txt`, `.ini`, `.csv`. Other files hold data, and a game that forgot the `b` there
+  must still get all bytes;
+- for files that came with the game. What a game writes isn't changed here, so it has to come back unchanged, too: some
+  keep `Marshal.dump` or encrypted text in an `.ini`. That includes a text of the game that it has added to or copied: it
+  is in the save folder then and keeps its `\r\n`;
+- for files without a zero byte and without a `\r` that stands alone. Ruby's `:textmode` turns that one into `\n` as well.
+  So a text in UTF-16 keeps its `\r\n`.
+
+`WritePrivateProfileString` writes `\n`, so that a game that also reads its settings file with `File` finds the same lines
+as on Windows.
 
 **Old Ruby.** XP and VX had Ruby 1.8, which allowed `when 1: ...` and `if x: ...`. Today that is a syntax error, and one
 such line stops the whole game. Scripts that don't compile get `then` instead, if they compile with it
@@ -283,6 +293,8 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 
 **Running**
 
+- **Ruby's `:textmode` isn't what Windows does**: it makes `\n` of a single `\r`, too. `Marshal` writes the number 8 as
+  that byte, so a volume of 8 that a game kept in an `.ini` came back as 5. See "Lines of texts".
 - **Texts from `ENV` have no encoding in the engine's Ruby.** Joined with others they stop the game
   (`Encoding::CompatibilityError`) as soon as both have letters outside ASCII: so every game with a Japanese or Chinese
   title that keeps its files in `%APPDATA%`. Our tests with ordinary Ruby had passed. The same tests in the engine found

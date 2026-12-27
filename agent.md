@@ -80,6 +80,8 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   `prepend` ("stack level too deep"). Nearly all extend `Graphics.update`, so good games failed the test start.
 - **Ruby on Windows does more than Ruby on a Mac**, and games rely on it: `\r\n` in a text is read as `\n`,
   `ENV["AppData"]` is found in any case, `FindWindow` means `FindWindowA`. A missing `ENV` text stops the game.
+- **Change what a game reads only when it didn't write it.** Reading `\r\n` as `\n` also changed settings that a game had
+  written with `Marshal`: volume 8 became 5. Try such a change with every byte from 0 to 255, written and read again.
 
 ## RPG Maker 2000 and 2003
 

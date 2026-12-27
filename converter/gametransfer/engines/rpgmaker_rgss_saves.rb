@@ -30,6 +30,7 @@ module GameTransfer
   READ, WRITE, OPEN = IO.method(:binread), IO.method(:binwrite), Dir.method(:new)
 
   @gone = {}         # files of the game that aren't there any more, as far as the game knows
+  @windows_text = {} # {path of a text of the game: whether its lines end with "\r\n"}
   @media_written = false
   (SETTINGS["hidden"] || []).each { |name| @gone[name.downcase] = true }  # saves: Game Transfer has copied them
 
@@ -139,10 +140,21 @@ module GameTransfer
     end
 
     # On Windows the lines of a file end with "\n" for a program that opens it without "b", although the file has
-    # "\r\n". Here that is done for texts only: in any other file it would change data.
+    # "\r\n". Here that is done for texts that came with the game: in any other file it would change data. What the game
+    # wrote itself has to come back as it is, because nothing was changed when it was written.
     def lines(path, mode, options)
       plain = ["", "r"].include?(mode.to_s[/\A[^:]*/]) && String === path && path =~ TEXTS
-      plain && !options.key?(:binmode) && !options.key?(:textmode) ? options.merge(:textmode => true) : options
+      return options if !plain || options.key?(:binmode) || options.key?(:textmode)
+      path.start_with?(GAME + "/") && windows_text?(path) ? options.merge(:textmode => true) : options
+    end
+
+    # Ruby's :textmode makes a "\n" of a single "\r", too. A file that has one is data, and so is one with a zero byte.
+    def windows_text?(path)
+      return @windows_text[path] if @windows_text.key?(path)
+      data = READ.call(path)
+      @windows_text[path] = data.include?("\r\n") && !data.include?("\0") && data !~ /\r(?!\n)/n
+    rescue SystemCallError  # the game gets the error when it opens the file
+      false
     end
 
     # A folder to go into: made in the save folder when only the game has it.

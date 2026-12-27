@@ -91,7 +91,8 @@ module Win32API_Impl
         elsif at
           lines.delete_at(at)
         end
-        File.binwrite(path(name), lines.join("\r\n".b) + "\r\n".b)
+        # Not "\r\n": a game that reads the file without "b" gets "\n" on Windows (lines() in saves.rb)
+        File.binwrite(path(name), lines.join("\n".b) + "\n".b)
       end
     end
 
