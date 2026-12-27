@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import detect
+from gametransfer import detect, language
 from gametransfer.engines import rpgmaker_mv, unity
 from gametransfer.model import Game, InputError, Source
 
@@ -165,12 +165,54 @@ class ProgramTests(Files):
         game, _ = detect.identify(hero)
         self.assertEqual((game.engine, game.title, game.whole_folder), ("unknown", "Hero", False))
         self.assertTrue(detect.identify(self.tmp)[0].whole_folder)
-        self.file("something.jar")
-        self.assertFalse(detect.identify(hero)[0].whole_folder)
+        self.file("Data.xp3")
+        game, _ = detect.identify(hero)
+        self.assertEqual((game.engine, game.whole_folder), ("kirikiri", False))
         self.file("data.win")
         self.assertTrue(detect.identify(hero)[0].whole_folder)
         self.file("Hero.exe", fixtures.exe(imports=["love.dll"]))
         self.assertEqual((detect.identify(hero)[0].engine, detect.identify(self.tmp)[0].engine), ("love", "gamemaker"))
+
+    def test_files_that_lie_about(self):
+        """In Downloads, for example. They say nothing about a chosen file, unless they have its name."""
+        def engine(name):
+            return detect.identify(self.tmp / name)[0].engine
+        for name in ("clip.swf", "mod.jar", "other.love", "photos.zip", "tax.pdf"):
+            self.file(name)
+        for name in ("Hero.exe", "Blocks.exe", "Balls.exe"):
+            self.file(name, fixtures.exe())
+        self.file("Blocks.JAR")
+        self.file("Balls.love")
+        self.assertEqual([engine(name) for name in ("Hero.exe", "Blocks.exe", "Balls.exe", "clip.swf", "mod.jar")],
+                         ["unknown", "java", "love", "flash", "java"])
+        with self.assertRaisesRegex(InputError, "^No Windows game was found here"):  # and nothing about photos.zip
+            detect.identify(self.tmp / "tax.pdf")
+        self.file("Unreal/Hero/Content/Paks/Hero.pak")
+        self.file("Unreal/Hero.exe", fixtures.exe())
+        self.assertEqual(engine("Unreal/Hero.exe"), "unreal")
+
+    def test_shortcuts(self):
+        """The answer is about the shortcut and not about what else lies there."""
+        self.file("data.win")
+        alias = b"book\0\0\0\0mark\0\0\0\0" + bytes(99)
+        for name, data in (("Hero.lnk", b"L\0\0\0"), ("Hero.URL", b"[InternetShortcut]"), ("Hero.exe", alias),
+                           ("Hero alias", alias)):
+            with self.assertRaisesRegex(InputError, f"^{name} only leads to the game. Choose the game's own .exe"):
+                detect.identify(self.file(name, data))
+
+    def test_advice_that_fits(self):
+        """"Choose its whole folder" is for somebody who has chosen a file."""
+        hero = self.file("Hero/Hero.exe", fixtures.exe(sections=[(".text", b"x" * 400_000)]))
+        for chosen in (hero, hero.parent):
+            said = detect.identify(chosen)[0].problems[0]
+            self.assertIn("wasn't recognised", said)
+            self.assertEqual("choose its whole folder" in said, chosen == hero)
+        whole = hero.read_bytes()
+        hero.write_bytes(whole[:20_000])  # the download broke off
+        for chosen in (hero, hero.parent):
+            self.assertRegex(detect.identify(chosen)[0].problems[0], r"^Hero.exe isn't complete, .* Download the game ag")
+        hero.write_bytes(whole[:-100])
+        self.assertIn("wasn't recognised", detect.identify(hero)[0].problems[0], "a size that was rounded up")
 
     def test_a_program_that_is_a_game_itself(self):
         """An engine whose files lie around a chosen program doesn't get it when all of the game is in that program."""
@@ -206,6 +248,14 @@ class FolderTests(Files):
             with self.assertRaisesRegex(InputError, answer):
                 detect.identify(self.tmp / name)
         self.assertIs(detect.identify(self.file("star.exe/Star_Data/data.unity3d").parents[1])[1], unity)
+
+    def test_a_folder_with_many_games(self):
+        for number in range(12):
+            self.unity(folder=f"{number:02}. A Game")
+        with self.assertRaisesRegex(InputError, r"game: 00\. A Game, .*, 04\. A Game and 7 more\. Choose one") as caught:
+            detect.identify(self.tmp)
+        self.assertRegex(language.translate(str(caught.exception), "zh-Hans"),
+                         r"^这个文件夹里有多个游戏：00\. A Game, .*, 04\. A Game，另外还有 7 个。请选择其中一个。$")
 
     def test_files_that_lost_their_folders(self):
         """An archive from Windows with "\\" between the names. Finder makes a file called "Star_Data\\app.info"."""

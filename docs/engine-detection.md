@@ -32,6 +32,9 @@ A chosen folder is the game. A chosen program may lie among other games, in Down
 - What the program itself is (an installer, a packed program) counts more than the files around it. In a chosen folder
   it is the other way round: `data.win` next to `setup.exe` is a GameMaker game.
 - In a chosen folder, uninstallers are left out as long as there are other programs.
+- A sign with any name (`*.xp3`) counts for a chosen file that is no program only when it is that file itself. A stray
+  `.jar`, `.swf` or `.love` in Downloads counts for a chosen program only when it has the program's name
+  (`detect._sign`). The advice about an archive, or to choose the whole folder, is only given where it fits.
 
 ## The app's name
 
@@ -59,6 +62,10 @@ incomplete").
 - **Archives** (`detect.ARCHIVES`: .zip, .rar, .7z, .lzh, parts like .001 and .z01, pictures of CDs, ...): "unpack it
   first". We don't unpack: names in Japanese or Chinese archives need the right code page, and The Unarchiver asks for
   it.
+- **Shortcuts** (`.lnk`, `.url`, and Finder's aliases, whose files begin with `book....mark` under any name) only lead to
+  the game: the user is asked for the .exe itself.
+- **Downloads that broke off**: when the .exe is much shorter than its own table of sections says, that is the answer, and
+  not that the engine is unknown.
 - **Archives that unpack themselves** (.exe) look like the game: "unpack it first", too. Known by what stands behind the
   program (7-Zip, RAR, LZH, CAB), by the resource `CABINET` (IExpress), or by a zip with an .exe in it. A zip without
   one may be the game's own data.

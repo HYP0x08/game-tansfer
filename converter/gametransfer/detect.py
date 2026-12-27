@@ -32,9 +32,12 @@ VERSION = re.compile(r"v(er(sion)?)?(?=[ ._]*\d)")
 ARCHIVES = {".zip", ".zipx", ".z01", ".rar", ".r00", ".7z", ".001", ".lzh", ".lha", ".cab", ".arj", ".ace", ".alz",
             ".egg", ".sit", ".sitx", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".xz", ".txz", ".zst",
             ".iso", ".mdf", ".mds", ".nrg", ".cue", ".ccd", ".img", ".dmg"}
+SHORTCUTS = {".lnk", ".url"}
+ALIAS = re.compile(rb"book\0\0\0\0mark\0\0\0\0")  # how the file of a Finder alias begins, whatever it is called
 ESCAPED = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a letter that is no text for it
 DEPTH = 3  # how many folders deep a game may be inside the chosen one
 MANY = 400  # how many folders are looked at on each of these levels
+STRAY = {"*.jar", "*.swf", "*.love"}  # files that lie about in Downloads: one belongs to a program with the same name
 
 
 def generic(name):
@@ -71,8 +74,8 @@ def identify(path):
     if not found and not source.is_file:  # an unpacked archive often has the game one or two folders deeper
         inner, complete = _inner(source.folder)
         if len(inner) > 1:
-            raise InputError("This folder has more than one game: " + ", ".join(
-                str(s.folder.relative_to(source.folder)) for s, _g, _b in inner[:5]) + ". Choose one of them.")
+            names = some([str(s.folder.relative_to(source.folder)) for s, _g, _b in inner], 5)
+            raise InputError(f"This folder has more than one game: {names}. Choose one of them.")
         found = inner[0][1:] if inner else None
     if not source.is_file or found and found[0].whole_folder or "\\" in source.path.name:
         _check_folders(*(found[0].folder, found[0].facts) if found else (source.folder, {}))
@@ -91,6 +94,12 @@ def identify(path):
     game.app_name = plain_name(game.app_name) if game.app_name else app_name(game)
     remember(game.title, game.app_name, game.folder, game.exe)
     return game, backend
+
+
+def some(names, most=3):
+    """The first of these names, for a message: "a, b, c and 7 more"."""
+    remember(*names[:most])
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
 
 
 def _check_folders(folder, facts):
@@ -204,6 +213,8 @@ UNPACKS_ITSELF = re.compile(rb"7z\xbc\xaf\x27\x1c|Rar!\x1a\x07|\A..-lh[0-9a-z]-|
 
 def recognise(source):
     """A Game that can't be converted (support "recognized"), with the plain reason in `problems`."""
+    if source.is_file and _is_shortcut(source.path):
+        raise InputError(f"{source.path.name} only leads to the game. Choose the game's own .exe file.")
     programs = [(p, _program(p)) for p in source.programs()[:20]]
     exe, looked = min(programs, key=lambda p: (not p[1], bool(_closed(*p))), default=(None, {}))
     title = looked.get("title") or (exe.stem if exe and not generic(exe.stem) else source.folder.name)
@@ -218,17 +229,17 @@ def recognise(source):
             return game(*closed)
         signs = sorted(SIGNS, key=lambda sign: sign[0] != looked.get("engine"))
     for engine, name, patterns, advice in signs:
-        pattern, hit = next(((p, hit) for p in patterns for hit in [_match(source.folder, p)] if hit), ("*", None))
+        pattern, hit = next(((p, hit) for p in patterns for hit in [_sign(source, p)] if hit), ("*", None))
         if hit is None and engine == looked.get("engine"):
             hit = exe
-        if hit is not None:  # a file with any name, like *.jar, may have nothing to do with a chosen program
+        if hit is not None:  # a file with any name, like *.xp3, may have nothing to do with a chosen program
             return game(engine, name, f"This is a game made with {name}. Game Transfer can't convert those yet."
                         + (f" {advice}" if advice else ""), [f"it has {hit.relative_to(source.folder)}"],
                         not source.is_file or not pattern.startswith("*"))
     if closed:
         return game(*closed)
     if exe is None:
-        packed = [p.name for p in source.files() if p.suffix.lower() in ARCHIVES]
+        packed = [p.name for p in source.files() if p.suffix.lower() in ARCHIVES and not source.is_file]
         raise InputError(f"There is only an archive here ({packed[0]}). Unpack it first, then choose the game's folder."
                          if packed else
                          "No Windows game was found here. Choose the game's .exe file or the folder it is in.")
@@ -237,10 +248,13 @@ def recognise(source):
                          "can play many of them.")
     if not looked:
         raise InputError(f"{exe.name} is not a Windows program, or it is damaged.")
+    if looked["cut"]:
+        return game("unknown", "an unknown engine", f"{exe.name} isn't complete, so its engine can't be recognised. "
+                                                    "Download the game again.")
     packer = f" It is packed with {looked['packer']}, which hides what is inside." if looked.get("packer") else ""
     return game("unknown", "an unknown engine",
-                f"The engine {exe.name} was made with wasn't recognised, so it can't be converted.{packer} If the game "
-                "has more files than this one, choose its whole folder.")
+                f"The engine {exe.name} was made with wasn't recognised, so it can't be converted.{packer}"
+                + (" If the game has more files than this one, choose its whole folder." if source.is_file else ""))
 
 
 def _closed(exe, looked):
@@ -258,6 +272,26 @@ def _closed(exe, looked):
             f"{exe.name} has the whole game packed into one file with Enigma Virtual Box, so its engine can't "
             "be seen. Choose the unpacked game: a folder with the .exe and its data files.")
     return None
+
+
+def _is_shortcut(path):
+    if path.suffix.lower() in SHORTCUTS:
+        return True
+    try:
+        with open(path, "rb") as f:
+            return bool(ALIAS.match(f.read(16)))
+    except OSError:
+        return False
+
+
+def _sign(source, pattern):
+    """What shows the engine. Beside a chosen file there may be files of other games, so one with any name only counts
+    when it is the chosen file itself, or when the chosen program can't well be without it."""
+    if source.is_file and pattern.startswith("*") and source.path.suffix.lower() != ".exe":
+        return source.path if fnmatchcase(source.path.name.lower(), pattern.lower()) else None
+    if source.is_file and pattern in STRAY:
+        return source.find(source.path.stem + pattern[1:])
+    return _match(source.folder, pattern)
 
 
 def _match(folder, pattern):
@@ -283,6 +317,7 @@ def _program(exe):
         out["company"] = version.get("CompanyName")
         out["packer"] = next((PACKERS[s[0].lower()] for s in program.sections if s[0].lower() in PACKERS), None)
         head, end = program.data[:1 << 20], program.end
+        out["cut"] = end > len(program.data) + 4096  # packers may round the size of the last section up
         tail = program.data[end:end + (1 << 16)]
         out["installer"] = next((tool for sign, tool in INSTALLERS if sign in head or sign in tail), None)
         out["archive"] = bool(UNPACKS_ITSELF.search(tail)) or "CABINET" in program.resource_names(10) or any(

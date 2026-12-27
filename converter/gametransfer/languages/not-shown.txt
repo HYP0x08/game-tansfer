@@ -26,7 +26,7 @@ Enigma Virtual Box
 Fake Engine
 {}: {}
 This folder has more than one game:
-The engine {} was made with wasn't recognised, so it can't be converted.{} If the game has more files than this one, choose its whole folder.
+The engine {} was made with wasn't recognised, so it can't be converted.{}
 Recognised the game: {}
 It has only been built so far, not started.
 The game started{}. It kept running for {} more seconds in a protected test start.
