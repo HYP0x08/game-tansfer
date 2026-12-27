@@ -379,36 +379,42 @@ module GameTransfer
       false
     end
 
-    # The code as today's Ruby reads it. nil: that isn't needed, or it doesn't help.
     def self.changed(code)
-      changed = code.scrub.gsub(HEAD, '\1 then')  # scrub: Ruby 1.8 didn't mind characters in another encoding
-      changed if changed != code && !readable?(code) && readable?(changed)
+      code.scrub.gsub(HEAD, '\1 then')  # scrub: Ruby 1.8 didn't mind characters in another encoding
     end
 
     def self.repair(scripts)
       scripts.each do |script|
-        next if !script[3].is_a?(String) || readable?(script[3])
-        changed = changed(script[3])
-        script[3] = changed if changed
-        result = changed ? "changed for" : "not readable by"
+        code = script[3]
+        next if !code.is_a?(String) || readable?(code)
+        script[3] = changed(code) if readable?(changed(code))
+        result = script[3].equal?(code) ? "not readable by" : "changed for"
         System.puts("[game-transfer] script #{script[1]}: #{result} Ruby #{RUBY_VERSION}")
       end
     end
 
-    # The same for scripts in events: of a map, the common events or the monsters' battles. The command 355 has the
-    # first line of a script, and each 655 behind it one more.
+    # The same for scripts in events: of a map, the common events or the monsters' battles.
     def self.repair_events(data)
-      places = data.respond_to?(:events) ? data.events.values : data.is_a?(Array) ? data : []
-      places.flat_map { |place| place.respond_to?(:pages) ? place.pages : [place] }.each do |page|
-        next unless page.respond_to?(:list)
-        page.list.each_with_index do |command, i|
-          next unless command.code == 355
-          lines = [command] + page.list.drop(i + 1).take_while { |more| more.code == 655 }
-          changed = changed(lines.map { |line| "#{line.parameters[0]}\n" }.join)
-          lines.zip(changed.lines) { |line, text| line.parameters[0] = text.chomp } if changed
-        end
+      parts = RPG::Map === data ? data.events.values : Array === data ? data : []
+      places = parts.flat_map do |part|
+        RPG::CommonEvent === part ? [part] : RPG::Event === part || RPG::Troop === part ? part.pages : []
       end
+      places.each { |place| repair_commands(place.list) }
       data
+    rescue StandardError  # a file that isn't as usual is no reason to stop the game
+      data
+    end
+
+    # The command 355 has the first line of a script, and each 655 behind it one more.
+    def self.repair_commands(list)
+      list.each_with_index do |command, i|
+        next unless command.code == 355
+        lines = [command] + list.drop(i + 1).take_while { |more| more.code == 655 }
+        texts = lines.map { |line| "#{line.parameters[0]}\n" }
+        code = texts.join
+        next if changed(code) == code || readable?(code) || !readable?(changed(code))
+        lines.zip(texts) { |line, text| line.parameters[0] = changed(text).chomp }
+      end
     end
   end
 end

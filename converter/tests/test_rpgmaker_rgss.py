@@ -1103,17 +1103,23 @@ puts $RGSS_SCRIPTS.map { |s| s[3].inspect }
 '''
 # What a map, the common events and the battles hold: lists of commands. 355 is a script, 655 one more line of it.
 OLD_EVENTS = r'''
-Command, List = Struct.new(:code, :parameters), Struct.new(:list)
-Event, Map = Struct.new(:pages), Struct.new(:events)
+module RPG
+  EventCommand, CommonEvent, Page = Struct.new(:code, :parameters), Struct.new(:list), Struct.new(:list)
+  Event, Troop, Map = Struct.new(:pages), Struct.new(:pages), Struct.new(:events)
+end
+Own = Struct.new(:list, :pages, :events)  # a class of the game that only looks like those
 def commands
   [[101, "when 1: they say"], [355, "case 2"], [655, "when 2: 'two' # caf\xE9"], [655, ""], [655, "end"],
    [355, "$x ? 1 : 2 # when 1: this is fine"], [355, "if 1: broken("], [355, "text = 'Look,"],
-   [655, "when 1: a text'"], [355, nil], [0, nil]]
-    .map { |code, line| Command.new(code, [line && line.dup.force_encoding("UTF-8")]) }  # as the engine does
+   [655, "when 1: a text'"], [355, "case 3\nwhen 3: 'three'\nend"], [355, nil], [0, nil]]
+    .map { |code, line| RPG::EventCommand.new(code, [line && line.dup.force_encoding("UTF-8")]) }  # as the engine does
 end
-FILES = { "map" => Map.new({ 3 => Event.new([List.new(commands), List.new(commands)]) }),
-          "common" => [nil, List.new(commands)], "battles" => [nil, Event.new([List.new(commands)])],
-          "other" => { 1 => "when 1: x" }, "actors" => [nil, 7] }
+FILES = { "map" => RPG::Map.new({ 3 => RPG::Event.new([RPG::Page.new(commands), RPG::Page.new(commands)]) }),
+          "common" => [nil, RPG::CommonEvent.new(commands)],
+          "battles" => [nil, RPG::Troop.new([RPG::Page.new(commands)])],
+          "other" => { 1 => "when 1: x" }, "actors" => [nil, 7], "own list" => [Own.new([1, "a"], 5, 5)],
+          "own events" => Own.new(5, 5, [1]), "no events" => RPG::Map.new(nil),
+          "odd events" => RPG::Map.new({ 1 => nil, 2 => RPG::Event.new([RPG::Page.new([5])]) }) }
 module Kernel
   def load_data(name) FILES[name] end
   module_function :load_data
@@ -1122,7 +1128,8 @@ System = $stdout
 load ENV["COMPAT"]
 map, common, battles = load_data("map").events[3].pages, Kernel.load_data("common")[1], load_data("battles")[1].pages[0]
 lists = [*map, common, battles].map { |place| place.list.map { |command| command.parameters[0] } }
-puts lists.uniq.size, lists[0].map(&:inspect), load_data("other"), load_data("actors").inspect
+puts lists.uniq.size, lists[0].map(&:inspect)
+puts FILES.keys.drop(3).map { |name| "#{name}: #{load_data(name).equal?(FILES[name])}" }
 '''
 
 
@@ -1227,13 +1234,15 @@ class ScriptTests(Games):
 
     def test_events_for_old_ruby(self):
         """Ruby reads the scripts in events only when they happen: an error in one would stop a game in the middle."""
-        for start, line in (("", "\"when 2 then 'two' # caf\ufffd\""),
-                            ("RGSS_VERSION = '3.0.1'\n", "\"when 2: 'two' # caf\\xE9\"")):
+        for start, two, three in (
+                ("", "\"when 2 then 'two' # caf\ufffd\"", r'''"case 3\nwhen 3 then 'three'\nend"'''),
+                ("RGSS_VERSION = '3.0.1'\n", r'''"when 2: 'two' # caf\xE9"''', r'''"case 3\nwhen 3: 'three'\nend"''')):
             lines = self.ruby(self.temp, start + OLD_EVENTS, COMPAT=str(self.part("compat")))
             self.assertEqual(lines, [
-                "1", '"when 1: they say"', '"case 2"', line, '""', '"end"', '"$x ? 1 : 2 # when 1: this is fine"',
-                '"if 1: broken("', '"text = \'Look,"', '"when 1: a text\'"', "nil", "nil",
-                '{1=>"when 1: x"}', "[nil, 7]"])
+                "1", '"when 1: they say"', '"case 2"', two, '""', '"end"', '"$x ? 1 : 2 # when 1: this is fine"',
+                '"if 1: broken("', '"text = \'Look,"', '"when 1: a text\'"', three, "nil", "nil",
+                "other: true", "actors: true", "own list: true", "own events: true", "no events: true",
+                "odd events: true"])
 
 
 # ---- the real engine ---------------------------------------------------------------------------------------------------

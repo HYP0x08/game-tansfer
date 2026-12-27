@@ -206,8 +206,9 @@ such line stops the whole game. Scripts that don't compile get `then` instead, i
 (`GameTransfer::OldRuby`). Nor did Ruby 1.8 mind a character in another encoding in a text, which other tools than RPG
 Maker's editor can leave there; it is replaced in the same step. Scripts in events are changed the same way when
 `load_data` reads a map, the common events or the battles: Ruby sees them only when the event happens, and an error
-there would end the game in the middle. mkxp-z's `ruby_classic_wrap.rb` brings back `Hash#index`, `TRUE`, `Object#type`
-and others.
+there would end the game in the middle. This is for the command "Script" (355, and 655 for each further line), not for
+the single lines in a condition or a move route, nor for a map that an old save of XP brings. mkxp-z's
+`ruby_classic_wrap.rb` brings back `Hash#index`, `TRUE`, `Object#type` and others.
 
 ## Fonts, music, videos
 
