@@ -37,6 +37,20 @@ def clone(src, dst):
     unlock(dst)
 
 
+def own_links(folder):
+    """Raise TransferError when a link in this folder of the app leads out of it: an app with one can't be signed, nor
+    given away."""
+    for top, folders, names in os.walk(folder):
+        for name in folders + names:
+            link = os.path.join(top, name)
+            if os.path.islink(link):
+                where = os.path.normpath(os.path.join(top, os.readlink(link)))
+                if Path(folder) not in Path(where).parents:
+                    raise TransferError(f"The game's folder has a link to another place: "
+                                        f"{Path(link).relative_to(folder)} leads to {os.readlink(link)}. Put the files "
+                                        "themselves there, then convert again.")
+
+
 def _part(text):
     """One component of a bundle identifier. Only ASCII letters and digits are allowed; anything else breaks Metal's
     shader compiler when the game runs (its cache folder is named after the identifier). A name with other characters
@@ -104,15 +118,7 @@ class AppBuilder:
         if dst.exists():
             raise FileExistsError(dst)
         clone(src, dst)
-        for top, folders, names in os.walk(dst):
-            for name in folders + names:
-                link = os.path.join(top, name)
-                if os.path.islink(link):
-                    where = os.path.normpath(os.path.join(top, os.readlink(link)))
-                    if dst not in Path(where).parents:  # an app with such a link can't be signed, nor given away
-                        raise TransferError(f"The game's folder has a link to another place: "
-                                            f"{Path(link).relative_to(dst)} leads to {os.readlink(link)}. Put the files "
-                                            "themselves there, then convert again.")
+        own_links(dst)
         return dst
 
     def write(self, dst, data, mode=None):

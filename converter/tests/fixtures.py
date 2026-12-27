@@ -145,6 +145,41 @@ def exe(machine=0x8664, sections=(), imports=(), icons=None, version=None, appen
     return (head + table).ljust(raw, b"\0") + body + appended
 
 
+def program(tree):
+    """A Windows program with resources, {type: {name: data}} by number or name."""
+    leaves = sum(map(len, tree.values()))
+    names_at = 16 + 8 * len(tree)
+    languages_at = names_at + 16 * len(tree) + 8 * leaves
+    entries_at = languages_at + 24 * leaves
+    rest = b""
+
+    def put(data):
+        nonlocal rest
+        rest += data + bytes(-len(data) % 4)
+        return entries_at + 16 * leaves + len(rest) - len(data) - (-len(data) % 4)
+
+    def folder(items):
+        out = struct.pack("<IIHHHH", 0, 0, 0, 0, *(sum(isinstance(n, kind) for n, _to in items) for kind in (str, int)))
+        for name, to in items:
+            if isinstance(name, str):
+                name = 0x80000000 | put(struct.pack("<H", len(name)) + name.encode("utf-16-le"))
+            out += struct.pack("<II", name, to)
+        return out
+    first, second, third, entries = [], b"", b"", b""
+    for kind, items in tree.items():
+        first.append((kind, 0x80000000 | names_at + len(second)))
+        level = []
+        for name, data in items.items():
+            level.append((name, 0x80000000 | languages_at + len(third)))
+            third += folder([(1033, entries_at + len(entries))])
+            entries += struct.pack("<IIII", 0x2000 + put(data), len(data), 0, 0)
+        second += folder(level)
+    section = folder(first) + second + third + entries + rest
+    out = bytearray(exe(machine=0x14C, sections=[(".rsrc", section)]))
+    struct.pack_into("<II", out, 200, 0x2000, len(section))  # where the resources are
+    return bytes(out)
+
+
 def _resources(tree, address):
     """The .rsrc section for {type: {number: data}}, one language each."""
     folders, entries, blobs = b"", b"", b""

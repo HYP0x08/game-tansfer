@@ -23,7 +23,8 @@ from pathlib import Path
 
 from .. import macapp, macho, saves as save_folders
 from ..language import translate
-from ..model import Action, BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError
+from ..model import (Action, BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError,
+                     reason)
 from ..paths import expand, runtimes_dir
 from ..pe import opened
 from ..pipeline import sha256
@@ -59,7 +60,9 @@ DYNRPG = {"dyntextplugin", "kazeparticles", "particleeffects", "dynparams", "gam
 # Code pages of Windows: Python's name and the player's. The first ones win when a name fits several.
 CODE_PAGES = {"cp932": "ibm-943_P15A-2003", "gbk": "windows-936-2000", "cp950": "Big5", "cp949": "windows-949-2000",
               "cp1252": "ibm-5348_P100-1997", "cp1250": "ibm-5346_P100-1998", "cp1251": "ibm-5347_P100-1998"}
-GARBLED = ("mac_roman", "cp437", "latin-1")  # what programs in Western countries take the names in an old archive for
+EAST_ASIA = ("cp932", "gbk", "cp950", "cp949")
+# What programs in Western countries, and in Central and Eastern Europe, take the names in an old archive for
+GARBLED = ("mac_roman", "cp437", "latin-1", "cp850", "cp852", "cp866")
 
 SETTINGS = """[Video]
 Fullscreen=0
@@ -76,13 +79,15 @@ REPLAY_TEXT = "H EasyRPG Player Recording\nV 2 0.8.2\nD 2026-12-26 00:00:00\n" +
 # ---- the game's data files -------------------------------------------------------------------------------------------
 # RPG_RT.ldb (the database), RPG_RT.lmt (the list of maps) and Map0001.lmu ...: the length of a header, the header, and
 # then entries of number, size and data, until number 0. Numbers are stored in groups of 7 bits.
+# Damaged data raises IndexError.
 def _number(data, at=0):
+    """(number, where the next thing begins)"""
     value = 0
-    while True:
-        byte = data[at]
+    for byte in data[at:at + 5]:  # none is longer
         value, at = value << 7 | byte & 127, at + 1
         if byte < 128:
             return value, at
+    raise IndexError("no number")
 
 
 def _group(data, at=0):
@@ -101,24 +106,48 @@ def _group(data, at=0):
 def _list(data):
     """The groups of a list: how many there are, then the number and the entries of each. A group's own number is
     put into it as entry 0, which the files never use."""
-    if not data:
-        return []
-    count, at = _number(data)
+    return _list_at(data, 0)[0] if data else []
+
+
+def _list_at(data, at):
+    """(the groups of a list, where it ends)"""
+    count, at = _number(data, at)
     out = []
     for _ in range(count):
         number, at = _number(data, at)
         group, at = _group(data, at)
         group[0] = number
         out.append(group)
+    return out, at
+
+
+def _open(path, header):
+    """(a file's data, where the part after its header begins)"""
+    data = path.read_bytes()
+    size, at = _number(data)
+    if size != len(header):  # the engine and the player only look at the length, too
+        raise IndexError("another kind of file")
+    return data, at + size
+
+
+def _entries(path, header):
+    """{number: data} of the database or of a map"""
+    data, at = _open(path, header)
+    out, end = _group(data, at)
+    if end > len(data):
+        raise IndexError("cut off")
     return out
 
 
-def _content(path, limit=None):
-    """A file without its header. With a limit only the start; zeros after it end a number that was cut in two."""
-    with open(path, "rb") as f:
-        data = f.read() if limit is None else f.read(limit) + bytes(8)
-    size, at = _number(data)
-    return data[at + size:]
+def _tree(path):
+    """(the entries of each map and area, the number of the map that the game begins on or None) of RPG_RT.lmt"""
+    data, at = _open(path, "LcfMapTree")
+    places, at = _list_at(data, at)
+    count, at = _number(data, at)
+    for _ in range(count + 1):  # the order in the editor, and which one was open there
+        at = _number(data, at)[1]
+    first = _group(data, at)[0].get(0x01)
+    return places, _number(first)[0] if first else None
 
 
 def _names(database, tree, maps, maker):
@@ -153,7 +182,7 @@ def _names(database, tree, maps, maker):
         add("ChipSet", chipset, 0x02)
     for fighter in _list(database.get(0x20)):
         for pose in _list(fighter.get(0x0A)):
-            if not pose.get(0x04, b"\0")[0]:  # otherwise it is an animation
+            if (pose.get(0x04) or b"\0") == b"\0":  # otherwise it is an animation
                 add("BattleCharSet", pose, 0x02)
         for weapon in _list(fighter.get(0x0B)):
             add("BattleWeapon", weapon, 0x02)
@@ -185,8 +214,8 @@ def _plain(name):
 
 def _files(folder):
     """{folder in lower case: names of its files without extension}"""
-    return {path.name.lower(): [file.stem for file in path.iterdir() if not file.name.startswith("._")]
-            for path in folder.iterdir() if path.is_dir()}
+    return {name.lower(): [Path(file).stem for file in Source.names(folder / name)]
+            for name in Source.names(folder) if (folder / name).is_dir()}
 
 
 def _has(have, folder, name):
@@ -197,28 +226,46 @@ def _has(have, folder, name):
 
 # ---- which code page -------------------------------------------------------------------------------------------------
 PAIR = re.compile(rb"[\x81-\xfe][\x40-\x7e\x80-\xfe]")  # one character in the code pages of East Asia
+LATIN = re.compile(rb"[A-Za-z]")
+# A word in cp1251: ДОМ, Дом or дом, but not доМ or ДОм; and the quotes, dashes and the like there
+RUSSIAN = re.compile(rb"(?<![\xa8\xb8\xc0-\xff])(?:[\xa8\xc0-\xdf]+|[\xa8\xc0-\xdf]?[\xb8\xe0-\xff]+)"
+                     rb"(?![\xa8\xb8\xc0-\xff])")
+RUSSIAN_MARKS = {0x85, *range(0x91, 0x95), 0x96, 0x97, 0xA0, 0xA9, 0xAB, 0xAE, 0xB0, 0xB9, 0xBB}
+ENOUGH = 500  # texts of the game that are looked at to find out its code page
+SURE = 50  # characters of East Asia that _likely() needs. With 30 it was never wrong in the measurements
+# The commands of an event that say something: number 10110 or 20110 (the next line), depth, length of the text
+SPOKEN = re.compile(rb"(?:\xce\x7e|\x81\x9d\x0e)[\x00-\x7f]([\x01-\x7f])")
 NUMBERS = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a byte that is no text for it: 128 and up
 # Characters that only Apple's code pages for East Asia have, and the bytes that they were read from
 APPLE = {"\xa0": b"\xa0", "©": b"\xfd", "™": b"\xfe", "\uf880": b"\x81", "\uf881": b"\x82", "—": b"\x81\x5c",
          "〜": b"\xa1\xab"}
 
 
-def _likely(raw):
-    """The code page that a text in an unknown one is most likely in; None for one with few letters beyond a to z.
-    Two-byte characters start with other values in each of them."""
-    pairs, high = PAIR.findall(raw), [byte for byte in raw if byte > 127]
-    if len(high) < 2 or len(high) < len(re.findall(rb"[A-Za-z]", PAIR.sub(b"", raw))):
+def _likely(texts):
+    """The code page that texts in an unknown one are most likely in; None when hardly any has more than a to z.
+    Two-byte characters start with other values in each of them. English ones among them (N° 5) are left out."""
+    found = [text for text in texts if not text.isascii()]
+    raw = b" ".join(text for text in found if _high(text) >= max(2, len(LATIN.findall(PAIR.sub(b"", text)))))
+    if not raw or 2 * _high(raw) < _high(b"".join(found)):
         return None
-
-    def share(test, among=pairs):
-        return sum(map(test, among)) / len(among) if among else 0
-    if share(lambda byte: byte >= 0xC0 or byte in (0xA8, 0xB8), high) > 0.95:
+    letters, enough = sum(map(len, RUSSIAN.findall(raw))), 0.9 if len(raw) < 100 else 0.8  # Ukrainian has a few more
+    if letters > enough * sum(byte > 127 and byte not in RUSSIAN_MARKS for byte in raw):
         return "cp1251"
+    # Dots, quotes and the like are at the same place in the Chinese and the Korean one
+    pairs = PAIR.findall(raw)
+    pairs = [pair for pair in pairs if not 0xA1 <= pair[0] <= 0xA3] or pairs
+
+    def share(test):
+        return sum(map(test, pairs)) / len(pairs) if pairs else 0
     if share(lambda pair: pair[0] < 0xA0) > 0.3:
         return "cp932"
     if share(lambda pair: pair[1] < 0x80) > 0.1:
         return "cp950"
     return "cp949" if share(lambda pair: 0xB0 <= pair[0] <= 0xC8 and pair[1] > 0xA0) > 0.9 else "gbk"
+
+
+def _high(text):
+    return sum(byte > 127 for byte in text)
 
 
 def _texts(data):
@@ -232,40 +279,44 @@ def _texts(data):
     return found
 
 
-def _said(names, database, maps):
-    """The texts of the database and of what happens on the maps. Every file that the game uses is named there."""
-    found = _texts(database.read_bytes()) | {name for _folder, name in names}
-    for path in maps:
-        try:
-            found |= _texts(_group(_content(path))[0].get(0x51, b""))
-        except (IndexError, OSError):
-            continue  # one damaged map
-    return found
+def _spoken(events):
+    """What people say in events (a part of a map or of the database), as far as it has more than a to z."""
+    for hit in SPOKEN.finditer(events):
+        end = hit.end() + hit[1][0]
+        text = events[hit.end():end]
+        if not text.isascii() and events[end:end + 1] == b"\0":  # these commands have no numbers
+            yield text
 
 
 def _code_page(said, files, texts, names):
-    """(code page of the game or None, the one its file names were read in, whether files prove it).
+    """(code page of the game or None, the one its file names were read in, whether it is proven: by files, or by
+    enough of the game's texts).
 
     Old archives have file names as bytes, and don't say in which code page. The same bytes are in the game's data. So
     the code page in which a file's name gives these bytes is the one in which the unpacking program read them; when the
     game's texts are in another one, the names are garbled."""
-    likely = _likely(texts) or _likely(b" ".join(sorted(name for _folder, name in names if max(name) > 127)))
+    by_texts, count = _likely(texts), len(PAIR.findall(b" ".join(texts)))
+    some = by_texts and count >= 10
+    likely = by_texts if some else _likely([*texts, *(name for _folder, name in names)])
     wanted = {form.lower() for text in said for form in (text, _lossy(text))}
     hits = {codec: sum(any(raw.lower() in wanted for raw in _bytes(name, codec)) for name in files)
             for codec in sorted([*CODE_PAGES, *GARBLED], key=lambda codec: codec != likely)}
     best = max(hits, key=hits.get)
     if not hits[best]:
-        return likely, likely, False
-    if best in GARBLED or likely and len(PAIR.findall(texts)) >= 10:
+        return likely, likely, count >= SURE and by_texts in EAST_ASIA
+    if best in GARBLED or some or likely == "cp932":  # the one that can't be taken for another
         return likely or "cp1252", best, True
     return best, best, True
 
 
 def _apples(error):
     """For str.encode(): what to do with a character that the code page doesn't have."""
-    if error.object[error.start] not in APPLE:
-        raise error
-    return APPLE[error.object[error.start]], error.start + 1
+    char = error.object[error.start]
+    if char in APPLE:
+        return APPLE[char], error.start + 1
+    if "\x80" <= char <= "\x9f":  # what some programs make of a byte that has no character in the code page
+        return bytes([ord(char)]), error.start + 1
+    raise error
 
 
 codecs.register_error("gametransfer.apple", _apples)
@@ -329,9 +380,12 @@ def _right_name(name, facts):
 def _title(raw, codec):
     for attempt in ("utf-8-sig", codec or "cp1252", "cp1252"):
         try:
-            return raw.decode(attempt)
+            title = raw.decode(attempt)
         except UnicodeDecodeError:
             continue
+        # In a game from East Asia a word that is Greek or the like as UTF-8 is none: 学校 has the same bytes as ѧУ
+        if attempt != "utf-8-sig" or codec not in EAST_ASIA or title.isascii() or max(title) >= "\u0800":
+            return title
     return raw.decode(codec or "cp1252", "replace")
 
 
@@ -340,61 +394,96 @@ def inspect(source):
     database, tree = source.find("RPG_RT.ldb"), source.find("RPG_RT.lmt")
     if database and tree:
         return _game(source, database, tree)
-    if source.find("RPG_RT.rs1"):  # the Maniacs Patch's encrypted form of the two
-        game = Game(engine="rpgmaker-2003", engine_name="RPG Maker 2003", title=source.folder.name,
-                    folder=source.folder, exe=_program(source), evidence=["it has RPG_RT.rs1"])
-        game.problems.append("The makers of this game have encrypted its files (Maniacs Patch). The Mac version of the "
-                             "engine can't open them.")
-        return game
-    return None
+    encrypted = source.find("RPG_RT.rs1")  # the Maniacs Patch's form of the two
+    exe = source.path if source.is_file and _is_engine(source.path) else source.find("RPG_RT.exe")
+    if encrypted:
+        why = ("The makers of this game have encrypted its files (Maniacs Patch). The Mac version of the engine can't "
+               "open them.")
+    elif database or tree:
+        why = (f"This copy of the game isn't complete: {'RPG_RT.lmt' if database else 'RPG_RT.ldb'} isn't there. "
+               "Unpack or download the game again.")
+    elif exe and (exe == source.path or not source.is_file) and not _is_packed(exe):
+        why = ("This is only the engine of a game made with RPG Maker 2000 or 2003. The game's data, RPG_RT.ldb and "
+               "RPG_RT.lmt, has to be in the same folder.")
+    else:
+        return None
+    title = _setup(source.find("RPG_RT.ini")).get("gametitle", b"")
+    return Game(engine=ID, engine_name=NAME, title=_title(title, _likely([title])) or source.folder.name,
+                folder=source.folder, exe=_program(source), support="experimental", problems=[why],
+                evidence=[f"it has {(encrypted or database or tree or exe).name}"])
 
 
 def _game(source, database, tree):
-    folder, exe, setup = source.folder, _program(source), _setup(source.find("RPG_RT.ini"))
-    game = Game(engine=ID, engine_name="RPG Maker 2000", title="", folder=folder, exe=exe, support="experimental",
-                evidence=["it has RPG_RT.ldb and RPG_RT.lmt"])
+    exe, setup = _program(source), _setup(source.find("RPG_RT.ini"))
+    game = Game(engine=ID, engine_name="RPG Maker 2000", title="", folder=source.folder, exe=exe,
+                support="experimental", evidence=["it has RPG_RT.ldb and RPG_RT.lmt"])
     try:
-        db = _group(_content(database))[0]
-        system = _group(db[0x16])[0]
-        maker = 2003 if _number(system.get(0x0A, b"\0"))[0] == 2003 else 2000
-        maps = source.files("[Mm][Aa][Pp][0-9]*.[Ll][Mm][Uu]")
-        heads = [_group(_content(path, 512))[0] for path in maps]
-        names, files = _names(db, _list(_content(tree)), heads, maker), _files(folder)
-        odd = {name for stems in files.values() for name in stems if not name.isascii() or "\\" in name}
-        said = _said(names, database, maps) if odd else set()
-    except (IndexError, KeyError, OSError):
-        game.title = _title(setup.get("gametitle", b""), None) or folder.name
+        _look_into(game, _entries(database, "LcfDataBase"), *_tree(tree), setup, _maps(source))
+    except (IndexError, KeyError):
         game.problems.append("The game's database (RPG_RT.ldb or RPG_RT.lmt) is damaged or encrypted.")
-        return game
+    except OSError as exc:
+        game.problems.append(f"{Path(exc.filename or database).name} can't be read: {reason(exc)}.")
+    game.title = game.title or _title(setup.get("gametitle", b""), None) or game.folder.name
+    return game
+
+
+def _maps(source):
+    """{number: file}"""
+    return {int(path.name[3:7]): path for path in source.files("map[0-9][0-9][0-9][0-9].lmu")}
+
+
+def _look_into(game, db, places, first, setup, maps):
+    """Everything about a game that its data tells. first: the number of the map that it begins on."""
+    system, terms, people = _group(db[0x16])[0], _group(db.get(0x15, b""))[0], _list(db.get(0x0B))
+    maker = 2003 if _number(system.get(0x0A) or b"\0")[0] == 2003 else 2000
     game.engine, game.engine_name = f"rpgmaker-{maker}", f"RPG Maker {maker}"
-    game.engine_version = _version(exe)
+    game.engine_version = _version(game.exe)
     game.evidence.append(f"its database is one of RPG Maker {maker}")
-    terms, title = _group(db.get(0x15, b""))[0], setup.get("gametitle", b"")
-    people = b" ".join(actor.get(1, b"") for actor in _list(db.get(0x0B)))
-    texts = b" ".join([title, people] + [terms[n] for n in range(0x6E, 0x9A) if n in terms])
+    files = _files(game.folder)
+    odd = {name for stems in files.values() for name in stems if not name.isascii() or "\\" in name}
+    # The maps: what they show, what is said there, and the texts in which every file that the game uses is named
+    heads, talk, said = [], [*_spoken(db.get(0x19, b""))], set().union(*map(_texts, db.values())) if odd else set()
+    gone = ({place[0] for place in places if place.get(0x04) == b"\1"} | {first}) & set(range(1, 10_000)) - set(maps)
+    for number, path in maps.items():
+        try:
+            one = _entries(path, "LcfMapUnit")
+        except IndexError:
+            gone.add(number)
+            continue
+        heads.append({entry: one[entry] for entry in (0x01, 0x1F, 0x20) if one.get(entry)})
+        said |= _texts(one.get(0x51, b"")) if odd else set()
+        talk += _spoken(one.get(0x51, b"")) if len(talk) < ENOUGH else ()
+    names = _names(db, places, heads, maker)
+
+    title = setup.get("gametitle", b"")
+    texts = [title, *(one.get(0x01, b"") for one in people), *(terms.get(n, b"") for n in range(0x6E, 0x9A)), *talk]
     codec, read_as, proven = _code_page(said, odd, texts, names)
     facts = game.facts = {"maker": maker, "code_page": codec, "encoding": CODE_PAGES[codec] if proven else None,
-                          "names_read_as": read_as, "settled": {}}
+                          "names_read_as": read_as, "settled": {}, "maps": len(gone.union(maps)),
+                          "maps_gone": [f"Map{number:04}.lmu" for number in sorted(gone)]}
     facts["settled"] = _settle(said, odd, facts) if codec else {}
-    game.title = _title(title, codec or _likely(title)) or _right_name(
-        exe.stem if exe and exe.stem.lower() != "rpg_rt" else folder.name, facts)
+    own = game.exe.stem if game.exe and game.exe.stem.lower() != "rpg_rt" else game.folder.name
+    game.title = _title(title, codec or _likely([title])) or _right_name(own, facts)
     right = {place: {name: _right_name(name, facts) for name in stems} for place, stems in files.items()}
-    have = {place: set(map(_plain, stems.values())) for place, stems in right.items()}
+    facts["names_garbled"] = any(old != new for stems in right.values() for old, new in stems.items())
+    facts.update(_missing(db, system, heads, names, codec or "cp1252", setup.get("fullpackageflag") == b"1",
+                          {place: set(map(_plain, stems.values())) for place, stems in right.items()}))
+    if first in gone:
+        game.problems.append(f"The map that the game begins on (Map{first:04}.lmu) is missing or damaged, so this copy "
+                             "of the game isn't complete. Unpack or download the game again.")
 
+
+def _missing(db, system, heads, names, codec, says_complete, have):
+    """The files that the game names and doesn't have, those that it surely uses first."""
     def shown(entry):
-        return f"{entry[0]}/{entry[1].decode(codec or 'cp1252', 'replace')}"
-    missing = {(place, name) for place, name in names
-               if not _has(have, place, name.decode(codec or "cp1252", "replace"))}
+        return f"{entry[0]}/{entry[1].decode(codec, 'replace')}"
+    missing = {(place, name) for place, name in names if not _has(have, place, name.decode(codec, "replace"))}
     chipsets = {chipset[0]: chipset.get(0x02) for chipset in _list(db.get(0x14))}
     used = {("ChipSet", chipsets.get(_number(head.get(0x01, b"\1"))[0])) for head in heads}
     used |= {(place, system.get(n)) for place, n in (("System", 0x13), ("Title", 0x11))}
-    says_complete = setup.get("fullpackageflag") == b"1"
-    facts.update({"names_garbled": any(old != new for stems in right.values() for old, new in stems.items()),
-                  "says_complete": says_complete,
-                  "missing": sorted(map(shown, missing & used)) + sorted(map(shown, missing - used)),
-                  # A game that says it is complete may still name files that it never uses: those of an empty project.
-                  "needs_rtp": bool(missing & used if says_complete else missing)})
-    return game
+    # A game that says it is complete may still name files that it never uses: those of an empty project.
+    return {"says_complete": says_complete, "needs_rtp": bool(missing & used if says_complete else missing),
+            "missing": sorted(map(shown, missing & used)) + sorted(map(shown, missing - used))}
 
 
 def _setup(path):
@@ -423,6 +512,15 @@ def _is_engine(path):
         return bool(program.resources("XYZ")) or any(name == "EXFONT" for name, _data in program.resources(2))
 
 
+def _is_packed(path):
+    """Is the whole game inside this program (Enigma Virtual Box)?"""
+    program = opened(path)
+    if not program:
+        return False
+    with program:
+        return program.has_section(".enigma1", ".enigma2")
+
+
 def _version(exe):
     program = opened(exe) if exe else None
     if not program:
@@ -440,6 +538,11 @@ def needs(game, config):
                 f"The Mac version of the game's engine will be downloaded once ({SIZE / 1e6:.0f} MB).",
                 "Keys while playing: fn-F1 for the settings (volume, keys, window), fn-F4 for the full screen.",
                 version_needed=VERSION)]
+    gone = game.facts.get("maps_gone")
+    if gone:
+        out.append(Need("maps", "Maps", "package", "warning", "Some of the game's maps are missing or damaged "
+                        f"({len(gone)} of {game.facts['maps']}), so this copy of the game may not be complete. The game "
+                        "stops where it needs one of them.", files=gone[:40]))
     if game.facts.get("needs_rtp"):
         out.append(_rtp_need(game))
     if game.facts.get("names_garbled"):
@@ -455,12 +558,12 @@ def _rtp_need(game):
     if expand(folder).is_dir():
         return Need("rtp", name, "package", "ready", "The game relies on pictures and sounds that came with RPG Maker. "
                     f"They are on this Mac ({folder}).", files=missing[:40])
-    size = "" if _rtp(runtimes_dir()).is_dir() else f" (download: {RTP_SIZE / 1e6:.0f} MB)"
-    return Need("rtp", name, "package", "warning",
-                "The game relies on pictures and sounds that came with RPG Maker and aren't all in its folder. A free "
-                f"replacement is put into the app{size}. It has everything for maps, people and menus, but only few "
-                "monsters, battle backgrounds and pieces of music, so some things may be missing or look different.",
-                files=missing[:40], action=Action(
+    text = ("The game relies on pictures and sounds that came with RPG Maker and aren't all in its folder. A free "
+            "replacement is put into the app. It has everything for maps, people and menus, but only few monsters, "
+            "battle backgrounds and pieces of music, so some things may be missing or look different.")
+    if not _rtp(runtimes_dir()).is_dir():
+        text += f" It will be downloaded once ({RTP_SIZE / 1e6:.0f} MB)."
+    return Need("rtp", name, "package", "warning", text, files=missing[:40], action=Action(
                     f"rpgmaker-{maker}-rtp", "Get the original",
                     "With the original package nothing is missing. RPG Maker's makers offer it as a free download for "
                     f"playing games. Download the one for RPG Maker {maker}, and add the file here. It stays on this "
@@ -634,6 +737,7 @@ def build(game, runtime, app, ctx):
     if runtime["rtp"]:
         app.copy(runtime["rtp"], "Resources/rtp")
     _copy(game, app.resources / "game", ctx)
+    macapp.own_links(app.resources / "game")
 
 
 def _own_files(game):

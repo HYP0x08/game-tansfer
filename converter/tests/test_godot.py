@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -17,8 +18,9 @@ from unittest import mock
 import fixtures
 from gametransfer import detect, macapp, pipeline, run
 from gametransfer.engines import godot
-from gametransfer.godot_pck import ENCRYPTED, FILE_ENCRYPTED, FILE_REMOVED, RELATIVE, NoPack, Pack, PackError, Settings
-from gametransfer.model import Source, ToolError
+from gametransfer.godot_pck import (ENCRYPTED, FILE_ENCRYPTED, FILE_REMOVED, RELATIVE, NewerPack, NoPack, Pack,
+                                    PackError, Settings)
+from gametransfer.model import InputError, Source, ToolError
 from gametransfer.remotezip import RemoteZipError
 
 # (engine version, pack format, pack flags): what the official exporters write into an .exe
@@ -183,7 +185,8 @@ class PackTests(Files):
         for name, data, error in (("a.exe", fixtures.exe(), NoPack), ("a.pck", b"AKPK" + bytes(99), NoPack),
                                   ("b.pck", b"", NoPack), ("c.pck", whole[:300], PackError),
                                   ("d.pck", whole[:25], PackError), ("e.pck", whole[:-9], PackError),
-                                  ("f.pck", b"GDPC" + struct.pack("<4I", 9, 5, 0, 0) + bytes(99), PackError)):
+                                  ("f.pck", b"GDPC" + struct.pack("<4I", 1 << 30, 5, 0, 0) + bytes(99), PackError),
+                                  ("g.pck", b"GDPC" + struct.pack("<4I", 9, 5, 0, 0) + bytes(99), NewerPack)):
             with self.subTest(name), self.assertRaises(PackError) as caught:
                 Pack(self.file(name, data))
             self.assertIs(type(caught.exception), error)
@@ -258,6 +261,18 @@ class RecogniseTests(Files):
             self.assertEqual((found.engine_version, found.facts["template"], found.facts["build"], found.facts["steam"],
                               found.company), (version, template, build, True, "Me"))
 
+    def test_numbers_that_are_not_the_engine_s(self):
+        """Only the one of 3 or 4 that belongs to the words behind it. A folder with many big programs takes no time."""
+        for text in (b"13.4.5.stable.official\0", b"5.1.stable.official\0", b"4.6.1 .stable.official\0",
+                     b"4.stable.official\0", b"4.6.1.stable\0", b"node.stable.sort\0"):
+            exe = self.file("other.exe", fixtures.exe(sections=[(".rdata", b"4.6.1\0" + text)]))
+            self.assertIsNone(godot.inspect(Source(exe)), text)
+        exe = self.file("engine.exe", fixtures.exe(sections=[(".rdata", b"4.6.1.stable.official\0")]))
+        self.assertIn("without the game's data", self.problem(exe))
+        big, started = fixtures.exe(sections=[(".rdata", b"3.1415926 4.25 " * 4_000_000)]), time.monotonic()
+        self.assertIsNone(godot.inspect(Source(self.file("big.exe", big))))
+        self.assertLess(time.monotonic() - started, 1.5, "60 MB")
+
     def test_title_without_a_name_in_the_project(self):
         files = game(more={"application/config/name": ""})
         for product, title in (("Real title", "Real title"), ("Godot Engine", "my_game")):
@@ -279,7 +294,8 @@ class RecogniseTests(Files):
             ("Godot 2", pack(game(old), ((2, 1, 6), 0, 0))),
             ("only extra files", pack({"a.txt": b"x"})),
             ("can't be read", pack(game())[:-9]),
-            ("can't be read", b"GDPC" + struct.pack("<4I", 5, 4, 9, 0) + bytes(99)),
+            ("can't be read", b"GDPC" + struct.pack("<4I", 1 << 30, 4, 9, 0) + bytes(99)),
+            ("Godot 4.9. That version is newer", b"GDPC" + struct.pack("<4I", 5, 4, 9, 0) + bytes(99)),
         ]
         for word, data in cases:
             with self.subTest(word):
@@ -288,6 +304,43 @@ class RecogniseTests(Files):
         self.assertIn("double precision", self.problem(self.file("a.exe", embedded(game(), program=fixtures.exe(
             sections=[(".rdata", b"\x004.6.1.stable.double.custom_build\0")])))))
 
+    def test_a_pack_that_is_no_pack(self):
+        """An empty one, one of zeros (a download that didn't come to its end), a web page, a format of the makers' own:
+        the user learns that the file is the problem and not that it is missing."""
+        program, whole = fixtures.exe(sections=[("pck", b"")]), pack(game(a___txt=bytes(9000)))
+        for data in (b"", bytes(5000), b"<!DOCTYPE html>", b"HERO" + whole[4:]):
+            exe = self.file("x/Hero.exe", program)
+            self.file("x/Hero.pck", data)
+            self.assertRegex(self.problem(exe), r"data in Hero\.pck can't be read\. .* Download the game again")
+        inside = embedded(game(a___txt=bytes(9000)), program=program).replace(b"GDPC", b"HERO")
+        self.assertIn("data in Own.exe can't be read", self.problem(self.file("y/Own.exe", inside)))
+        section = fixtures.exe(sections=[(".rdata", b"4.6.1.stable.official\0"), ("pck", b"HERO" + bytes(9000))])
+        self.assertIn("data in Within.exe can't be read", self.problem(self.file("y/Within.exe", section)))
+        signed = embedded({}, program=program, signature=bytes(9000)).replace(b"GDPC", b"HERO")
+        self.assertIn("Signed.pck has to be", self.problem(self.file("z/Signed.exe", signed)), "nothing but a signature")
+
+    def test_a_damaged_directory(self):
+        """Also as an extra pack beside a game that is fine, and in a folder next to it."""
+        whole = bytearray(pack(game()))
+        whole[32:40] = b"\xff" * 8
+        self.assertIn("can't be read", self.problem(self.file("b/a.pck", bytes(whole))))
+        fine = self.file("a/a.exe", embedded(game()))
+        with self.assertRaisesRegex(InputError, "more than one game: a, b"):
+            self.identify(self.temp)
+        self.file("a/more.pck", bytes(whole))
+        self.assertEqual(self.identify(fine).facts["beside"], [])
+
+    def test_versions_of_one_game(self):
+        for name, text in (("g/Hero 1.0.exe", b"old"), ("g/Hero 1.1.exe", b"newer")):
+            self.file(name, embedded(game(version___txt=text)))
+        self.assertIn("Hero 1.0.exe, Hero 1.1.exe", self.problem(self.temp / "g"))
+        self.assertEqual(self.identify(self.temp / "g/Hero 1.1.exe").problems, [])
+        for name in ("h/Hero x86", "h/Hero x64"):  # one game for two kinds of processors
+            self.file(name + ".exe", fixtures.exe(sections=[("pck", b"")]))
+            self.file(name + ".pck", pack(game()))
+        self.file("h/fix.pck", pack(game(fix___txt=b"more")))  # a pack with everything that a project has
+        self.assertEqual(self.identify(self.temp / "h").problems, [])
+
     def test_folder_with_more_than_one(self):
         self.file("a.exe", embedded(game()))
         self.file("extra.pck", pack({"a.txt": b"x"}))
@@ -295,6 +348,9 @@ class RecogniseTests(Files):
         self.file("b.exe", embedded(game(more={"application/config/name": "Other"})))
         self.assertIn("a.exe, b.exe", self.problem(self.temp))
         self.assertEqual(self.identify(self.temp / "b.exe").title, "Other")
+        for name in ("One", "Two"):
+            self.file(f"packs/{name}.pck", pack(game(more={"application/config/name": name})))
+        self.assertIn("One.pck, Two.pck", self.problem(self.temp / "packs"))
 
     def test_facts_from_the_project(self):
         def facts(kind, **more):
@@ -577,7 +633,7 @@ class BuildTests(Files):
         for kind in (KINDS[1], KINDS[7]):
             files = game(kind, more={"display/window/dpi/allow_hidpi": True, "audio/driver/enable_input": True,
                                      "display/window/size/viewport_width": 1920})
-            app = self.build(self.file("a.exe", embedded(files, kind)), name="Ver. 1.2")
+            app = self.build(self.file("g/a.exe", embedded(files, kind)), name="Ver. 1.2")
             made = sorted(p.relative_to(app.contents).as_posix() for p in app.contents.rglob("*") if p.is_file())
             self.assertEqual(made, ["Info.plist", "MacOS/Ver- 1-2", "PkgInfo", "Resources/Ver- 1-2.pck"])
             with Pack(app.resources / "Ver- 1-2.pck") as found:
@@ -599,7 +655,7 @@ class BuildTests(Files):
         self.file("g/override.cfg", b"[display]\n")
         self.file("g/more.pck", more)
         self.file("g/other.pck", pack(game(more={"application/config/name": "Another game"})))
-        self.file("g/music.pck", b"AKPK")
+        self.file("g/story.json", b"{}")
         app = self.build(exe)
         self.assertEqual(sorted(p.name for p in app.resources.iterdir()), ["Small.pck", "more.pck", "override.cfg"])
         for name, data in (("override.cfg", b"[display]\n"), ("more.pck", more)):
@@ -609,6 +665,49 @@ class BuildTests(Files):
         work.mkdir()
         how = godot.run(self.identify(exe), self.runtime, self.temp / "saves", work)
         self.assertEqual(os.path.realpath(Path(how.argv[0]).with_name("more.pck")), str(self.temp / "g/more.pck"))
+
+    def test_everything_else_in_the_game_s_folder(self):
+        """A game can read what lies beside its program: OS.get_executable_path()."""
+        def beside(folder, exe="Hero.exe"):
+            facts = self.identify(self.temp / folder / exe).facts
+            return facts["around"], facts["left_out"]
+        for name, data in (("Hero.exe", embedded(game())), ("Hero.console.exe", fixtures.exe()), ("music.pck", b"AKPK"),
+                           ("data/story.json", b"{}"), ("voices.zip", b"PK"), ("README.txt", b""), ("steam.dll", b""),
+                           ("License_en.md", b""), (".hidden", b""), ("Hero.x86_64", b"\x7fELF"), ("Hero", b"?"),
+                           ("unins000.exe", fixtures.exe())):
+            self.file("Hero 1.2 (win)/" + name, data)
+        names = ["data", "Hero", "music.pck", "voices.zip"]
+        self.assertEqual(beside("Hero 1.2 (win)"), (names, []))
+        exe = self.temp / "Hero 1.2 (win)/Hero.exe"
+        app = self.build(exe, name="Hero")
+        self.assertEqual((app.macos / "data/story.json").read_bytes(), b"{}")
+        self.assertEqual({p.name: os.readlink(p) for p in app.macos.iterdir() if p.is_symlink()},
+                         {name: f"../Resources/{name}" for name in names if name != "Hero"})
+        macapp.sign(app.path)
+        done = subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app.path], capture_output=True)
+        self.assertEqual((done.returncode, done.stderr), (0, b""))
+        work = self.temp / "work"
+        work.mkdir()
+        how = godot.run(self.identify(exe), self.runtime, self.temp / "saves", work)
+        self.assertEqual((Path(how.argv[0]).parent / "data/story.json").read_bytes(), b"{}")
+        for folder, wanted in (("Windows", (names, [])), ("My games", (names, [])), ("Stuff", ([], names)),
+                               ("Downloads", ([], []))):
+            (self.temp / "Hero 1.2 (win)").rename(self.temp / folder)
+            self.assertEqual(beside(folder), wanted, folder)
+            found = self.identify(self.temp / folder / "Hero.exe")
+            self.assertEqual([(n.status, n.files) for n in godot.needs(found, {}) if n.id == "files"],
+                             [("optional", names)] if any(wanted) else [])
+            (self.temp / folder).rename(self.temp / "Hero 1.2 (win)")
+        for name, data in (("Editor.exe", fixtures.exe()), ("Other.pck", pack(game(more={"application/config/name": "O"})))):
+            other = self.file("Hero 1.2 (win)/" + name, data)
+            self.assertEqual(beside("Hero 1.2 (win)"), ([], []), name)
+            other.unlink()
+        for i in range(40):
+            self.file(f"Hero 1.2 (win)/{i}.txt", b"")
+        self.assertEqual(beside("Hero 1.2 (win)"), ([], []), "too many to be one game's")
+        self.file("Good old things/Go.exe", embedded(game(more={"application/config/name": "Go"})))
+        self.file("Good old things/letter.txt", b"")
+        self.assertEqual(beside("Good old things", "Go.exe"), ([], ["letter.txt"]), "two letters are in many names")
 
     def test_damaged_files_are_a_warning(self):
         data = embedded(game(a___txt=b"0123456789"))

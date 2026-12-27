@@ -46,7 +46,9 @@ the game's makers changed.
   `runtime.json`: 27 to 90 MB.
 - Apple has announced that Rosetta will be cut down after macOS 27. Games older than Godot 3.3 may stop working then.
 - **The version comes from the .exe** (`4.6.1.stable.official` in its data; `custom_build` and `mono` are there too),
-  else from the pack's header, which knows no status.
+  else from the pack's header, which knows no status. `_build()` looks for the words behind the number first: a pattern
+  that begins with a fixed character is searched 5 to 40 times as fast. (A Downloads folder with 150 programs took 52
+  seconds before, now 7.)
 - An engine opens only some packs. 3.x: format 1. 4.0 to 4.4: 2. 4.5, 4.6: 2 and 3. 4.7, 4.8: 2 to 4. And none from a
   newer minor version. So always take the game's own version, never "the newest one".
 
@@ -93,6 +95,25 @@ from the start of the .exe. A plain slice opens, and then nothing in it is found
   `MacOS` get their signature in extended attributes, which are easily lost.)
 - **Native add-ons**: beside the program, then `Contents/Frameworks/<file name>`. Not used yet: a game never brings the
   Mac library, but someone could get it from the add-on's makers.
+
+## Files next to the game
+
+A game can read anything that lies beside its program: more packs, videos, a list of words, `voices.zip`. `_beside()`
+sorts what is there:
+
+| | What | In the app |
+|---|---|---|
+| `beside` | `override.cfg`; packs without a project of their own, or with this game's title | always |
+| `around` | everything else, when the folder is surely this game's own | yes; the checklist lists it |
+| `left_out` | the same, when the folder has another name | no; the checklist says what to do if the game needs it |
+
+The folder is the game's own when it is named like the title, the program or the pack (one name in the other) or has a
+name that says nothing (`Game`, `win64`), holds no other program or game, isn't Desktop, Downloads or the like, and has
+at most 40 other files and folders. Never taken: programs and libraries of any system, read-me files, licences.
+
+**More than one game** in a folder is an error that names the packs: different titles, but also two programs whose packs
+have the same title and different content (an old and a new version, the demo). One pack for two kinds of processors
+(`Game.x86_32.exe`, `Game.x86_64.exe`) is one game.
 
 ## Saves
 
@@ -163,6 +184,9 @@ behind the pack has to be copied (the `pck` section is looked up in the running 
 | GodotSteam and other builds of the engine | the .exe imports `steam_api*.dll`; `custom_build` | asks / a note |
 | Godot 3 with BPTC pictures | format 22 to 24 in `.stex`, although the name says `.s3tc.stex` | a note: they are black |
 | Encrypted | pack flag 1, file flag 1, or `.gde` scripts | not possible; we never look for a key |
+| Newer than this converter | pack format 5 and up, engine 4 to 9 | not possible yet; the version is named |
+| Unreadable | a Godot program with something behind it, or a `.pck` beside it, that is no pack | not possible: damaged, or a format of the makers' own |
+| Only the engine | a Godot program without either | the missing file is named |
 | C# (.NET edition) | `.cs` in a 4.x pack, feature `C#`, `.mono/` in a 3.x pack | not yet, see below |
 | Godot 2, double precision builds | version, `double` | no official Mac program |
 

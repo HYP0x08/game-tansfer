@@ -16,6 +16,12 @@ things work is in `docs/`.
   .exe there was taken for it.
 - **A folder that macOS doesn't let us read looks empty**, and "No Windows game was found here" is the wrong answer
   then. `os.listdir` says what happened (`Source.check`); `Path.exists()` hides it from Python 3.14 on.
+- **Unpacking can lose the folders.** Some .zip files have `\` between the names, and Finder makes one file of that, which
+  is called `ChipSet\a.png`. The game was recognised as usual, and in the app every picture was missing.
+- **People choose Downloads.** Every program in there is looked at, so nothing may read whole programs slowly. Searching
+  each for the engine's version took 52 seconds for 150 programs.
+- **Copies are often incomplete, or there are two of them.** A download that broke off, only the engine without the
+  data, an old and a new version in one folder: say which file is missing, and let the user choose between two.
 
 ## Godot
 
@@ -77,6 +83,12 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   another way. Don't guess: the right names are in the game's data. Turn a name back into bytes in every code page and
   look which of them the data has.
 - **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.
+- **EasyRPG takes a game with an English menu for a Western one**, although everybody in it speaks Japanese: it looks
+  only at the menu's words and at file names. Then all dialogue is unreadable. Read what people say, and pass
+  `--encoding`.
+- **Dots and quotes don't tell the language.** `……` and `「` have the same bytes in the Chinese and the Korean code page,
+  and in Russian texts dashes and quotes aren't letters. Counting them made most Korean and Russian dialogues Chinese.
+  Test such rules with real sentences, not with lists of words.
 - **EasyRPG saves its command-line options as the player's settings.** Pass nothing about window, sound or keys.
 - **EasyRPG writes to `~/.config/EasyRPG` even for `--help`.** Never call it without an isolated home folder.
 - **After showing an error EasyRPG ignores SIGTERM.** Only SIGKILL ends it.
@@ -201,6 +213,9 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   `/usr/bin/python3` (3.9) work. Choose a Python by trying the imports, never by its version number (`python.py`).
 - **Code must run on Python 3.9**: no `match`, no `X | Y` types at run time, no `zip(strict=)`.
 - **`io.BufferedReader(raw)` closes `raw` when it is garbage-collected.** A temporary one closed our download stream.
+- **A regular expression that begins with a fixed character is 5 to 40 times as fast** on big files as one that begins
+  with a choice (`[34]`) or a look-behind: up to 3 GB instead of 70 MB per second. Find the fixed part first, then look
+  around it.
 - **`PYTHONDONTWRITEBYTECODE=1` for everything that runs from inside an app**: a `__pycache__` breaks its signature.
 - **A signal handler that raises can do so before any line**: between making a folder and noting that it was made, and at
   the first line of a `finally` or `except`, which then doesn't clean up. So: `cancel.later()` around the first kind, and

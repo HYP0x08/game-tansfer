@@ -1,9 +1,12 @@
 """Which game is it? Names, folders, and programs that aren't the game. All files are made up."""
+import io
 import os
+import struct
 import tempfile
 import types
 import unicodedata
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -45,10 +48,14 @@ class NameTests(unittest.TestCase):
         for name in ("开始游戏", "游戏", "启动游戏", "开始", "启动", "ゲーム", "ゲーム開始", "スタート", "게임", "game_x64", "game64",
                      "game32", "game-win", "game_win64", "play game", "start game", "RPG_RT", "nw", "Project1", "win32",
                      "x64", "EasyRPG", "開始遊戲", "遊戲啟動器", "进入游戏", "ＧＡＭＥ", "ｹﾞｰﾑ", "Game_v1.02 (2)", "MyGame",
-                     "Game-Windows-64bit", "nw.js", "", None, "!?", unicodedata.normalize("NFD", "ゲーム")):
+                     "Game-Windows-64bit", "nw.js", "", None, "!?", unicodedata.normalize("NFD", "ゲーム"),
+                     "無題", "无题", "無標題", "无标题", "未命名", "新建工程", "新規プロジェクト", "新しいプロジェクト", "プロジェクト1",
+                     "RPGツクール2000", "RPG", "RPG Maker", "テスト", "Test 2", "测试", "새 프로젝트", "제목 없음", "제목없음",
+                     "专案1", "标题"):
             self.assertTrue(detect.generic(name), name)
         for name in ("2048", "Winter", "Apple", "Playground", "游戏人生", "Game Dev Story", "Restart", "ゲームセンター",
-                     "Exit", "Mystery", "Ⅶ", "v2", "Newton", "夏", "Natsumajo"):
+                     "Exit", "Mystery", "Ⅶ", "v2", "Newton", "夏", "Natsumajo", "Contest", "Demon", "新世界", "测试员",
+                     "問題", "题", "새벽", "RPG Hero", "無"):
             self.assertFalse(detect.generic(name), name)
 
     def test_the_apps_name(self):
@@ -113,6 +120,35 @@ class ProgramTests(Files):
         hero = self.file("Hero.exe", fixtures.exe(sections=[("UPX0", b"packed")]))
         self.assertRegex(detect.identify(hero)[0].problems[0], "wasn't recognised.* It is packed with UPX, which hides")
 
+    def test_archives_that_unpack_themselves(self):
+        """They look like the game: Hero.exe."""
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w") as z:
+            z.writestr("Hero/Hero.exe", b"MZ")
+        settings = b";!@Install@!UTF-8!\nTitle=\"Hero\"\n;!@InstallEnd@!"
+        for i, behind in enumerate((settings + b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07\0", b"\x24\x5a-lh5-", b"MSCF" + bytes(9),
+                                    zipped.getvalue())):
+            chosen = self.file(f"{i}/Hero.exe", fixtures.exe(appended=behind + bytes(99 if i < 4 else 0)))
+            for path in (chosen, chosen.parent):
+                game = detect.identify(path)[0]
+                self.assertEqual((game.engine, game.support), ("archive", "recognized"), i)
+                self.assertIn("Hero.exe is a self-extracting archive", game.problems[0])
+        express = self.file("express/Hero.exe", fixtures.program({10: {"CABINET": b"MSCF"}, 16: {1: b""}}))
+        self.assertEqual(detect.identify(express)[0].engine, "archive")
+        for behind in (b"text -lh5- Rar", b"x" * 99 + b"MSCF\0\0\0\0"):
+            self.assertEqual(detect.identify(self.file("x/Hero.exe", fixtures.exe(appended=behind)))[0].engine, "unknown")
+
+    def test_old_programs(self):
+        newer = [(kind.decode(), b"MZ" + bytes(22) + b"\x40\0" + bytes(34) + struct.pack("<I", 64) + kind + bytes(99))
+                 for kind in (b"NE", b"LE", b"LX")]
+        for name, data in (("dos", b"MZ" + bytes(400)), *newer):
+            with self.assertRaisesRegex(InputError, "Hero.exe is a program for MS-DOS or Windows 3.1.*DOSBox"):
+                detect.identify(self.file(f"{name}/Hero.exe", data))
+        cut_off = b"MZ" + bytes(22) + b"\x40\0" + bytes(34) + struct.pack("<I", 0x100) + bytes(30)
+        for data in (cut_off, b"MZ", b"", b"<html>" + bytes(99)):
+            with self.assertRaisesRegex(InputError, "is not a Windows program, or it is damaged"):
+                detect.identify(self.file("Hero.exe", data))
+
     def test_uninstallers(self):
         for number, name in enumerate(("unins000.exe", "Uninstall.exe", "UNINST.EXE", "卸载.exe", "アンインストール.exe")):
             uninstaller = self.file(f"{number}/{name}", SETUP)
@@ -155,18 +191,40 @@ class FolderTests(Files):
     def test_what_isnt_a_game_yet(self):
         """The answer says what to do."""
         for name, data in (("Star.app/Contents/Info.plist", b""), ("star.ZIP", b"PK"), ("packed/star.7z", b"7z"),
-                           ("damaged/Hero.exe", b"MZ"), ("notes/Readme.txt", b"")):
+                           ("damaged/Hero.exe", b"MZ"), ("notes/Readme.txt", b""), ("setup.MSI", b""),
+                           ("hero.alz", b""), ("hero.part1.z01", b"")):
             self.file(name, data)
         for name in ("a", "b"):
             self.unity(folder=f"two/{name}/Star")
         for name, answer in (("gone.exe", "gone.exe doesn't exist"), ("star.ZIP/x", "ZIP/x doesn't exist"),
                              ("Star.app", "Mac app already"), ("star.ZIP", "star.ZIP is an archive. Unpack it first"),
                              ("packed", r"only an archive here \(star.7z\)"), ("two", "more than one game: a/Star, b/St"),
+                             ("hero.alz", "is an archive"), ("hero.part1.z01", "is an archive"),
+                             ("setup.MSI", "setup.MSI is an installer.* Install it on Windows"),
                              ("damaged", "Hero.exe is not a Windows program"), ("notes", "No Windows game was found"),
                              ("notes/Readme.txt", "No Windows game was found")):
             with self.assertRaisesRegex(InputError, answer):
                 detect.identify(self.tmp / name)
         self.assertIs(detect.identify(self.file("star.exe/Star_Data/data.unity3d").parents[1])[1], unity)
+
+    def test_files_that_lost_their_folders(self):
+        """An archive from Windows with "\\" between the names. Finder makes a file called "Star_Data\\app.info"."""
+        def lost(folder, names):
+            for name in names:
+                self.file(f"{folder}/{name}", fixtures.exe() if name.endswith(".exe") else b"")
+        lost("a", ("Star.exe", "Star_Data\\app.info", "Star_Data\\level0", "Star_Data\\level1"))
+        lost("b", ("Star\\Star.exe", "Star\\Data\\x", "Star\\Data\\y"))
+        lost("c", ("RPG_RT.exe", "RPG_RT.ldb", "RPG_RT.lmt", "ChipSet\\a.png", "Music\\a.mid", "Music\\b.mid"))
+        for chosen in ("a", "b", "b/Star\\Star.exe", "c", "c/RPG_RT.exe"):
+            with self.assertRaisesRegex(InputError, r"aren't in their folders: one is called .*\\.* again with another"):
+                detect.identify(self.tmp / chosen)
+        self.unity(folder="d")
+        lost("d", ("Save\\1.sav", "Save\\2.sav"))  # written by a game that ran on this Mac: too few to say something
+        lost("d", ("Star_Data\\1", "Star_Data\\2", "Star_Data\\3"))  # the folder is there
+        lost("d", ("\\203^\\203C\\203g\\\\.txt", "\\212\\356.txt", "a\\\\b.txt"))  # names that Finder couldn't read
+        self.assertIs(detect.identify(self.tmp / "d")[1], unity)
+        lost("e", ("Other.exe", "Star\\1", "Star\\2", "Star\\3"))
+        self.assertEqual(detect.identify(self.tmp / "e/Other.exe")[0].engine, "unknown", "another program was chosen")
 
     def test_which_folders_are_looked_through(self):
         """Not those of macOS or in an app, and no links: they may lead anywhere, even back."""

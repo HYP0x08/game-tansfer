@@ -39,6 +39,10 @@ class NoPack(PackError):
     """There is no pack in this file."""
 
 
+class NewerPack(PackError):
+    """A pack of a Godot version that came out after this program. Its version is in the message."""
+
+
 class Pack:
     """The pack in a .pck or .exe file. Use as a context manager: it keeps the file open (memory-mapped, so its size
     doesn't matter). Raises NoPack, PackError or OSError.
@@ -62,9 +66,9 @@ class Pack:
                 raise NoPack("There is no Godot pack in this file.")
             self.start, self.end, self.linkable = place
             self._read()
-        except struct.error:
+        except (struct.error, OverflowError):  # a place behind the end, or behind the end of everything
             self.data.close()
-            raise PackError("The pack is cut off.") from None
+            raise PackError("The pack is cut off, or its list of files is damaged.") from None
         except PackError:
             self.data.close()
             raise
@@ -87,7 +91,9 @@ class Pack:
         self.flags = self.base = 0
         self.entries, self._places = {}, []  # _places: where in the file the offsets stand that write() has to correct
         if self.format > NEWEST_FORMAT:
-            raise PackError(f"The pack has a format that is newer than this program ({self.format}).")
+            if self.format < 100 and 4 <= major < 10:
+                raise NewerPack(f"{major}.{minor}")
+            raise PackError("The pack's header is damaged.")
         if self.format >= 2:
             self.flags, self.base = struct.unpack_from("<IQ", data, at + 20)
         self.encrypted = bool(self.flags & ENCRYPTED)
@@ -219,6 +225,10 @@ class Pack:
                 if progress and total:
                     progress(done, total)
         return bad
+
+    def fingerprint(self):
+        """The same for two packs with the same files in them."""
+        return hashlib.md5(repr(sorted((e.name, e.size, e.md5) for e in self.entries.values())).encode()).hexdigest()
 
     def checkable(self):
         """How many files damaged() can check."""

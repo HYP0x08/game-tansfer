@@ -184,6 +184,19 @@ def _version_block(data, at, end, out, depth=0):
     return end
 
 
+def is_old(path):
+    """Is it a program for MS-DOS or Windows 3.1? Those begin like today's."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if head[:2] != b"MZ" or len(head) < 64:
+                return False
+            f.seek(struct.unpack_from("<I", head, 0x3C)[0])  # where a newer kind of program really begins
+            return f.read(2) in (b"NE", b"LE", b"LX") or struct.unpack_from("<H", head, 0x18)[0] < 0x40
+    except OSError:
+        return False
+
+
 def opened(path):
     """PE(path), or None when it can't be read as a Windows program."""
     try:

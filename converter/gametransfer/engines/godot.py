@@ -11,12 +11,15 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import unicodedata
 import zipfile
 from pathlib import Path
 
 from .. import macapp, macho
-from ..godot_pck import FILE_ENCRYPTED, NoPack, Pack, PackError
-from ..model import Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, ToolError, TransferError, reason
+from ..detect import generic
+from ..godot_pck import FILE_ENCRYPTED, NewerPack, NoPack, Pack, PackError
+from ..model import (Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError, TransferError,
+                     reason)
 from ..paths import real_home, runtimes_dir
 from ..pe import opened
 from ..pipeline import sha256
@@ -32,18 +35,29 @@ SIZES = {(3, 0): 49, (3, 1): 28, (3, 2): 30, (3, 3): 54, (3, 4): 57, (3, 5): 58,
 # .fat (3.0), .64 (3.1 to 3.6), .universal (4.0 to 4.7), .arm64 beside .x86_64 (4.8)
 PROGRAM = re.compile(r"Contents/MacOS/godot_(?:osx|macos)_release\.\w+$")
 ROSETTA = Path("/Library/Apple/usr/libexec/oah/libRosettaRuntime")
-# "4.6.1.stable.official", "4.2.stable.mono.official", "4.3.rc2.custom_build": every Godot program has it somewhere
-BUILD = re.compile(rb"(?<![\d.])([34])\.(\d+)(?:\.(\d+))?\.(stable|rc\d*|beta\d*|alpha\d*|dev\d*)"
-                   rb"((?:\.(?:mono|double))*)\.([a-z_]\w*)")
+# "4.6.1.stable.official", "4.2.stable.mono.official", "4.3.rc2.custom_build": every Godot program has it somewhere.
+# What comes after the number is looked for first: that is much faster, and Downloads can have 100 big programs.
+BUILD = re.compile(rb"\.(stable|rc\d*|beta\d*|alpha\d*|dev\d*)((?:\.(?:mono|double))*)\.([a-z_]\w*)")
+NUMBER = re.compile(rb"(?<![\d.])([34])\.(\d+)(?:\.(\d+))?\Z")
 BPTC = range(22, 25)  # Image.Format of Godot 3
 SPACES = "".join(map(chr, range(33)))  # what the engine's strip_edges() removes
+SHARED = {"desktop", "documents", "downloads", "public", "shared", "桌面", "文稿", "下载"}  # everything lies there
+# What isn't data of the game: programs for any system and their libraries, and texts for people
+PROGRAMS = {".exe", ".dll", ".pdb", ".lnk", ".url", ".bat", ".cmd", ".app", ".dmg", ".sh", ".so", ".x86", ".x86_32",
+            ".x86_64", ".arm64", ".apk"}
+ABOUT = re.compile(r"(read[ _-]?me|licen[cs]es?|copying|credits|change[ _-]?log|说明|desktop\.ini|thumbs\.db|__macosx)"
+                   r"[^.]*(\.\w+)?", re.I)
+MOST_BESIDE = 40  # files and folders. A folder with more isn't one game's alone
 
 
 # ---- recognising ----------------------------------------------------------------------------------------------------
 def inspect(source):
     games = [game for game in (_game(source, exe, pack) for exe, pack in _candidates(source)) if game]
     good = [game for game in games if not game.problems]
-    if len({game.title for game in good}) > 1:
+    # Two versions of one game, too, or its demo; but not one pack for two kinds of processors. A pack without a
+    # program that has the game's title is more for the game.
+    versions = {game.facts["content"] for game in good if game.exe}
+    if len({game.title for game in good}) > 1 or len(versions) > 1:
         good[0].problems.append("This folder has more than one game: " + ", ".join(
             sorted({Path(game.facts["pack"]).name for game in good})) + ". Choose one of them.")
     return next(iter(good or games), None)
@@ -76,12 +90,21 @@ def _game(source, exe, beside):
                 return _read(source, exe, pack)
         except NoPack:
             continue
+        except NewerPack as exc:
+            return _unusable(source, exe, path, f"This game was made with Godot {exc}. That version is newer than this "
+                                                "version of Game Transfer, which doesn't know it yet.")
         except PackError as exc:
             problem = f"The game's data can't be read: {exc} Download the game again, or choose another copy of it."
             return _unusable(source, exe, path, problem)
         except OSError:
             continue
-    if exe and _program(exe).get("godot"):
+    about = _program(exe) if exe else {}
+    if about.get("godot") and (beside or about["data"]):
+        name = beside.name if beside else exe.name
+        return _unusable(source, exe, exe, f"The game's data in {name} can't be read. The file is damaged or not "
+                                           "complete, or the game's makers have changed the format. Download the game "
+                                           "again; if that doesn't help, it can't be converted.")
+    if about.get("godot"):
         return _unusable(source, exe, exe, f"This is a Godot program without the game's data. {exe.stem}.pck has to be "
                                            "in the same folder.")
     return None
@@ -98,18 +121,29 @@ def _program(exe):
     if not program:
         return {}
     with program:
-        texts, found = program.version(), None
-        for name, _address, _virtual, raw, size in program.sections:
-            if name in (".rdata", ".data") and not found:
-                found = BUILD.search(program.data, raw, raw + size)
-        out = {"title": texts.get("ProductName"), "company": texts.get("CompanyName"),
+        texts, data = program.version(), len(program.data) - program.end  # what is behind the program
+        found = _build(program)
+        for name, _address, _virtual, _raw, size in program.sections:
+            data = size if name == "pck" and size > 4096 else data
+        signature = program.directories[4][1] if len(program.directories) > 4 else 0
+        out = {"title": texts.get("ProductName"), "company": texts.get("CompanyName"), "data": data - signature > 4096,
                "steam": any(name.startswith("steam_api") for name in program.imports()),
                "godot": program.has_section("pck") or "Godot Engine" in texts.values() or bool(found)}
         if found:
-            major, minor, patch, status, editions, build = found.groups()
+            (major, minor, patch), (status, editions, build) = (part.groups() for part in found)
             out.update(version=[int(major), int(minor), int(patch or 0)], status=status.decode(), build=build.decode(),
                        mono=b"mono" in editions, double=b"double" in editions)
         return out
+
+
+def _build(program):
+    """The engine's version in a program: what NUMBER and BUILD find, or None."""
+    for name, _address, _virtual, raw, size in program.sections:
+        for rest in BUILD.finditer(program.data, raw, raw + size) if name in (".rdata", ".data") else ():
+            number = NUMBER.search(program.data[max(raw, rest.start() - 16):rest.start()])
+            if number:
+                return number, rest
+    return None
 
 
 def _read(source, exe, pack):
@@ -126,32 +160,52 @@ def _read(source, exe, pack):
     company = about.get("company") if about.get("company") != "Godot Engine" else None
     names = pack.names()
     facts = {"pack": str(pack.path), "embedded": pack.embedded, "linkable": pack.linkable, "format": pack.format,
-             "files": len(names), "bytes": pack.end - pack.start, "version": version, "template": f"{number}-{status}",
+             "files": len(names), "bytes": pack.end - pack.start, "content": pack.fingerprint(), "version": version,
+             "template": f"{number}-{status}",
              "build": about.get("build"), "steam": bool(about.get("steam")), "default_icon": own[0] == "Godot Engine"}
     game = Game(ID, NAME, title, source.folder, label, exe, company, SUPPORT_LEVEL, whole_folder=False, facts=facts)
     game.evidence.append(f"{pack.path.name} holds a pack of Godot {label}"
                          + (f" with {len(names):,} files" if names else ""))
     game.problems += _problems(pack, settings, names, version, about)
     if not game.problems:
-        facts.update(_project(pack, settings, names, version), beside=_beside(source, pack, title),
-                     add_ons=_add_ons(source, pack, names))
+        facts.update(_project(pack, settings, names, version), add_ons=_add_ons(source, pack, names),
+                     **_beside(source.folder, exe, pack, title))
     return game
 
 
-def _beside(source, pack, title):
-    """Names of the files next to the game that belong to it: settings that the engine reads there, and more packs
-    (an add-on, a translation) that the game loads by itself. Another game's pack isn't one of them."""
-    found = ["override.cfg"] if (source.folder / "override.cfg").is_file() else []
-    for path in source.files():
-        if path.suffix.lower() == ".pck" and path != pack.path:
-            try:
-                with Pack(path) as other:
-                    settings = other.settings()
-                    if not settings or settings.get("application/config/name") == title:
-                        found.append(path.name)
-            except (PackError, OSError):
-                pass
-    return found
+def _beside(folder, exe, pack, title):
+    """The names of what lies next to the game, because a game can read anything that is beside its program:
+    beside    what surely belongs to it: settings that the engine reads there, and more packs (an add-on, a translation)
+    around    what else is there, when the folder has the game's name and no other program
+    left_out  the same when it has another name: who knows what the user keeps there"""
+    found, more, own = [], [], folder.name.lower() not in SHARED
+    for name in Source.names(folder):
+        path, low = folder / name, name.lower()
+        if path in (exe, pack.path) or low.startswith(".") or ABOUT.fullmatch(low):
+            continue
+        try:
+            with Pack(path) as other:
+                settings = other.settings()
+                mine = path.suffix.lower() == ".pck" and (
+                    not settings or settings.get("application/config/name") == title)
+            found, own = found + [name] * mine, own and mine
+        except (PackError, OSError):  # that is anything else
+            if low == "override.cfg" and path.is_file():
+                found.append(name)
+            elif low.endswith(".exe"):
+                own = own and (low.endswith(".console.exe") or bool(Source.UNINSTALLER.search(name)))
+            elif path.suffix.lower() not in PROGRAMS:
+                more.append(name)
+    if not own or len(more) > MOST_BESIDE:
+        more = []
+    named = generic(folder.name) or any(
+        len(a) > 2 and a in b for name in (title, pack.path.stem, exe.stem if exe else "")
+        for a, b in ((_letters(name), _letters(folder.name)), (_letters(folder.name), _letters(name))))
+    return {"beside": found, "around": more if named else [], "left_out": [] if named else more}
+
+
+def _letters(name):
+    return "".join(filter(str.isalnum, unicodedata.normalize("NFKC", name).lower()))
 
 
 def _problems(pack, settings, names, version, about):
@@ -290,6 +344,13 @@ def needs(game, config):
             out.append(Need(f"add-on-{name}", name, "plugin", "warning",
                             f"This copy of the game comes without {file}, the Windows library of its add-on {name}. So "
                             "what the add-on does is missing on Windows, too."))
+    if facts["around"]:
+        out.append(Need("files", "Other files", "package", "optional", "What lies next to the game is put into the app, "
+                        "too, in case the game reads it.", files=facts["around"]))
+    if facts["left_out"]:
+        out.append(Need("files", "Other files", "package", "optional", "There are other files next to the game. They "
+                        "aren't put into the app, because they may have nothing to do with it. If the game needs them, "
+                        "give the folder the game's name and check it again.", files=facts["left_out"]))
     if facts["black_pictures"]:
         out.append(Need("bptc", "Pictures", "engine", "warning",
                         f"{facts['black_pictures']} of the game's pictures are stored in a format (BPTC) that Godot 3 "
@@ -416,8 +477,8 @@ def _assemble(game, runtime, app, put):
     app.executable = app.name.replace(".", "-") if app.name.isascii() else NAME
     app.copy(runtime / "godot", f"MacOS/{app.executable}")
     pack = app.resources / f"{app.executable}.pck"
-    for name in facts["beside"]:
-        if name.lower() != pack.name.lower():
+    for name in facts["beside"] + facts["around"]:
+        if name.lower() not in (pack.name.lower(), app.executable.lower()):
             # The game looks for them beside its program (some versions in Resources). They are only links there:
             # codesign keeps the signature of a data file in MacOS in extended attributes, where it is easily lost.
             put(game.folder / name, f"Resources/{name}")

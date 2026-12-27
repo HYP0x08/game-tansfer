@@ -36,8 +36,9 @@ A chosen folder is the game. A chosen program may lie among other games, in Down
 ## The app's name
 
 The program's name, else the title, else the folder's name: the first one that says anything about the game.
-`detect.generic` tells: "Game_x64 (1)", "Project1" and "开始游戏" don't, "2048" does. The folder for the saves
-([saves.md](saves.md)) uses the same rule, but begins with the title.
+`detect.generic` tells: "Game_x64 (1)", "Project1", "开始游戏" and "無題" don't, "2048" does. The folder for the saves
+([saves.md](saves.md)) uses the same rule, but begins with the title. So two games whose makers never gave them a title
+don't share a save folder.
 
 ## Recognised, but there is no backend yet
 
@@ -48,9 +49,17 @@ the engine's name and a plain "can't convert those yet". A new backend goes into
 
 ## Not a game folder
 
-- **Archives** (.zip, .rar, .7z, .lzh): "unpack it first". We don't unpack: names in Japanese or Chinese archives need
-  the right code page, and Finder or The Unarchiver ask for it.
-- **Installers** (Inno Setup, NSIS, InstallShield) are named as such, unless there is a game next to them.
+- **Archives** (`detect.ARCHIVES`: .zip, .rar, .7z, .lzh, parts like .001 and .z01, pictures of CDs, ...): "unpack it
+  first". We don't unpack: names in Japanese or Chinese archives need the right code page, and The Unarchiver asks for
+  it.
+- **Archives that unpack themselves** (.exe) look like the game: "unpack it first", too. Known by what stands behind the
+  program (7-Zip, RAR, LZH, CAB), by the resource `CABINET` (IExpress), or by a zip with an .exe in it. A zip without
+  one may be the game's own data.
+- **Files that lost their folders**: some programs for Windows write `ChipSet\a.png` into a .zip, with a backslash.
+  Finder and `ditto` make one file of that name, right in the game's folder, and the engine finds nothing. More than two
+  such names whose folder isn't there are an error that says so. The Unarchiver and `unzip` make folders of them.
+- **Installers** (Inno Setup, NSIS, InstallShield, .msi) are named as such, unless there is a game next to them.
 - **Enigma Virtual Box** packs a whole game (often RPG Maker MV) into one .exe: sections `.enigma1`/`.enigma2`. Such a
   program is recognised and the user is asked for the unpacked game.
 - UPX, MPRESS, ASPack, VMProtect and Themida are named when the engine isn't recognised.
+- **Programs for MS-DOS and Windows 3.1** begin with `MZ` like today's (`pe.is_old`). The user is pointed to DOSBox.

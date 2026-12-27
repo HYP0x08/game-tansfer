@@ -5,11 +5,13 @@ import io
 import lzma
 import os
 import plistlib
+import random
 import re
 import shutil
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 import zipfile
 import zlib
@@ -19,13 +21,19 @@ from unittest import mock
 import fixtures
 from gametransfer import boot, convert, detect, macapp, pipeline, saves
 from gametransfer.engines import rpgmaker_2k as rm
-from gametransfer.model import InputError, Source, ToolError
+from gametransfer.language import translate
+from gametransfer.model import InputError, Source, ToolError, TransferError
 
 RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
 JAPANESE = {0x72: "はじめから", 0x73: "つづきから", 0x75: "おわる", 0x7B: "レベル", 0x98: "はい", 0x99: "いいえ"}
 CHINESE = {0x72: "新的游戏", 0x73: "继续游戏", 0x75: "结束游戏", 0x7B: "等级", 0x84: "攻击力", 0x98: "是", 0x99: "否"}
 TAIWANESE = {0x72: "新的遊戲", 0x73: "繼續遊戲", 0x75: "結束遊戲", 0x7B: "等級", 0x84: "攻擊力", 0x98: "是", 0x99: "否"}
 NAMES = ("タイトル", "ＢＧＭ１", "表～能力―", "未使用")
+ENGLISH = {0x72: "New Game", 0x73: "Continue", 0x75: "Quit"}
+TALK = {"cp932": ("ここはどこ……？", "「誰もいないようだ」", "扉には鍵がかかっている。", "もう朝か。急がないと。"),
+        "gbk": ("这里是哪里……？", "“好像没有人。”", "门上了锁，打不开。", "天亮了，得快点走。"),
+        "cp950": ("這裡是哪裡……？", "「好像沒有人。」", "門上了鎖，打不開。", "天亮了，得快點走。"),
+        "cp949": ("여기는 어디지……?", "「아무도 없는 것 같다…」", "문이 잠겨 있다…", "벌써 아침인가? 서두르자~")}
 
 
 # ---- making games ---------------------------------------------------------------------------------------------------
@@ -50,10 +58,10 @@ def file(header, content):
 
 
 def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_page="cp1252",
-         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ", shown=()):
+         names=("title", "system", "world", "unused"), have=("title", "system", "world"), exe=b"MZ", shown=(), said=()):
     """A game's folder. names: what its database calls the title picture, the system picture, the chipset of its only
     map, and one that no map uses; have: those of them that are there as files, or "all"; shown: pictures that only an
-    event on the map names."""
+    event on the map names; said: what people say there."""
     folder.mkdir(parents=True)
     raw = [name.encode(code_page) for name in names]
     system = {0x11: raw[0], 0x13: raw[1], 0x16: number(1), 0x17: number(1), 0x1F: group({1: b"(OFF)"})}
@@ -62,14 +70,16 @@ def make(folder, maker=2000, title=b"A Test", complete=b"1", terms=None, code_pa
     (folder / "RPG_RT.ldb").write_bytes(file("LcfDataBase", group({
         0x0B: many([{0x01: b"Anna"}]), 0x14: many([{0x01: b"a", 0x02: raw[2]}, {0x01: b"b", 0x02: raw[3]}]),
         0x15: group({k: v.encode(code_page) for k, v in (terms or {0x72: "New Game"}).items()}), 0x16: group(system)})))
-    places = many([{0x01: b"Top", 0x04: number(0)}, {0x01: b"First", 0x04: number(1), 0x02: number(0)}])
+    places = number(2) + number(0) + group({0x01: b"Top"}) + number(1) + group({0x01: b"First", 0x04: number(1)})
     start = group({0x01: number(1), 0x02: number(5), 0x03: number(5)})
     (folder / "RPG_RT.lmt").write_bytes(file("LcfMapTree", places + bytes([2, 0, 1, 1]) + start))
     shows = b"".join(number(11110) + b"\0" + number(len(raw)) + raw + number(14) + bytes(14)
-                     for raw in (name.encode(code_page) for name in shown)) + bytes(4)
+                     for raw in (name.encode(code_page) for name in shown))
+    shows += b"".join(number(20110 if i % 2 else 10110) + b"\0" + number(len(raw)) + raw + b"\0"
+                      for i, raw in enumerate(text.encode(code_page) for text in said)) + bytes(4)
     event = {0x01: b"E", 0x05: many([{0x33: number(len(shows)), 0x34: shows}])}
     (folder / "Map0001.lmu").write_bytes(file("LcfMapUnit", group({1: number(1), 2: number(20), 3: number(15),
-                                                                   0x51: many([event] if shown else [])})))
+                                                                   0x51: many([event] if shown or said else [])})))
     if title is not None:
         (folder / "RPG_RT.ini").write_bytes(b"[RPG_RT]\r\nGameTitle=" + title + b"\r\nMapEditMode=2\r\nFullPackageFlag="
                                             + complete + b"\r\n")
@@ -101,43 +111,7 @@ def picture(width, height):
         chunk(b"PLTE", palette) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def program(tree):
-    """A Windows program with resources, {type: {name: data}} by number or name. The engine of these games keeps its
-    opening pictures (type XYZ) and its symbols (a bitmap called EXFONT) there."""
-    leaves = sum(map(len, tree.values()))
-    names_at = 16 + 8 * len(tree)
-    languages_at = names_at + 16 * len(tree) + 8 * leaves
-    entries_at = languages_at + 24 * leaves
-    rest = b""
-
-    def put(data):
-        nonlocal rest
-        rest += data + bytes(-len(data) % 4)
-        return entries_at + 16 * leaves + len(rest) - len(data) - (-len(data) % 4)
-
-    def folder(items):
-        out = struct.pack("<IIHHHH", 0, 0, 0, 0, *(sum(isinstance(n, kind) for n, _to in items) for kind in (str, int)))
-        for name, to in items:
-            if isinstance(name, str):
-                name = 0x80000000 | put(struct.pack("<H", len(name)) + name.encode("utf-16-le"))
-            out += struct.pack("<II", name, to)
-        return out
-    first, second, third, entries = [], b"", b"", b""
-    for kind, items in tree.items():
-        first.append((kind, 0x80000000 | names_at + len(second)))
-        level = []
-        for name, data in items.items():
-            level.append((name, 0x80000000 | languages_at + len(third)))
-            third += folder([(1033, entries_at + len(entries))])
-            entries += struct.pack("<IIII", 0x2000 + put(data), len(data), 0, 0)
-        second += folder(level)
-    section = folder(first) + second + third + entries + rest
-    out = bytearray(fixtures.exe(machine=0x14C, sections=[(".rsrc", section)]))
-    struct.pack_into("<II", out, 200, 0x2000, len(section))  # where the resources are
-    return bytes(out)
-
-
-ENGINE = program({"XYZ": {"LOGO1": b"XYZ1"}, 2: {"EXFONT": b"BM"}})
+ENGINE = fixtures.program({"XYZ": {"LOGO1": b"XYZ1"}, 2: {"EXFONT": b"BM"}})
 
 
 def installer(files, product="RPG MAKER 2000 Runtime Package"):
@@ -216,10 +190,56 @@ class RecognisingTests(Base):
         self.assertEqual((game.title, game.engine_version), ("A Test", "1.0.9.1"))
         self.assertEqual(game.facts["missing"], ["ChipSet/unused"])
 
-    def test_other_folders(self):
+    def test_a_copy_that_is_not_complete(self):
         folder = self.make()
-        (folder / "RPG_RT.lmt").unlink()
+        kept = {name: (folder / name).read_bytes() for name in ("RPG_RT.lmt", "RPG_RT.ldb", "Map0001.lmu")}
+        for name in kept:
+            (folder / name).unlink()
+            game = self.look(folder)
+            self.assertEqual((game.title, len(game.problems)), ("A Test", 1), name)
+            self.assertIn(name, game.problems[0])
+            self.assertIn("isn't complete", game.problems[0])
+            (folder / name).write_bytes(kept[name])
+        self.assertEqual(self.look(folder).problems, [])
+        start = group({0x01: number(1), 0x02: number(5), 0x03: number(5)})
+        self.assertTrue(kept["RPG_RT.lmt"].endswith(start))
+        (folder / "RPG_RT.lmt").write_bytes(kept["RPG_RT.lmt"][:-len(start)] + group({0x01: number(7)}))
+        self.assertIn("Map0007.lmu", self.look(folder).problems[0], "a map that isn't even in the list")
+        for name in ("Map0001.lmu", "RPG_RT.ldb"):
+            folder = self.make(f"without the end of {name}", said=("A long story.",))
+            whole = (folder / name).read_bytes()
+            for size in (6, 12, 20):
+                (folder / name).write_bytes(whole[:-size])
+                self.assertEqual(len(self.look(folder).problems), 1, (name, size))
+
+    def test_only_the_engine(self):
+        folder, program = self.tmp / "Alone", fixtures.exe(machine=0x14C)
+        folder.mkdir()
         self.assertIsNone(rm.inspect(Source(folder)))
+        (folder / "RPG_RT.exe").write_bytes(ENGINE)
+        for chosen in (folder, folder / "RPG_RT.exe"):
+            self.assertIn("only the engine", self.look(chosen).problems[0])
+        (folder / "Other.exe").write_bytes(program)
+        self.assertIsNone(rm.inspect(Source(folder / "Other.exe")), "the user chose another program")
+        (folder / "RPG_RT.exe").write_bytes(fixtures.exe(machine=0x14C, sections=[(".enigma1", bytes(16))]))
+        self.assertIsNone(rm.inspect(Source(folder)), "the whole game may be in there")
+        (folder / "RPG_RT.exe").rename(folder / "Play.exe")
+        (folder / "Play.exe").write_bytes(ENGINE)
+        self.assertIn("only the engine", self.look(folder / "Play.exe").problems[0])
+
+    def test_maps_that_are_not_there(self):
+        folder = self.make()
+        self.assertNotIn("maps", self.needs(self.look(folder)))
+        tree, first = (folder / "RPG_RT.lmt").read_bytes(), (folder / "Map0001.lmu").read_bytes()
+        more = [number(n) + group({0x01: b"?", 0x04: number(kind)}) for n, kind in ((2, 1), (3, 1), (4, 2), (5, 1))]
+        (folder / "RPG_RT.lmt").write_bytes(tree.replace(number(10) + b"LcfMapTree" + number(2) + number(0) + group(
+            {0x01: b"Top"}), number(10) + b"LcfMapTree" + number(6) + number(0) + group({0x01: b"Top"}) + b"".join(more)))
+        (folder / "MAP0003.LMU").write_bytes(first)
+        (folder / "Map0005.lmu").write_bytes(bytes(len(first)))  # a download that didn't come to its end
+        game = self.look(folder)
+        need = self.needs(game)["maps"]
+        self.assertEqual((game.problems, need.status, need.files), ([], "warning", ["Map0002.lmu", "Map0005.lmu"]))
+        self.assertIn("(2 of 4)", need.summary, "number 4 is only a part of a map")
 
     def test_titles(self):
         for i, (title, raw, code_page) in enumerate((
@@ -232,6 +252,52 @@ class RecognisingTests(Base):
 
     def test_the_texts_tell_a_short_title(self):
         self.assertEqual(self.look(title="夢2kki".encode("cp932"), terms=JAPANESE, code_page="cp932").title, "夢2kki")
+
+    def test_the_words_of_the_menu_are_english(self):
+        """The player looks at the menu and takes such a game for a Western one: everything that people say in it would
+        be unreadable. So it is told the code page when there is enough text."""
+        english = ("N\xb0 5: where am I?", "She said: \x93caf\xe9\x94.") * 20
+        for title, code_page in (("森", "cp932"), ("鬼", "cp932"), ("雾中梦", "gbk"), ("学校", "gbk"), ("夢", "cp950"),
+                                 ("歸來", "cp950"), ("꿈", "cp949"), ("마왕", "cp949")):
+            folder = self.make(title, title=title.encode(code_page), terms=ENGLISH, code_page=code_page,
+                               said=TALK[code_page] * 3)
+            game = self.look(folder)
+            self.assertEqual((game.title, game.facts["encoding"]), (title, rm.CODE_PAGES[code_page]))
+            shows = b"".join(number(10110) + b"\0" + number(len(raw)) + raw + b"\0"
+                             for raw in (text.encode("latin-1") for text in english)) + bytes(4)
+            event = {0x01: b"E", 0x05: many([{0x33: number(len(shows)), 0x34: shows}])}
+            (folder / "Map0002.lmu").write_bytes(file("LcfMapUnit", group({0x51: many([event])})))
+            self.assertEqual(self.look(folder).facts["encoding"], rm.CODE_PAGES[code_page], "among English ones")
+
+    def test_what_people_say(self):
+        """In the events of maps and in those that all maps share. Other data can look like such a command."""
+        def says(command, text, end=b"\0"):
+            return number(command) + b"\0" + number(len(text)) + text + end
+        first, second = "……誰？".encode("cp932"), "森だ。".encode("cp932")
+        events = says(10110, first) + says(11110, first) + says(20110, second) + says(10110, b"Hi") + says(
+            10110, second, b"\5") + number(10110) + b"\0\x7f" + first
+        self.assertEqual(list(rm._spoken(events)), [first, second])
+        folder = self.make(title="森".encode("cp932"), terms=ENGLISH)
+        self.assertIsNone(self.look(folder).facts["encoding"])
+        data, shows = (folder / "RPG_RT.ldb").read_bytes(), says(10110, first) * 20 + bytes(4)
+        (folder / "RPG_RT.ldb").write_bytes(data[:-1] + number(0x19) + number(len(shows)) + shows + b"\0")
+        self.assertEqual(self.look(folder).facts["encoding"], rm.CODE_PAGES["cp932"])
+
+    def test_a_title_and_nothing_else(self):
+        """Neither words of the menu nor anything that people say, nor a file name with more than a to z."""
+        for code_page, titles in {"cp932": ("霧の灯台", "魔女と時計塔"), "gbk": ("勇者与猫", "公主与雪", "月光灯塔", "学校"),
+                                  "cp950": ("霧中燈塔", "紙船少年"), "cp949": ("종이배 소년", "마왕"),
+                                  "cp1251": ("Тень", "Бумажный кораблик", "ЛЕС")}.items():
+            for title in titles:
+                folder = self.make(title, title=title.encode(code_page), names=("a", "b", "c", "d"), terms=ENGLISH)
+                self.assertEqual(self.look(folder).title, title)
+
+    def test_not_enough_text(self):
+        game = self.look(title="森".encode("cp932"), terms=ENGLISH, code_page="cp932", said=TALK["cp932"])
+        self.assertEqual((game.title, game.facts["code_page"], game.facts["encoding"]), ("森", "cp932", None))
+        western = ["Übermut tut selten gut", "Où est-elle allée ?", "Öl", "\xb0\xb0\xb0"] * 40
+        game = self.look(name="western", title="Öl".encode("cp1252"), said=western)
+        self.assertEqual((game.title, game.facts["code_page"], game.facts["encoding"]), ("Öl", None, None))
 
     def test_no_title(self):
         self.assertEqual(self.look(self.make("The Folder", title=None)).title, "The Folder")
@@ -248,6 +314,32 @@ class RecognisingTests(Base):
         (folder / "RPG_RT.rs1").write_bytes(b"?")
         self.assertIn("encrypted", self.look(folder).problems[0])
 
+    def test_any_damage(self):
+        """Wherever a file ends or has other bytes: a game, with or without a problem, and no error."""
+        folder = self.make(names=NAMES, code_page="cp932", have="all", terms=JAPANESE, said=TALK["cp932"], shown=("絵",))
+        order = random.Random(5)
+        for name in ("RPG_RT.ldb", "RPG_RT.lmt", "Map0001.lmu"):
+            data = (folder / name).read_bytes()
+            for i in range(0, len(data), 1 + len(data) // 120):
+                changed = bytearray(data)
+                changed[i] = order.randrange(256)
+                for broken in (data[:i], data[:i] + bytes(len(data) - i), bytes(changed)):
+                    (folder / name).write_bytes(broken)
+                    self.assertLess(len(self.look(folder).problems), 2, (name, i))
+            (folder / name).write_bytes(data)
+        self.assertEqual(self.look(folder).problems, [])
+
+    def test_a_long_number(self):
+        folder, started = self.make(), time.monotonic()
+        (folder / "RPG_RT.ldb").write_bytes(b"\xff" * 1_000_000)
+        self.assertEqual(len(self.look(folder).problems), 1)
+        self.assertLess(time.monotonic() - started, 2)
+
+    def test_a_database_that_cant_be_read(self):
+        folder = self.make()
+        (folder / "RPG_RT.ldb").chmod(0)
+        self.assertEqual(self.look(folder).problems, ["RPG_RT.ldb can't be read: Permission denied."])
+
     def test_a_renamed_engine(self):
         folder = self.make(exe=None)
         (folder / "Config.exe").write_bytes(fixtures.exe(machine=0x14C))
@@ -255,7 +347,7 @@ class RecognisingTests(Base):
         (folder / "Play.exe").write_bytes(ENGINE)
         self.assertEqual(self.look(folder).exe.name, "Play.exe")
         self.assertEqual(self.look(folder / "Config.exe").exe.name, "Play.exe")
-        (folder / "Play2.exe").write_bytes(program({2: {"EXFONT": b"BM"}}))
+        (folder / "Play2.exe").write_bytes(fixtures.program({2: {"EXFONT": b"BM"}}))
         self.assertEqual(self.look(folder / "Play2.exe").exe.name, "Play2.exe", "the user chose this one")
         (folder / "RPG_RT.exe").write_bytes(b"MZ")
         self.assertEqual(self.look(folder).exe.name, "RPG_RT.exe")
@@ -288,10 +380,14 @@ class FileNameTests(Base):
         self.check(same, garbled=False, names=("Игра", "Ящик", "Лес", "ж"), code_page="cp1251", terms=None)
 
     def test_read_as_western_text(self):
-        for wrong in ("mac_roman", "cp437", "latin-1"):
+        for wrong in ("mac_roman", "cp437", "latin-1", "cp850", "cp852", "cp866"):
             self.check(lambda name: name.encode("cp932").decode(wrong))
-        self.check(lambda name: name.encode("gbk").decode("mac_roman"), names=("标题", "系统二", "世界", "龍"),
-                   code_page="gbk", terms=CHINESE)
+        # Windows-1252 has no character for five values, and some programs use control characters for them
+        self.check(lambda name: "".join(bytes([b]).decode("cp1252", "ignore") or chr(b) for b in name.encode("cp932")),
+                   names=("主人公", "戦闘", "森", "村人"))
+        for terms in (CHINESE, ENGLISH):
+            self.check(lambda name: name.encode("gbk").decode("mac_roman"), names=("标题", "系统二", "世界", "龍"),
+                       code_page="gbk", terms=terms)
 
     def test_finder_takes_some_names_for_utf_8(self):
         def finder(name):
@@ -349,7 +445,12 @@ class FileNameTests(Base):
         self.check(lambda name: name.replace("～", "〜").replace("―", "—"))
 
     def test_unpacked_on_a_chinese_pc(self):
-        self.check(lambda name: name.encode("cp932").decode("gbk"), names=("タイトル", "システム", "基本", "未使用"))
+        def on_that_pc(name):
+            return name.encode("cp932").decode("gbk")
+        names = ("タイトル", "システム", "基本", "未使用")
+        self.check(on_that_pc, names=names)
+        self.check(on_that_pc, names=names, terms=ENGLISH, said=TALK["cp932"], title="ゆめ".encode("cp932"))
+        self.check(on_that_pc, names=names, terms=ENGLISH, title="霧の灯台".encode("cp932"))
 
     def test_a_name_leads_to_no_other_folder(self):
         """Finder writes numbers only for bytes from 128 up. A crafted archive could have them for a slash."""
@@ -422,6 +523,16 @@ class NeedsTests(Base):
         (folder / "PICTURE").mkdir()
         (folder / "PICTURE/night.png").write_bytes(b"")
         self.assertFalse(self.look(folder).facts["needs_rtp"])
+
+    def test_the_free_rtp_in_chinese(self):
+        """Before and after it was downloaded."""
+        game = self.look(have=())
+        for there in (False, True):
+            with mock.patch.object(rm, "_rtp", lambda runtimes: self.tmp if there else self.tmp / "no"):
+                said = self.needs(game)["rtp"].summary
+            self.assertEqual("downloaded once (11 MB)" in said, not there)
+            self.assertNotRegex(translate(said, "zh-Hans").replace("RPG Maker", "").replace("App", "").replace(
+                "MB", ""), "[A-Za-z]")
 
     def test_patches(self):
         folder = self.make()
@@ -582,6 +693,22 @@ class BuildTests(Base):
             str(self.place(game, "Profiles")), "--log-file",
             f"{self.home}/Library/Logs/Game Transfer/{self.place(game).name}.log", "--no-log-color", "--rtp-path",
             f"{self.support}/RTP/2003:rtp", "--more"])
+
+    def test_links(self):
+        """The folder may have links to files elsewhere (a big folder on another disk). In an app they can't be."""
+        folder, outside = self.make(), self.tmp / "elsewhere"
+        (outside / "Sound").mkdir(parents=True)
+        (outside / "Sound/a.wav").write_text("a")
+        (folder / "Music").mkdir()
+        (folder / "Sound").symlink_to(outside / "Sound")
+        (folder / "Music/b.wav").symlink_to("../Title/title.png")
+        app = self.build(self.look(folder))
+        self.assertEqual((app.resources / "game/Sound/a.wav").read_text(), "a")
+        self.assertTrue((app.resources / "game/Music/b.wav").exists())
+        shutil.rmtree(app.path)
+        (folder / "Music/c.wav").symlink_to(outside / "Sound/a.wav")
+        with self.assertRaisesRegex(TransferError, r"link to another place: Music/c\.wav leads to .*elsewhere/Sound/a\."):
+            self.build(self.look(folder))
 
     def test_the_check_shows_and_plays_nothing(self):
         """The common test start with a program that says what the player says. Whoever plays in test mode gets a window

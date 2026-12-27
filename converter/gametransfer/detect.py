@@ -15,17 +15,24 @@ from pathlib import Path
 from . import engines
 from .language import remember
 from .model import Game, InputError, Source, plain_name, plain_text
-from .pe import opened
+from .pe import is_old, opened
 
 # Words that say nothing about the game: the program of every RPG Maker game is called Game.exe, that of many Chinese
-# ones 开始游戏.exe ("start the game"). In square brackets: the simplified, traditional and Japanese forms.
+# ones 开始游戏.exe ("start the game"), and a game that never got a title is 無題. In square brackets: the simplified,
+# traditional and Japanese forms.
 GENERIC = re.compile(
     r"rpg_rt|easyrpg|application|app|launcher|launch|player|play|games?|start(er)?|run|main|project|untitled|new|my|"
     r"windows|win|release|build|index|electron|www|nw(\.?js)?|exe|(32|64)[ _-]?bit|x(?=32|64|86)|"
+    r"rpg|maker|title|no ?name|test|demo|"
     r"[开開]始|[启啟啓起][动動]器?|[运運]行|[执執]行|実行|[进進]入|打[开開]|[游遊][戏戲]|主程[序式]|"
-    r"ゲーム|スタート|プレイ|本体|게임|시작|실행|플레이")
+    r"[无無][标標]?[题題]|未命名|新[建規]|新しい|工程|[项項]目|[专專]案|[标標][题題]|[测測][试試]|"
+    r"ゲーム|スタート|プレイ|本体|プロジェクト|ツクール|タイトル|テスト|"
+    r"게임|시작|실행|플레이|제목 ?없음|새|프로젝트|테스트")
 VERSION = re.compile(r"v(er(sion)?)?(?=[ ._]*\d)")
-ARCHIVES = {".zip", ".rar", ".7z", ".lzh", ".lha", ".gz", ".tar", ".xz", ".cab", ".iso", ".001"}
+ARCHIVES = {".zip", ".zipx", ".z01", ".rar", ".r00", ".7z", ".001", ".lzh", ".lha", ".cab", ".arj", ".ace", ".alz",
+            ".egg", ".sit", ".sitx", ".tar", ".gz", ".tgz", ".bz2", ".tbz", ".xz", ".txz", ".zst",
+            ".iso", ".mdf", ".mds", ".nrg", ".cue", ".ccd", ".img", ".dmg"}
+ESCAPED = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a letter that is no text for it
 DEPTH = 3  # how many folders deep a game may be inside the chosen one
 MANY = 400  # how many folders are looked at on each of these levels
 
@@ -53,6 +60,9 @@ def identify(path):
         raise InputError("This is a Mac app already. Choose the Windows game: its .exe file or its folder.")
     if source.is_file and source.path.suffix.lower() in ARCHIVES:
         raise InputError(f"{source.path.name} is an archive. Unpack it first, then choose the game's folder.")
+    if source.is_file and source.path.suffix.lower() == ".msi":
+        raise InputError(f"{source.path.name} is an installer, not the game itself. Install it on Windows, then choose "
+                         "the folder with the installed game.")
     found = _ask(source)
     if not found or found[0].problems:
         source.check()
@@ -62,6 +72,8 @@ def identify(path):
             raise InputError("This folder has more than one game: " + ", ".join(
                 str(s.folder.relative_to(source.folder)) for s, _g, _b in inner[:5]) + ". Choose one of them.")
         found = inner[0][1:] if inner else None
+    if not source.is_file or found and found[0].whole_folder or "\\" in source.path.name:
+        _check_folders(found[0].folder if found else source.folder)
     if not found:
         try:
             found = recognise(_only_folder(source)), None
@@ -75,6 +87,17 @@ def identify(path):
     game.app_name = plain_name(game.app_name) if game.app_name else app_name(game)
     remember(game.title, game.app_name, game.folder, game.exe)
     return game, backend
+
+
+def _check_folders(folder):
+    """Some programs for Windows write "www\\data\\Map001.json" into an archive. Finder makes one file of that, right in
+    the game's folder. (A game that was played on this Mac before may have left one or two such files.)"""
+    wrong = [name for name in Source.names(folder) if "\\" in ESCAPED.sub("", name)]
+    wrong = [name for name in wrong if not os.path.isdir(folder / name.split("\\")[0])]
+    if len(wrong) > 2:
+        raise InputError(f"The files of this game aren't in their folders: one is called {wrong[0]}. The program that "
+                         "unpacked the game can't read this kind of archive. Unpack it again with another program, for "
+                         "example The Unarchiver.")
 
 
 def game_at(folder):
@@ -168,6 +191,8 @@ PACKERS = {".enigma1": "Enigma Virtual Box", ".enigma2": "Enigma Virtual Box", "
 INSTALLERS = [(b"Inno Setup Setup Data", "Inno Setup"), (b"Nullsoft.NSIS.exehead", "NSIS"), (b"NullsoftInst", "NSIS"),
               (b"InstallShield", "InstallShield")]
 XP3 = b"XP3\r\n \n\x1a\x8bg\x01"
+# What stands behind the program in a self-extracting archive: 7-Zip (often after its settings), RAR, LZH, CAB
+UNPACKS_ITSELF = re.compile(rb"7z\xbc\xaf\x27\x1c|Rar!\x1a\x07|\A..-lh[0-9a-z]-|\AMSCF\0\0\0\0", re.S)
 
 
 def recognise(source):
@@ -200,6 +225,9 @@ def recognise(source):
         raise InputError(f"There is only an archive here ({packed[0]}). Unpack it first, then choose the game's folder."
                          if packed else
                          "No Windows game was found here. Choose the game's .exe file or the folder it is in.")
+    if not looked and is_old(exe):
+        raise InputError(f"{exe.name} is a program for MS-DOS or Windows 3.1. Game Transfer can't convert those. DOSBox "
+                         "can play many of them.")
     if not looked:
         raise InputError(f"{exe.name} is not a Windows program, or it is damaged.")
     packer = f" It is packed with {looked['packer']}, which hides what is inside." if looked.get("packer") else ""
@@ -214,6 +242,10 @@ def _closed(exe, looked):
         return "installer", f"an installer ({looked['installer']})", (
             f"{exe.name} is an installer, not the game itself. Install or unpack it on Windows (or with a tool "
             "such as innoextract), then choose the folder with the installed game.")
+    if looked.get("archive"):
+        return "archive", "a self-extracting archive", (
+            f"{exe.name} is a self-extracting archive, not the game itself. Unpack it first, with The Unarchiver for "
+            "example or by opening it on Windows, then choose the game's folder.")
     if looked.get("packer") == "Enigma Virtual Box":
         return "packed", "a packed program (Enigma Virtual Box)", (
             f"{exe.name} has the whole game packed into one file with Enigma Virtual Box, so its engine can't "
@@ -246,17 +278,19 @@ def _program(exe):
         head, end = program.data[:1 << 20], program.end
         tail = program.data[end:end + (1 << 16)]
         out["installer"] = next((tool for sign, tool in INSTALLERS if sign in head or sign in tail), None)
+        out["archive"] = bool(UNPACKS_ITSELF.search(tail)) or "CABINET" in dict(program.resources(10)) or any(
+            name.lower().endswith(".exe") for name in _zipped(exe))
         if XP3 in tail or program.data.find(XP3, 0, 1 << 24) >= 0:
             out["engine"] = "kirikiri"
-        elif any(name.startswith("love") for name in program.imports()) or _zip_has(exe, "main.lua"):
+        elif any(name.startswith("love") for name in program.imports()) or "main.lua" in _zipped(exe):
             out["engine"] = "love"
         return out
 
 
-def _zip_has(path, name):
-    """Is there a zip file at the end of the program with this file in it?"""
+def _zipped(path):
+    """The names in the zip file at the end of the program, if there is one."""
     try:
         with zipfile.ZipFile(path) as z:
-            return name in z.namelist()
+            return z.namelist()
     except (zipfile.BadZipFile, OSError, struct.error, ValueError, NotImplementedError):
-        return False
+        return []

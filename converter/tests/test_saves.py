@@ -137,7 +137,7 @@ class SavesTests(SavesCase):
         """From another Mac, without the list. Files with the names this game uses tell that they are its saves."""
         for number, (there, mine, taken) in enumerate((
                 (("file1.rpgsave", "global.rpgsave"), (), True), (("Save01.lsd",), (), True), (("Save1.rvdata2",), (), True),
-                (("Save01.lsd", "RPG_RT.exe", "RPG_RT.ldb"), (), False),  # the Windows game: its saves are in its folder
+                (("Save01.lsd", "RPG_RT.exe", "RPG_RT.ldb"), (), None),  # the Windows game: its saves are in its folder
                 (("Save1.rxdata", "Game.ini"), (), True),  # the game's settings, which it writes there itself
                 (("Save1.rxdata", "Game.ini", "Data/x", "Graphics/x"), (), False), (("notes.txt",), ("slot.dat",), False),
                 (("slot.dat", "options.cfg"), ("slot.dat",), True), (("slot.dat", "Game.exe"), ("slot.dat",), False),
@@ -149,6 +149,10 @@ class SavesTests(SavesCase):
             for chosen in (disk, disk / "Game"):
                 saves.reset(folder, self.home)
                 (disk / saves.OWNERS).unlink(missing_ok=True)
+                if taken is None and chosen != disk:
+                    with self.assertRaisesRegex(InputError, "outside the game's folder"):
+                        self.move(chosen, folder)
+                    continue
                 other = disk / "Game (2)" if chosen == disk else disk / "Game/Game"
                 self.assertEqual(self.move(chosen, folder)["location"], str(disk / "Game" if taken else other), there)
             self.assertEqual({(disk / "Game" / name).read_text() for name in there}, {"there"})
