@@ -180,9 +180,10 @@ screen_tests() {
   plutil -insert CFBundleIdentifier -string local.gametransfer.uisnapshots $bundle/Info.plist
   plutil -insert CFBundleDevelopmentRegion -string en $bundle/Info.plist
   plutil -insert LSBackgroundOnly -bool true $bundle/Info.plist  # not even an icon in the Dock
+  grep -v '^@main$' $app/GameTransfer/GameTransferApp.swift > $work/ui/GameTransferApp.swift  # the tests have their own
   keep build-screens compile -parse-as-library -o $bundle/MacOS/UISnapshots \
-    $app/GameTransfer/{JSON,PythonFinder,Preflight,SavesInfo,Converter,ConversionResult,Language,AppModel,SetupView,RunningViews,ResultView}.swift \
-    $here/UISnapshots.swift
+    $app/GameTransfer/{JSON,PythonFinder,Preflight,SavesInfo,Converter,ConversionResult,Language,AppModel,SetupView,RunningViews,ResultView,Headless}.swift \
+    $work/ui/GameTransferApp.swift $here/UISnapshots.swift
   [[ $(<$work/build-screens.code) == 0 ]] || return
 
   # snapshots <name> [variable=value]... -- <argument>...
@@ -199,6 +200,8 @@ screen_tests() {
   snapshots screens GAMETRANSFER_CONVERTER_PATH=$stub -- $game $work/screens $pictures/en -AppleLanguages '(en)'
   snapshots screens-zh-Hans GAMETRANSFER_CONVERTER_PATH=$stub -- --pictures $game $work/screens-zh-Hans $pictures/zh-Hans \
     -AppleLanguages '(zh-Hans)'
+  snapshots quit GAMETRANSFER_CONVERTER_PATH=$stub GAMETRANSFER_DEFAULTS=$work/quit/settings -- --quit $game \
+    $work/quit $pictures/en -AppleLanguages '(en)'
 
   # A made-up RPG Maker MV game, a made-up app of it that keeps its saves where the converter would put them, and an RPG
   # Maker 2000 game without the pictures that came with RPG Maker, by the converter's own test helper.
@@ -378,9 +381,13 @@ expect usage-test 64 '+usage: GameTransfer --headless'
 
 # ---- The window --------------------------------------------------------------------------------------------------------------------
 expect build-screens 0
-for name in screens screens-zh-Hans real-screens-en real-screens-zh-Hans; do
+for name in screens screens-zh-Hans real-screens-en real-screens-zh-Hans quit; do
   [[ -f $work/$name.log ]] && grep -v '^PASS' $work/$name.log
-  [[ $name == screens* ]] && note="pictures in $pictures/${${name#screens-}/screens/en}" || note="with the real converter"
+  case $name in
+    screens*) note="pictures in $pictures/${${name#screens-}/screens/en}" ;;
+    real-*) note="with the real converter" ;;
+    quit) note="with AppKit's own quitting" ;;
+  esac
   result $name $(( $(cat $work/$name.code 2> /dev/null || print 1) == 0 )) \
     "$(grep -c '^PASS' $work/$name.log 2> /dev/null) checks, $note"
 done

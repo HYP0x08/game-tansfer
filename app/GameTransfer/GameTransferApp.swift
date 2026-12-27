@@ -28,7 +28,7 @@ struct GameTransferApp: App {
 }
 
 /// Closing the window doesn't stop a game or a conversion: the app stays in the Dock until that is over. Only quitting
-/// stops it, and asks first.
+/// stops it, and asks first (AppModel.quit). Otherwise closing the window quits.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
@@ -47,7 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The new one first: when it can't be opened, this one stays.
             NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
                 DispatchQueue.main.async {
-                    if let error { NSAlert(error: error).runModal() } else { NSApp.terminate(nil) }
+                    if let error { NSAlert(error: error).runModal() } else {
+                        // Not in this block: the main queue does nothing else until it is over, and quitting may have
+                        // to wait for something that needs the main queue.
+                        NSApp.perform(#selector(NSApplication.terminate(_:)), with: nil, afterDelay: 0)
+                    }
                 }
             }
         }
@@ -59,9 +63,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { !model.isBusy }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.isBusy else { return .terminateNow }
-        guard model.isStopping || model.ask(model.quitAlert()) == .alertSecondButtonReturn else { return .terminateCancel }
-        model.stop { sender.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        model.quit { sender.reply(toApplicationShouldTerminate: $0) }
     }
 }

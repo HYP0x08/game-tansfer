@@ -6,12 +6,13 @@ import UniformTypeIdentifiers
 
 /// Drives the window's AppModel through real runs of the stub converter, checks what the window would show and do, and
 /// renders the screens as pictures. No window is opened and no window server is needed: keep it that way. Whoever runs
-/// the tests is working on this Mac. Built by run_tests.sh from the app's sources (minus its entry point) into a small app
-/// bundle, so that it finds the app's translations.
+/// the tests is working on this Mac. Built by run_tests.sh from the app's sources, without their "@main", into a small
+/// app bundle, so that it finds the app's translations.
 ///   UISnapshots <game.exe> <work folder> <picture folder>              every check, pictures in English
 ///   UISnapshots --pictures <game.exe> <work folder> <picture folder>   only pictures, in the language it is started with
 ///   UISnapshots --real <game.exe> <work folder> <converted app>        a few checks with the real converter: does the
 ///                                                                      window understand its answers?
+///   UISnapshots --quit <game.exe> <work folder> <picture folder>       one check: AppKit really quits the app
 /// $GAMETRANSFER_STUB_DIR has to be a folder for the stub's notes. Exit code 0 when every check passed.
 @main
 enum UISnapshots {
@@ -22,9 +23,10 @@ enum UISnapshots {
 
     @MainActor static func main() {
         var args = Array(CommandLine.arguments.dropFirst())
-        let mode = ["--pictures", "--real"].contains(args[0]) ? args.removeFirst() : ""
+        let mode = ["--pictures", "--real", "--quit"].contains(args[0]) ? args.removeFirst() : ""
         let game = URL(fileURLWithPath: args[0])
         (work, pictures, stub) = (args[1], args[2], ProcessInfo.processInfo.environment["GAMETRANSFER_STUB_DIR"] ?? "")
+        if mode == "--quit" { quitForReal(game) }
         let model = newModel()
         model.showDetails = true  // render the log expanded
         if mode == "--pictures" {
@@ -39,6 +41,7 @@ enum UISnapshots {
             checkRequirements(model, game)
             checkOtherGame(model, game)
             checkQuestions(model)
+            checkQuitting(model, game)
             checkLanguage(game)
         }
         let left = { ["preflight", "convert", "run", "saves"].flatMap(processes).filter { !gone($0) } }
@@ -46,10 +49,14 @@ enum UISnapshots {
         exit(failures == 0 ? 0 : 1)
     }
 
-    /// A model with a settings file of its own; the user's settings are never touched. A question or a panel that
-    /// nobody expected fails the test, and so does opening something: the real ones would show a window.
+    /// A model with a settings file of its own; the user's settings are never touched.
     @MainActor static func newModel(_ settings: String = "main") -> AppModel {
-        let model = AppModel(settings: "\(work)/settings-\(settings)")
+        quiet(AppModel(settings: "\(work)/settings-\(settings)"))
+    }
+
+    /// A question or a panel that nobody expected fails the test, and so does opening something: the real ones would
+    /// show a window.
+    @MainActor static func quiet(_ model: AppModel) -> AppModel {
         model.ask = { alert in
             check("ui-unexpected-question", false, alert.messageText)
             return .abort
@@ -333,18 +340,6 @@ enum UISnapshots {
             model.startOver()
             settle(model)
         }
-
-        // Quitting: the game is closed first, then the app may go.
-        mode(play: "long")
-        model.play()
-        wait { model.gameIsRunning }
-        var mayQuit = false
-        let last = pid(in: "game.pid")
-        model.stop { mayQuit = true }
-        let waited = !mayQuit
-        wait(8) { mayQuit }
-        check("ui-quit-closes-the-game", waited && mayQuit && gone(last), "the app waits until the game is closed")
-        settle(model)
     }
 
     // MARK: - Saves
@@ -694,6 +689,88 @@ enum UISnapshots {
         model.stop()  // before the converter has even been started
         let stopped = wait(3) { model.screen == .setup }
         check("ui-cancel-at-once", stopped && model.notice != nil && calls("convert").count == before, model.notice ?? "it runs on")
+    }
+
+    // MARK: - Quitting
+
+    /// What macOS is told when the user quits. It asks the same after the window was closed, unless a game or a
+    /// conversion runs.
+    @MainActor static func checkQuitting(_ model: AppModel, _ game: URL) {
+        var replies: [Bool] = [], questions = 0, windows = 0, answer = NSApplication.ModalResponse.alertFirstButtonReturn
+        let unexpected = model.ask, quit = { model.quit { replies.append($0) } }
+        model.ask = { _ in
+            questions += 1
+            return answer
+        }
+        model.showWindow = { windows += 1 }
+        defer { (model.ask, model.showWindow) = (unexpected, {}) }
+        /// Starts something, quits, and waits for the reply. It has to come once, and only when the thing is over.
+        func quitting(_ start: () -> Void) -> Bool {
+            (replies, questions, windows) = ([], 0, 0)
+            start()
+            let waits = quit() == .terminateLater && replies.isEmpty
+            wait { !replies.isEmpty }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+            return waits && replies.count == 1 && !model.isBusy && !model.isChangingSaves
+        }
+
+        choose(model, game, "ready")
+        check("ui-quit-now", quit() == .terminateNow && questions == 0, "nothing runs, so nothing is asked")
+        mode(convert: "slow", play: "long")
+        let stayed = quitting {
+            model.convert()
+            wait { model.progress > 0 }
+            check("ui-quit-kept", quit() == .terminateCancel && questions == 1 && !model.isStopping, "Keep Converting")
+            answer = .alertSecondButtonReturn
+        }
+        check("ui-quit-converting", stayed && replies == [true] && questions == 2 && gone(processes("convert").last), "asked, and then it is stopped")
+        settle(model)
+        var sleeper: pid_t?
+        let closed = quitting {
+            model.play()
+            wait { model.gameIsRunning }
+            sleeper = pid(in: "game.pid")
+        }
+        check("ui-quit-closes-the-game", closed && replies == [true] && questions == 1 && gone(sleeper), "the app waits until the game is closed")
+        settle(model)
+
+        // A change of the saves can't be broken off. How it ended has to be seen when it didn't work.
+        let move = { (name: String) in { model.changeSaves(.move(to: URL(fileURLWithPath: "\(work)/Slow \(name)"))) } }
+        let moved = quitting(move("Saves"))
+        check("ui-quit-saves", moved && replies == [true] && questions + windows == 0 && model.saves?.custom == true,
+              "waited for, without a question: \(model.saves?.message ?? "nothing said")")
+        let refused = quitting(move("Not Allowed"))
+        check("ui-quit-saves-failed", refused && replies == [false] && questions == 0 && windows == 1
+                  && model.savesError?.contains("Permission denied") == true, "the app stays and shows why: \(model.savesError ?? "nothing said")")
+        check("ui-quit-after-that", quit() == .terminateNow && replies == [false], "and can be quit then")
+        forgetSaves()
+        choose(model, game, "ready")
+    }
+
+    /// AppKit quits, with the app's own delegate, while the saves are being changed. It waits for the answer in a run
+    /// loop mode of its own. If the change didn't go on in there, the app would hang, and no other test would notice.
+    @MainActor static func quitForReal(_ game: URL) -> Never {
+        let app = NSApplication.shared, delegate = AppDelegate(), model = quiet(delegate.model)
+        app.delegate = delegate
+        choose(model, game, "ready")
+        model.changeSaves(.move(to: URL(fileURLWithPath: "\(work)/Slow Saves")))
+        let whenClosed = delegate.applicationShouldTerminateAfterLastWindowClosed(app)
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                check("quit-waits-for-the-saves", whenClosed && !model.isChangingSaves && model.saves?.custom == true,
+                      model.saves?.message ?? "the app was gone before the change was over")
+                exit(failures == 0 ? 0 : 1)
+            }
+        }
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 20)
+            check("quit-waits-for-the-saves", false, "the app hangs")
+            exit(1)
+        }
+        // Outside of the main queue, as a key or a click does it. In a block of that queue AppKit would wait for ever.
+        RunLoop.main.perform { MainActor.assumeIsolated { app.terminate(nil) } }
+        app.run()
+        exit(1)
     }
 
     // MARK: - The language

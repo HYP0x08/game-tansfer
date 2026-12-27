@@ -69,8 +69,11 @@ It shows what the converter answers, so a new backend needs no change here.
 - **Open Game, Play in Test Mode and Show in Finder** first look whether the app is still in its folder (`finishedApp`),
   and say so when it isn't. Otherwise nothing visible happens: what the launcher of the test mode writes, nobody sees.
 - **Closing the window** stops nothing. The app stays in the Dock and quits by itself when a game that was played with
-  the window closed has ended; after a conversion the window comes back. **Quitting** asks, then closes the game or
-  cancels the conversion, and waits for that.
+  the window closed has ended; after a conversion the window comes back. When neither runs, closing the window quits.
+- **Quitting** asks, then closes the game or cancels the conversion, and waits for that (`AppModel.quit`). A change of
+  the saves can't be broken off: the app waits for it without a question, and stays when it didn't work, to show why.
+  Quitting a second time meanwhile ends the app at once. That is macOS's own rule; the converter then finishes the
+  change alone.
 
 ## Saves
 
@@ -154,15 +157,16 @@ nothing runs that it would break off (`canRestart`).
 |---|---|
 | headless runs with the stand-in converter (`tests/stub_converter`) | arguments, environment, events as they happen, results, exit codes, cancelling, a broken first Python |
 | `tests/UISnapshots.swift` | the window's model through every kind of answer; the menus, the questions, and buttons as VoiceOver reads them; every screen as a picture, without opening a window |
+| the same with `--quit` | AppKit quits, with the app's own delegate, and waits for a change of the saves first |
 | the same with the real converter | the app understands what the real one says, and really moves saves and back |
 | texts, Command Line Tools | every text has a translation; it compiles without Xcode |
 | the standalone app, moved to another folder | complete with all licenses, signed, no path of this Mac in it, still signed after running; the Unity part answers; a VX Ace game (made up) is converted with the mkxp-z inside (made up, too) |
 | builds without mkxp-z and with half of one | a note and an app that works; no app |
 | `GAMETRANSFER_TEST_GAME=<game>` | a real conversion with both kinds of app, without the test start |
 
-The stand-in's modes are listed at the top of `stub_converter/gametransfer/convert.py`, `preflight.py` and `run.py`.
-When the protocol changes, change the stand-in in the same step. At the end, nothing that was started may still be
-running (`nothing-left-running`).
+The stand-in's modes are listed at the top of `stub_converter/gametransfer/convert.py`, `preflight.py`, `run.py` and
+`saves.py`. When the protocol changes, change the stand-in in the same step. At the end, nothing that was started may
+still be running (`nothing-left-running`).
 
 `app/tests/test_build_dmg.sh` tests the dmg script on its own.
 
@@ -173,7 +177,7 @@ this, and new tests have to:
 
 - Views and alerts are drawn into pictures and never put on the screen. The bundle that does it is `LSBackgroundOnly`.
 - The app asks every question through `AppModel.ask`, shows every open panel through `pick`, and opens things only
-  through `open` and `showFile`. The tests replace all four (`newModel`), and what they don't expect fails the test.
+  through `open` and `showFile`. The tests replace all four (`quiet`), and what they don't expect fails the test.
 - The stand-in's game is `/bin/sleep`, and its test mode launcher only writes a line into a file.
 - Every program gets `GAMETRANSFER_TEST=quiet`, and real conversions get `--no-boot-test` on top of that.
 - Dmgs are attached with `-nobrowse`.
@@ -187,9 +191,10 @@ this, and new tests have to:
   conversion runs, opening it again from the Dock, the question before quitting, the window in Chinese.
 
 Not tried yet: a test start of a real game since there are three kinds of it (`auto` and `window` have only been given
-to the stand-in so far), its pop-up button, the menu Language and Restart Now in the real app, the About window, a hand
-on the mouse, the open panels, Open Game, games of RPG Maker MZ, XP, VX, VX Ace and Unity in the window, another Mac,
-macOS 13 to 15, an account without Homebrew.
+to the stand-in so far), its pop-up button, the menu Language and Restart Now in the real app, Choose Game… in the menu
+bar while something runs, quitting while the saves are being moved, the About window, a hand on the mouse, the open
+panels, Open Game, games of RPG Maker MZ, XP, VX, VX Ace and Unity in the window, another Mac, macOS 13 to 15, an
+account without Homebrew.
 
 ## Pitfalls
 
@@ -227,6 +232,9 @@ macOS 13 to 15, an account without Homebrew.
   it writes into the user's settings; `UserDefaults(suiteName: "<absolute path>")` is a file of its own. AppKit itself
   saves the window's position there: give a test app that opens a real window its own bundle identifier, and call
   `window.setFrameAutosaveName("")` first.
+- **`NSApp.terminate` hangs in a block of the main queue or a main-actor `Task`** when the app has to wait before it
+  quits (`.terminateLater`). AppKit waits inside of the call, the main queue does nothing else until its block is over,
+  and so the reply never comes. A key, a click and `perform(_:with:afterDelay:)` don't come through that queue.
 - **Looking up `AppleLanguages` always finds something**: without an entry of the app's own it goes on to the system's
   languages. `persistentDomain(forName:)` has the app's own entry, or nothing.
 - **A menu can be tested without a window**: `NSHostingMenu(rootView:)` (macOS 14.4) makes the NSMenu. To choose an

@@ -87,7 +87,7 @@ final class AppModel: ObservableObject {
     private var preflightTask: Task<Void, Never>?
     private var pendingLog: [String] = []
     private var lastStage = ""
-    private var afterStop: (() -> Void)?
+    private var quitting: ((Bool) -> Void)?  // the user has quit; this waits for the end of what is going on
 
     /// The settings file named by $GAMETRANSFER_DEFAULTS (a path without ".plist"; the tests use that). nil: the user's
     /// settings.
@@ -310,7 +310,6 @@ final class AppModel: ObservableObject {
         isChangingSaves = true
         (savesMessage, savesError) = (nil, nil)
         Task {
-            defer { isChangingSaves = false }
             do {
                 let saves = try await converter.saves(of: target, change)
                 if isResult {
@@ -322,6 +321,11 @@ final class AppModel: ObservableObject {
             } catch {
                 savesError = error.localizedDescription
             }
+            isChangingSaves = false
+            guard let reply = quitting else { return }
+            quitting = nil
+            if savesError != nil { showWindow() }  // it may have been closed, which quits too
+            reply(savesError == nil)
         }
     }
 
@@ -378,13 +382,6 @@ final class AppModel: ObservableObject {
         converter.cancel()
     }
 
-    /// Stops what is running, then calls `body` (for quitting).
-    func stop(then body: @escaping () -> Void) {
-        guard isBusy else { return body() }
-        afterStop = body
-        stop()
-    }
-
     private func apply(_ event: ConverterEvent) {
         switch event {
         case let .stage(_, message, value):
@@ -438,9 +435,9 @@ final class AppModel: ObservableObject {
         screen = self.result == nil ? .setup : .result
         (isStopping, gameIsRunning) = (false, false)
         if screen == .setup { refreshPreflight() }  // the saves may be somewhere else now
-        if let body = afterStop {
-            afterStop = nil
-            body()
+        if let reply = quitting {
+            quitting = nil
+            reply(true)
         } else if result.outcome == .played {
             closeIfHidden()
         } else if result.outcome != .cancelled {
@@ -519,6 +516,17 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: Quitting, and the language
+
+    /// The user wants to quit, or has closed the window while no game or conversion runs. One that runs is stopped,
+    /// after a question. A change of the saves can't be broken off, so it is waited for; when it didn't work, the app
+    /// stays and shows why. `reply` tells macOS how that ended: whether the app may go.
+    func quit(_ reply: @escaping (Bool) -> Void) -> NSApplication.TerminateReply {
+        if isBusy && !isStopping && ask(quitAlert()) != .alertSecondButtonReturn { return .terminateCancel }
+        guard isBusy || isChangingSaves else { return .terminateNow }  // or it ended while the question was there
+        quitting = reply
+        stop()
+        return .terminateLater
+    }
 
     /// The question before quitting while something runs.
     func quitAlert() -> NSAlert {

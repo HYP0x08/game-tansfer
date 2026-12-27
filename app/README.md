@@ -51,8 +51,8 @@ macOS 13 or newer.
    normal place, and with **Import Saves…** the game goes on with others: those of the Windows game, a backup, or ones
    that were kept earlier. Existing saves are never deleted.
 
-Closing the window doesn't stop a game or a conversion; quitting asks first. The next game can be chosen when that is
-over.
+Closing the window doesn't stop a game or a conversion; quitting asks first. While saves are being moved, the app waits
+for that before it quits. The next game can be chosen when all of that is over.
 
 **Language**: in the menu Game Transfer > Language, choose System Default, English or 简体中文. It counts from the next
 time the app is opened; when nothing is running, the app offers to restart at once. The converter's messages follow.

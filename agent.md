@@ -213,6 +213,8 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 - **What VoiceOver reads can be tested without a window**: a view's texts, its buttons, and pressing them (`Reading` in
   `app/tests/UISnapshots.swift`). A view only tells it while `accessibilityEnhancedUserInterface` is set on the
   `NSApplication`.
+- **`NSApp.terminate` hangs in a block of the main queue or a main-actor `Task`** when the app has to wait before it
+  quits. From a key, a click or `perform(_:with:afterDelay:)` it works, and tests have to call it like that, too.
 
 ## Texts and translations
 
