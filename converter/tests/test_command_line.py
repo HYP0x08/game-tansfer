@@ -86,6 +86,14 @@ class SlipTests(CommandCase):
             self.assertRegex(self.said(command, *str(game).split(), language="zh-Hans"), "^多出来的内容：.*Sky。.*引号")
         self.assertEqual(self.said("saves", game, "--move-to", "/My", "Disk"),
                          "This is too much: Disk. A path with spaces needs quotes around it.")
+        # a dash in the name
+        self.assertEqual(self.said("play", *"Quest - The Game".split()),
+                         "This is too much: - The Game. A path with spaces needs quotes around it.")
+        for command, words in ("check", "Quest -Sub Title-"), ("convert", "Quest -Sub Title-"), ("saves", "Quest -Sub"):
+            self.assertEqual(self.said(command, *words.split()),
+                             "There is no option -Sub. A path with spaces needs quotes around it.")
+            self.assertEqual(self.said(command, *words.split(), language="zh-Hans"),
+                             "没有 -Sub 这个选项。路径里有空格时，要用引号把它括起来。")
         # one space, so the rest could be the folder for the app
         self.assertEqual(self.said("convert", self.tmp / "Sea and Sky/Day", "One", "--test", "off"),
                          "This is too much: One. A path with spaces needs quotes around it.")

@@ -36,7 +36,7 @@ def typed(ap, argv, needed="Say which game: its .exe or its folder."):
     """The arguments. What people get wrong most is said in their language, without argparse's words for it: a path with
     spaces has no quotes around it, or there is no game at all."""
     args, more = ap.parse_known_args(argv)
-    unknown = [word for word in more if word.startswith("-")]
+    unknown = [word for word in more if word.startswith("-") and word != "-"]  # "Quest - The Game" is a path
     if "output" in args and not unknown:
         if more and not args.output:  # argparse doesn't wait for it any more when an option came before it
             args.output = more.pop(0)
@@ -44,6 +44,8 @@ def typed(ap, argv, needed="Say which game: its .exe or its folder."):
             more.insert(0, args.output)
     if unknown:
         wrong = f"There is no option {unknown[0]}."
+        if not unknown[0].startswith("--"):  # "Quest -Sub Title-" may be a path, too
+            wrong = f"There is no option {unknown[0]}. A path with spaces needs quotes around it."
     elif more:
         wrong = f"This is too much: {' '.join(more)}. A path with spaces needs quotes around it."
     elif not args.game and not getattr(args, "install_package", None):
