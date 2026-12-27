@@ -156,9 +156,10 @@ signed), and `run` must not change the user's game either. `rpgmaker_rgss_saves.
   seen any more. When it has another date, it came with a new version of the game and is seen again.
 - **The folder can't be reached** (a disk that isn't connected): the game shows a message and ends. It creates nothing:
   a game that started with an empty list of saves would look as if they were lost.
-- **The user's folders in Windows** are below `Windows/` in the save folder: `%USERPROFILE%`, with `Documents`,
-  `My Documents`, `Saved Games` and `Desktop` in it, `%APPDATA%` and `%LOCALAPPDATA%`. They are made when a script names
-  one of these. `%USERNAME%` is always `Player`: games show the name, and the Mac user's is nobody's business.
+- **Folders that every Windows has** are below `Windows/` in the save folder (`PLACES`): `%USERPROFILE%`, with
+  `Documents`, `My Documents`, `Saved Games` and `Desktop` in it, `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%`, and
+  `%SystemRoot%` with `Fonts` in it, for games that install a font. They are made when a game asks for one of them.
+  `%USERNAME%` is always `Player`: games show the name, and the Mac user's is nobody's business.
 - **Names without an encoding**, or in the one of the game's country, become UTF-8 first (`utf8()`). See "Pitfalls".
 
 Saves that lie beside the Windows program are copied into the empty save folder once (`SaveSpec.seed`), not into the
@@ -304,8 +305,8 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 - **Errors in our first scripts are only noticed later.** An exception or `exit` there is ignored at that moment, the
   remaining ones still run, and then the engine stops before the game's scripts.
 - **One character in another encoding, even in a comment**, and Ruby refuses to search in that script (`invalid byte
-  sequence in UTF-8`). Our search for `APPDATA` failed, and by the point before, nothing of the game ran. Search in the
-  bytes (`script.b =~ /.../n`), or `scrub` the text first.
+  sequence in UTF-8`). A search of ours in all scripts failed that way, and by the point before, nothing of the game ran.
+  `scrub` a text of the game first, or search in its bytes (`script.b =~ /.../n`).
 - **The engine lists all files at the start.** What a game writes and then loads as a picture isn't found:
   `System.reload_cache`, which `Bitmap.new` does when it is needed.
 - **In encrypted archives `a` and `A` differ** for `load_data`. `System.desensitize` gives the right spelling.

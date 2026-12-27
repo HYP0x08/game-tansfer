@@ -19,6 +19,10 @@ module GameTransfer
   MEDIA = /\.(png|jpe?g|bmp|gif|ogg|oga|mp3|wav|flac|midi?)\z/i
   TEXTS = /\.(txt|ini|cfg|conf|csv|tsv|json|xml|ya?ml|html?|log|lang|rb)\z/i
   DELETED = ".game-transfer-deleted"
+  # Variables that every Windows has, and what they name here, below "Windows" in the save folder
+  PLACES = { "USERPROFILE" => "", "APPDATA" => "AppData/Roaming", "LOCALAPPDATA" => "AppData/Local",
+             "TEMP" => "AppData/Local/Temp", "TMP" => "AppData/Local/Temp", "SYSTEMROOT" => "Windows",
+             "WINDIR" => "Windows" }
 
   # Ruby's own functions, as they were before this file changed them
   EXIST, FOLDER, WRITABLE = File.method(:exist?), File.method(:directory?), File.method(:writable?)
@@ -235,11 +239,12 @@ module GameTransfer
       true
     end
 
-    # The folder that stands for the user's folder in Windows, or one in it.
-    def windows(name = "")
-      folder = File.join(SAVES, "Windows", name).chomp("/")
-      make(folder)
-      folder
+    # A folder that stands for one of Windows. It and those that games expect in it are made when a game asks for it.
+    def windows(name)
+      ["Documents", "My Documents", "Saved Games", "Desktop", "Windows/Fonts", name].each do |folder|
+        make(File.join(SAVES, "Windows", folder))
+      end
+      File.join(SAVES, "Windows", name).chomp("/")
     end
 
     # Let mkxp-z look for pictures, sounds and data in the save folder first. The folders it has are relative to the
@@ -568,16 +573,12 @@ class << ENV
     before = "game_transfer_#{name}"
     alias_method before, name
     define_method(name) do |variable, *rest, &block|
-      variable = variable.upcase if variable =~ /\A(user(name|profile)|(local)?appdata)\z/i  # any case is right there
+      known = variable.to_s.upcase  # any case is right in Windows
+      place = GameTransfer::PLACES[known]
+      next GameTransfer.windows(place) if place
+      next "Player" if known == "USERNAME"  # not that of the Mac's user: it gets into pictures and videos of the game
       value = __send__(before, variable, *rest, &block)
       String === value ? GameTransfer.utf8(value) : value
     end
   end
-end
-ENV["USERNAME"] = "Player"  # not the name of the Mac's user: games show it, and it gets into pictures and videos
-# (Looking at bytes: a script can have a character in another encoding, and then Ruby refuses to search in the text.)
-if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s.b =~ /appdata|userprofile/ni }
-  ENV["USERPROFILE"] = GameTransfer.windows
-  ENV["APPDATA"], ENV["LOCALAPPDATA"] = GameTransfer.windows("AppData/Roaming"), GameTransfer.windows("AppData/Local")
-  ["Documents", "My Documents", "Saved Games", "Desktop"].each { |name| GameTransfer.windows(name) }
 end

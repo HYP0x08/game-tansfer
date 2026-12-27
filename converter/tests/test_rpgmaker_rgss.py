@@ -907,6 +907,11 @@ check("the user's folders in Windows") do
 end
 check("the user's name is nobody's") { "Hello " + ENV["USERNAME"] == "Hello Player" }
 check("Windows' names in any case") { [ENV["AppData"], ENV.fetch("UserName")] == [ENV["APPDATA"], "Player"] }
+check("other folders of Windows") do
+  folders = %w[LOCALAPPDATA TEMP Tmp SystemRoot windir].map { |name| ENV[name] }
+  folders.all? { |folder| File.directory?(folder) && folder.start_with?(ENV["USERPROFILE"] + "/") } &&
+    File.write(ENV["SystemRoot"] + "\\Fonts\\one.ttf", "font") == 4 && ENV["none"].nil? && ENV.fetch("none", 1) == 1
+end
 check("names without an encoding, or in that of the game's country") do
   File.write("\u5192\u9669.txt".b, "1")
   found = Dir.glob("\u5192*.txt".b)
@@ -1142,8 +1147,8 @@ class ScriptTests(Games):
                     "gameTransfer": {"saves": saves, "hidden": ["Save09.rvdata2"], "unreachable": "Not there: {}",
                                      "encoding": "GBK"}}
         (self.temp / "checks.rb").write_text(CHECK + checks, encoding="utf-8")
-        start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"# caf\\xE9, in another encoding\"], " \
-                "[2, 'y', '', \"ENV['APPDATA']\"]]\n" + STAND_INS
+        start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"# caf\\xE9, in another encoding\"]]\n"
+        start += STAND_INS
         lines = self.ruby(folder, start, self.part("compat"), self.part("saves"), self.temp / "checks.rb",
                           CFG_TEXT=json.dumps(settings), USERNAME="the user of this Mac")
         self.assertEqual(self.contents(folder), before)  # the game's folder is only read
@@ -1186,6 +1191,9 @@ class ScriptTests(Games):
         lines = self.play(CHECKS)
         self.assertEqual([line for line in lines if not line.startswith("ok")], [])
         self.assertTrue(place.is_symlink() and (self.temp / "elsewhere/Save01.rvdata2").is_file())
+
+    def test_folders_of_windows_that_nobody_needs(self):
+        self.assertEqual(self.play("puts ENV['USERNAME'], File.exist?('Windows')"), ["Player", "false"])
 
     def test_save_folder_that_is_gone(self):
         place = self.home / "Library/Application Support/Game Transfer/Saves/T"
@@ -1407,7 +1415,7 @@ class EngineTests(Games):
             return [(name, IN_THE_ENGINE.encode() + data), *rest]
         for version, title, more in ((1, "女王与塔", ""), (3, "冒险与剑", ""), (3, "冒险与塔", EXTENDED)):
             folder = self.game(version, title, ini(version, title).encode("gbk"), {**FILES, "A font.ttf": font},
-                               Main='load ENV["CHECKS"]  # and APPDATA')
+                               Main='load ENV["CHECKS"]')
             before = self.contents(folder)
             for code in (ANSWERED + FIRST_START + more + CHECKS, SECOND_START):
                 checks.write_text(CHECK + code, encoding="utf-8")
