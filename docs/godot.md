@@ -311,7 +311,8 @@ changed one back at the next start; a made-up 3.6.3 game wrote and renamed its l
 a data folder with the name of the app's program, which the game then found beside its program.
 
 **Playing and writing beside the program**: with a shell script as the engine, in every way that `test_beside.py` lists.
-The real engine wasn't tried, because playing opens a window.
+The real 4.6.1 did it without a window (`RealEngineTests`: files that a game makes, changes and deletes,
+found again at the next start). With a window it wasn't tried.
 
 **Only recognised, not converted**: open-source games from GitHub. ROTA (3.6.1, `.exe` and `.pck`, custom save folder,
 Steam add-on), GDTLancer (3.5, embedded, own build), AMSG (4.0, embedded), HexChess (3.5.3, C#: refused). All their
