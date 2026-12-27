@@ -146,6 +146,9 @@ More in `docs/file-names.md`.
 - **Signs say nothing about a language**: ① Ⅱ ♥ ² and emoji are in names everywhere. Counted as "no word", they made
   intact Japanese music (`ボス①.ogg`) Chinese.
 - **Windows packs names in MS-DOS's code page in Europe** (850, 852, 866), while the game's data is in the one of Windows.
+  Some of these names come out right by themselves (król): one right name doesn't prove that the others are.
+- **A guess must not beat a proof.** Ten short Romanian texts fit Portuguese as well, but a file called `pădure` that the
+  data names is in one code page only.
 - **A backslash can be the half of a character, and a folder at the same time**: a Japanese game with English texts asks
   for 能力表 as `”\—Í•\`, and EasyRPG Player looks for `—Í•` in the folder `”`. Test names with 表, ソ, 能 and 十.
 - **Turn back only numbers from `\200` up.** `\057` is `/`: a crafted archive could lead out of the folder that way.

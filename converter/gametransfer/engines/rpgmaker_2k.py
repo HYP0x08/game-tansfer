@@ -253,33 +253,38 @@ def _code_page(said, files, texts, names, told):
     europe, clear = filenames.european(texts)
     # What people say counts more than the names of files: a translated game may still have the first ones
     known = told or (by_texts if count >= 10 else None)
-    if not known and (clear or filenames.mostly_western(texts)):
-        known = europe or "cp1252"
-    likely = known or likely_code_page([*texts, *(name for _folder, name in names)])
-    order = sorted((*CODE_PAGES, *GARBLED), key=lambda codec: codec != (likely or europe))
-    read = {codec: [filenames.as_bytes(name, codec) for name in files] for codec in order}
+    read = {codec: [filenames.as_bytes(name, codec) for name in files] for codec in (*CODE_PAGES, *GARBLED)}
 
-    def best(texts):
-        """(how many names are among these texts, the code page in which most are)"""
+    def among(texts):
+        """{code page: how many names are among these texts}"""
         wanted = {form.lower() for text in texts for form in (text, lossy(text))}
-        hits = {codec: sum(any(raw.lower() in wanted for raw in raws) for raws in read[codec]) for codec in order}
-        found = max(order, key=hits.get)
-        # Names like Höhle are the same in several code pages of Europe. Then it depends on the texts.
-        same = [codec for codec in EUROPE if hits[codec] == hits[found]]
-        return hits[found], found, found not in same or same == [found] or clear or not europe
-    hits, read_as, proven = best(said)
+        return {codec: sum(any(raw.lower() in wanted for raw in raws) for raws in read[codec]) for codec in read}
+    found = among(said)
+    if not known and (clear or filenames.mostly_western(texts)):
+        # When the texts fit several languages, the names tell: ă is in only one of these code pages
+        known = europe if clear else max(EUROPE, key=lambda codec: (found[codec], codec == europe))
+    likely = known or likely_code_page([*texts, *(name for _folder, name in names)])
+    order = sorted(read, key=lambda codec: codec != (likely or europe))
+    read_as = max(order, key=found.get)
+    hits, by_dos = found[read_as], None
+    # Names like Höhle are the same in several code pages of Europe. Then it depends on the texts.
+    same = [codec for codec in EUROPE if found[codec] == hits]
+    proven = read_as not in same or same == [read_as] or clear or not europe
+    # Windows itself writes names in DOS's code page into a .zip in Europe, so the bytes aren't those in the data. A few
+    # come out right all the same: ó has one byte in several of DOS's. So these have to be more than those above.
+    for dos, codec in sorted(DOS.items(), key=lambda one: one[1] != europe) if hits < len(files) else ():
+        if likely in (None, codec):
+            more = among(set(filenames.encoded((decoded(text, codec) for text in said), dos)))
+            if max(more.values()) > hits:
+                hits, by_dos = max(more.values()), (codec, True, dos, max(order, key=more.get))
+    if by_dos:
+        return by_dos
     if hits and likely and (read_as in GARBLED or known or likely == "cp932"):  # the one that can't be taken for another
         return likely, proven or read_as != likely, likely, read_as
     if hits and read_as in GARBLED:
         return europe or "cp1252", True, europe or "cp1252", read_as
     if hits:
         return read_as, proven, read_as, read_as
-    # Windows itself writes names in DOS's code page into a .zip in Europe, so the bytes aren't those in the data.
-    found = [(*best({decoded(text, codec).encode(dos, "replace") for text in said})[:2], dos)
-             for dos, codec in sorted(DOS.items(), key=lambda one: one[1] != europe) if likely in (None, codec)]
-    hits, read_as, dos = max(found, key=lambda one: one[0], default=(0, None, None))
-    if hits:
-        return DOS[dos], True, dos, read_as
     codec = likely or (europe if clear else None)
     return codec, clear and codec == europe or count >= SURE and by_texts in EAST_ASIA, codec, codec
 

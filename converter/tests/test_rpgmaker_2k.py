@@ -467,7 +467,8 @@ class FileNameTests(Base):
         for dos, code_page, names in (("cp850", "cp1252", ("Höhle", "Mädchen", "Tür", "Öl")),
                                       ("cp852", "cp1250", ("wieża", "łąka", "noc", "góra")),
                                       ("cp866", "cp1251", ("Пещера", "Лес", "Дом", "Ящик"))):
-            for read_as in ("mac_roman", dos):
+            # ó has the same byte in 437 and 852, so góra comes out right by itself; in German that is so for all
+            for read_as in ("mac_roman", dos, *(("cp437",) if dos != "cp850" else ())):
                 self.check(lambda name: name.encode(dos).decode(read_as), read_as != dos, names=names,
                            code_page=code_page, zipped=dos if read_as != dos else None, terms=None,
                            said=LINES.get(code_page, ("Кто здесь?", "Никого не видно.", "Дверь заперта.")))
@@ -479,6 +480,16 @@ class FileNameTests(Base):
             self.check(lambda name: name, garbled=False, names=names, code_page=code_page, terms=None,
                        said=LINES[code_page])
         self.assertEqual(rm.CODE_PAGES["cp1254"], "ibm-5350_P100-1998")
+        game = self.look(names=("góra", "król", "a", "b"), have="all", code_page="cp1250", said=LINES["cp1250"][:1])
+        self.assertEqual((game.facts["encoding"], game.facts["names_garbled"]), (None, False), "too little to tell")
+
+    def test_letters_that_only_the_names_tell(self):
+        """ă and â in these texts could be ã and â in another language as well. But the names have an ă."""
+        said = ("Fata stă la poartă.", "Bună seara.", "O noapte lungă.", "Am o carte nouă.", "Vreau apă.", "E adâncă.",
+                "Lampa e stinsă.", "Sunt obosită.", "Uite o fereastră.", "Afară plouă.")
+        self.assertEqual(filenames.european([line.encode("cp1250") for line in said]), ("cp1252", False))
+        self.check(lambda name: name, garbled=False, names=("pădure", "casă", "grădină", "noapte"), code_page="cp1250",
+                   terms=None, said=said)
 
     def test_names_with_a_backslash(self):
         """The second byte of ソ, 表, 能 and 予 is one. That doesn't make a folder of what is before it."""

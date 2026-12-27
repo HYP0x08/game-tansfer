@@ -220,7 +220,10 @@ def decoded(raw, codec):
     without a character is the control character with its number: ー from Japan is \\x81[ there."""
     if codec in EAST_ASIA:
         return raw.decode(codec, "replace")
-    return "".join(bytes([byte]).decode(codec, "ignore") or chr(byte) for byte in raw)
+    try:
+        return raw.decode(codec)
+    except UnicodeDecodeError:
+        return "".join(bytes([byte]).decode(codec, "ignore") or chr(byte) for byte in raw)
 
 
 # ---- names back into bytes -------------------------------------------------------------------------------------------
@@ -392,7 +395,7 @@ def look(folder, texts):
     facts = {"code_page": None, "names_read_as": None, "settled": {}, "names_garbled": False, "names_unclear": []}
     if found:
         facts["code_page"], facts["names_read_as"] = found
-        facts["settled"] = {**settle(set(_encoded(said, found[0])), files, facts), **{name: name for name in fine}}
+        facts["settled"] = {**settle(set(encoded(said, found[0])), files, facts), **{name: name for name in fine}}
         changed = sorted(name for name in files if right_name(name, facts) != name)
         facts["names_garbled"], facts["names_unclear"] = bool(changed) and sure, [] if sure else changed
         if not changed:
@@ -407,7 +410,7 @@ def left(files, facts):
                   (NUMBERS.search(name) or PRIVATE.search(name) or facts["names_garbled"] and _is_garbled(name)))
 
 
-def _encoded(texts, codec):
+def encoded(texts, codec):
     for text in texts:
         try:
             yield text.encode(codec)
@@ -427,7 +430,7 @@ def _proven(files, said, some_are_right):
             for codec in ((*ALL_CODE_PAGES, *GARBLED) if files else ())}
     some_are_right, found = some_are_right or language(files), []
     for codec in (*CODE_PAGES, *DOS) if files else ():
-        wanted = {form.lower() for raw in _encoded(said, codec) for form in (raw, lossy(raw)) if len(raw) > 1}
+        wanted = {form.lower() for raw in encoded(said, codec) for form in (raw, lossy(raw)) if len(raw) > 1}
         longer = {raw for raw in wanted if len(raw) > 2} if some_are_right else wanted
         for read_as in (codec, *(one for one in read if one != codec)):
             names = wanted if read_as == codec else longer
@@ -475,12 +478,12 @@ def language(names):
     whole = [SIGNS.sub("", name) for name in names if not NUMBERS.search(name)]
     letters = [re.sub(r"\W", "", name) for name in whole]  # no ™, — and ·, which not every code page there has
     kana = any(map(KANA.search, letters))  # the others: a few words are the same in Japan, China and Taiwan
-    words = {codec: (sum(_natural(raw, codec) > 0 for raw in _encoded(letters, codec)), kana and codec == "cp932",
+    words = {codec: (sum(_natural(raw, codec) > 0 for raw in encoded(letters, codec)), kana and codec == "cp932",
                      sum(bool(as_bytes(name, codec, False)) for name in names)) for codec in EAST_ASIA}
     best = max(EAST_ASIA, key=words.get)
     if words[best][0] > 2 / 3 * len(names):
         # Garbled Korean names consist of everyday Chinese characters, too
-        korean = best != "cp949" and len(names) > 1 and likely_code_page(list(_encoded(letters, best))) == "cp949"
+        korean = best != "cp949" and len(names) > 1 and likely_code_page(list(encoded(letters, best))) == "cp949"
         return None if korean else best
     return next((codec for codec in (*CODE_PAGES[len(EAST_ASIA):], "cp1253") if _words(whole, codec, len(names))), None)
 
@@ -498,7 +501,7 @@ def _natural(raw, codec):
 
 def _words(names, codec, number):
     """Are more than half of this number words in a language of Europe?"""
-    raws = list(_encoded(map(composed, names), codec))
+    raws = list(encoded(map(composed, names), codec))
     if codec == "cp1253":  # Greek
         raws = [raw for raw in raws if re.fullmatch("[^a-zΐά-ώ]+|[^a-zΐά-ώ]?[^A-ZΆ-ΏΑ-Ϋ]+", raw.decode(codec))]
     elif codec != "cp1251":
