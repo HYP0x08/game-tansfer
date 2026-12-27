@@ -662,7 +662,8 @@ def hold(key, down = true) KEYS[key] = down end
 FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.txt": b"ready", "System/k.txt": b"keep",
          "System/note.txt": b"note", "System/cut.txt": b"cut it", "System/a.rb": b"$loaded = ['a']",
          "System/b.rb": b"$loaded << 'b'", "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old",
-         "Data/Test.rvdata2": dump(5)}
+         "Data/Test.rvdata2": dump(5), "Data/quest.txt": b"name=Slime\r\nitem=1\r\n",
+         "Data/quest.dat": b"name=Slime\r\nitem=1\r\n"}
 CHECK = r'''
 def check(name)
   result = begin
@@ -694,9 +695,21 @@ check("save_data") { save_data({ 1 => 2 }, "Data/Mine.rvdata2"); load_data("Data
 check("save_data's place") { SAVED["Data/Mine.rvdata2"] }
 check("load_data of the game's file") { load_data("Data/Test.rvdata2") == 5 && Kernel.load_data("data/Test.rvdata2") == 5 }
 check("load_data with a full path") { load_data(Dir.pwd + "/Data/Test.rvdata2") == 5 }
-check("reading the game's file") { File.read("Texts/hello.txt") == "hello\r\n" && IO.readlines("Texts/log.txt").size == 1 }
+check("reading the game's file") { File.read("Texts/hello.txt") == "hello\n" && IO.readlines("Texts/log.txt").one? }
 check("with a backslash") { File.binread("Texts\\hello.txt") == "hello\r\n" && File.file?(".\\Texts\\hello.txt") }
 check("Kernel#open") { open("Texts/hello.txt", "rb") { |f| f.read } == "hello\r\n" }
+QUEST = "Data/quest.txt"
+check("lines of a text end as on Windows") do
+  [File.read(QUEST), File.read(QUEST, :encoding => "UTF-8"), File.read(QUEST, :mode => "r"), File.open(QUEST).read,
+   File.open(QUEST, "r") { |f| f.read }, open(QUEST, "r:UTF-8") { |f| f.read }, File.new(QUEST, :mode => "r").read,
+   IO.readlines(QUEST).join, File.foreach(QUEST).to_a.join].uniq == ["name=Slime\nitem=1\n"] &&
+    File.open(QUEST) { |f| [f.gets, f.pos, f.read(4), f.getc, f.eof?] } == ["name=Slime\n", 12, "item", "=", false]
+end
+check("bytes, and files that aren't texts, stay as they are") do
+  [File.binread(QUEST), File.open(QUEST, "rb") { |f| f.read }, File.open(QUEST, "r", :binmode => true) { |f| f.read },
+   File.read(QUEST, :mode => "rb"), File.open(QUEST, "r+") { |f| f.read }, File.read("Data/quest.dat"),
+   File.open("Data/quest.dat").read].all? { |found| found.b == OURS[QUEST] }
+end
 check("adding to the game's file") do
   File.open("Texts/log.txt", "a") { |f| f.puts("two") }
   File.read("Texts/log.txt") == "one\ntwo\n" && OURS["Texts/log.txt"] == "one\n" && SAVED["Texts/log.txt"]

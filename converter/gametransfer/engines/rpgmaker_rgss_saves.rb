@@ -17,6 +17,7 @@ module GameTransfer
   GAME = File.expand_path(SETTINGS["game"] || START)      # the game's own files
   SAVES = File.expand_path(SETTINGS["saves"] || System.data_directory).chomp("/")
   MEDIA = /\.(png|jpe?g|bmp|gif|ogg|oga|mp3|wav|flac|midi?)\z/i
+  TEXTS = /\.(txt|ini|cfg|conf|csv|tsv|json|xml|ya?ml|html?|log|lang|rb)\z/i
   DELETED = ".game-transfer-deleted"
 
   # Ruby's own functions, as they were before this file changed them
@@ -131,6 +132,13 @@ module GameTransfer
       letters = mode.to_s[/\A[^:]*/]
       return reading(given) unless letters =~ /[wa+]/
       writing(given, letters !~ /w/)
+    end
+
+    # On Windows the lines of a file end with "\n" for a program that opens it without "b", although the file has
+    # "\r\n". Here that is done for texts only: in any other file it would change data.
+    def lines(path, mode, options)
+      plain = ["", "r"].include?(mode.to_s[/\A[^:]*/]) && String === path && path =~ TEXTS
+      plain && !options.key?(:binmode) && !options.key?(:textmode) ? options.merge(:textmode => true) : options
     end
 
     # A folder to go into: made in the save folder when only the game has it.
@@ -282,7 +290,8 @@ class File
   def initialize(name, *rest, **options)
     options = GameTransfer.options(rest, options)
     mode = rest[0] || options[:mode] || options[:flags]
-    game_transfer_initialize(GameTransfer.opening(name, mode), *rest, **options)
+    path = GameTransfer.opening(name, mode)
+    game_transfer_initialize(path, *rest, **GameTransfer.lines(path, mode, options))
   end
 
   class << self
@@ -340,6 +349,7 @@ class << IO
     alias_method before, name
     define_method(name) do |path, *rest, **options, &block|
       path, options = GameTransfer.reading(path), GameTransfer.options(rest, options)
+      options = GameTransfer.lines(path, options[:mode], options) if name != "binread"
       options.empty? ? __send__(before, path, *rest, &block) : __send__(before, path, *rest, **options, &block)
     end
   end

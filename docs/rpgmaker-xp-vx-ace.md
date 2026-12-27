@@ -194,6 +194,10 @@ every save. It reads the points from the memory of the Windows program: they sta
 work, and gets the points through mkxp-z's `Bitmap#raw_data`. Windows has the lowest line first and blue, green, red,
 alpha; mkxp-z the highest line first and red, green, blue, alpha. So pictures in saves from Windows are right, too.
 
+**Lines of texts.** On Windows, Ruby gives `\n` for the `\r\n` in a file that was opened without `b`. So a game may cut
+its own quests or settings with `split("\n")`. `lines()` in `saves.rb` does the same, but only for reading (`r`) and for
+names like `.txt`, `.ini`, `.csv`: other files hold data, and a game that forgot the `b` there must still get all bytes.
+
 **Old Ruby.** XP and VX had Ruby 1.8, which allowed `when 1: ...` and `if x: ...`. Today that is a syntax error, and one
 such line stops the whole game. Scripts that don't compile get `then` instead, if they compile with it
 (`GameTransfer::OldRuby`). Nor did Ruby 1.8 mind a character in another encoding in a text, which other tools than RPG
