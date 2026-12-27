@@ -40,6 +40,9 @@ def texts(path):
                 skip.discard(node)
             if name == "Need":  # the second argument is the title of the entry, often a single word
                 titles.update(node.args[1:2])
+    for node in ast.walk(tree):  # what is said in a log is for people when it gets translated
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "translate":
+            skip.difference_update(ast.walk(node))
     inside = {part for node in ast.walk(tree) if isinstance(node, ast.JoinedStr) for part in node.values}
     for node in ast.walk(tree):
         if isinstance(node, ast.Tuple) and len(node.elts) in (2, 3) and all(map(template, node.elts)):

@@ -1,7 +1,8 @@
 """Run the tests, several at a time: python3 converter/tests/run.py [words of test names ...]
 
 Every test class runs in a process of its own (some start programs and wait for them). No test may show a window or
-play a sound: $GAMETRANSFER_TEST is "quiet" for all of them. Exit code 0: all passed."""
+play a sound: $GAMETRANSFER_TEST is "quiet" for all of them. They compare the English texts, whatever language the
+Mac has. Exit code 0: all passed."""
 import os
 import re
 import signal
@@ -26,7 +27,8 @@ def names(suite):
 
 def run(tests):
     started = time.monotonic()
-    env = dict(os.environ, PYTHONPATH=f"{HERE.parent}:{HERE}", PYTHONDONTWRITEBYTECODE="1", GAMETRANSFER_TEST="quiet")
+    env = dict(os.environ, PYTHONPATH=f"{HERE.parent}:{HERE}", PYTHONDONTWRITEBYTECODE="1", GAMETRANSFER_TEST="quiet",
+               GAMETRANSFER_LANG="en")
     for name in ("GAMETRANSFER_TEST_RUNTIMES", "GAMETRANSFER_TEST_GODOT_GAME"):
         if env.get(name):  # the tests run in another folder than this program
             env[name] = os.path.abspath(env[name])

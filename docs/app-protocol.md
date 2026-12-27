@@ -2,10 +2,12 @@
 
 All commands run as `python3 -m gametransfer.<command>` with `converter/` as the working directory. `<game>` is a file
 (`.exe`, `.pck`) or a folder. With `--json` / `--progress-json`, stdout carries only JSON; everything else goes to
-stderr. The base is game-porter's protocol, so events of the Unity backend pass through unchanged.
+stderr: the log, which the app shows under "Details". The base is game-porter's protocol, so events of the Unity backend
+pass through unchanged.
 
-Texts for people (`message`, `headline`, `summary`, `error`, ...) come in the language of `$GAMETRANSFER_LANG`: `en` or
-`zh-Hans`; without it the shell's language decides. Never compare them in code: use `result`, `state`, `status`, `id`.
+Texts for people (`message`, `headline`, `summary`, `error`, ..., and the log, except for what other programs write there)
+come in the language of `$GAMETRANSFER_LANG`: `en` or `zh-Hans`; without it the shell's language decides. Never compare
+them in code: use `result`, `state`, `status`, `id`.
 
 ## preflight `<game> --json`
 

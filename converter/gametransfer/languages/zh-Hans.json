@@ -61,6 +61,8 @@
 "The game has started; watching it for a few seconds": "游戏已启动，再观察几秒钟",
 "Taking a picture of the game": "正在检查游戏画面",
 "Writing the report": "正在写报告",
+"Warning: {}": "注意：{}",
+"Copied the saves that came with the Windows game.": "已复制 Windows 版游戏自带的存档。",
 "Setting up the save folder": "正在设置存档位置",
 "Starting the game": "正在启动游戏",
 "Put the game's own files together with the Mac version of its engine.": "把游戏自己的文件和同一引擎的 Mac 版组合在一起。",

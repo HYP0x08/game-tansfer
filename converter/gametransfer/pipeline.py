@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+from .language import translate
 from .model import ToolError, reason
 from .paths import runtimes_dir
 from .remotezip import CHUNK, RemoteZipError, WrongPart, _mark, _open, _read, _whole_size
@@ -121,7 +122,7 @@ class Context:
         if self._message == text and progress - last < 0.004:
             return
         if self._message != text:
-            self.log(self._message)
+            self.log(translate(self._message))
         self._last = (self._message, progress)
         self._emit({"event": "stage", "stage": self._step, "message": self._message, "progress": round(progress, 3)})
 
@@ -131,7 +132,7 @@ class Context:
     def warn(self, text):
         if text not in self.warnings:
             self.warnings.append(text)
-            self.log("Warning: " + text)
+            self.log(translate(f"Warning: {text}"))
 
     def progress(self, message):
         """A progress(done, total) function for downloads: "<message> (12 of 184 MB)"."""

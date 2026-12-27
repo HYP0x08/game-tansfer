@@ -789,11 +789,11 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual((out["ok"], out["can_override"], out["blockers"]), (False, False, ["It is encrypted."]))
         self.assertFalse(out["game"]["can_run"])
 
-    def typed(self, module, *args, screen=None):
+    def typed(self, module, *args, screen=None, language="en"):
         """One of the commands as in Terminal: (exit code, the lines on the screen)."""
         screen = screen or io.StringIO()
         with redirect_stdout(screen), redirect_stderr(screen), mock.patch.object(cancel, "on_signals"), \
-                mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en", "GAMETRANSFER_COMMAND": "~/gt"}):
+                mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": language, "GAMETRANSFER_COMMAND": "~/gt"}):
             code = module.main([str(arg) for arg in args])
         return code, screen.getvalue().splitlines()
 
@@ -853,6 +853,18 @@ echo "engine ready"; echo "title shown"; exec sleep 30
             self.assertEqual(self.typed(module, *args, screen=screen)[0], 0)
             self.assertEqual(screen.seen[-1], [*said, ""])
             self.assertIn(["[tools] Getting it", number], [lines[-2:] for lines in screen.seen])
+
+    def test_what_is_said_in_chinese(self):
+        """The log, line by line: the command line and the app's details show it while something is going on."""
+        (self.game / "saved").write_text("1")
+        self.before = self.contents(self.game)
+        self.engine.seed, self.engine.note = [self.game / "saved"], "The game was closed."
+        _code, said = self.typed(convert, self.game, self.out, "--test", "off", language="zh-Hans")
+        self.assertEqual(said[:-3], [
+            "[inspect] Fake Game: Fake Engine 1.0 (里面有 fake.dat)", "[tools] 正在准备 Fake Engine 的 Mac 版引擎",
+            "[tools] 正在获取", "[assemble] 正在组装 Mac App", "[assemble] 正在为这台 Mac 签名", "[boot_test] 跳过试运行",
+            "[boot_test] 试运行 (已跳过): 已关闭试运行。", "[boot_test] 已复制 Windows 版游戏自带的存档。",
+            "[boot_test] 注意：游戏已关闭。"])
 
     def test_which_engine_a_package_is_for(self):
         self.engine.PACKAGES = ("fake-sounds",)

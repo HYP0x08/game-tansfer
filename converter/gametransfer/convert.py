@@ -22,6 +22,7 @@ from pathlib import Path
 
 from . import boot, cancel, detect, language, macapp, preflight, report as reports, saves
 from .cli import parser, typed
+from .language import translate
 from .model import InputError, TransferError, disk_gone, reason
 from .paths import alive, expand, inside, load_config, shown
 from .pipeline import Context
@@ -47,7 +48,8 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         emit({"event": "stage", "stage": "inspect", "message": "Looking at the game", "progress": 0.01})
         preflight.check_mac()
         game, backend = detect.identify(path)
-        log(f"[inspect] {game.title}: {game.engine_name} {game.engine_version or ''} ({'; '.join(game.evidence)})")
+        engine = f"{translate(game.engine_name)} {game.engine_version or ''}".rstrip()
+        log(f"[inspect] {game.title}: {engine} ({translate('; ').join(map(translate, game.evidence))})")
         test = test or os.environ.get("GAMETRANSFER_TEST") or "auto"
         if test not in TESTS:
             raise InputError(f"The test start can be {', '.join(TESTS)}, but not {test}.")
@@ -138,7 +140,7 @@ def _checks(report, app, test_dir, plan, spec, ctx, emit, test):
     the problem too, unless the engine is sure of it or no window may be shown."""
     def note(name, done):
         report["checks"][name] = done
-        ctx.log(f"{name}: {done['state']}. {done['message']}")
+        ctx.log(f"{translate(reports.NAMES[name])} ({translate(done['state'])}): {translate(done['message'])}")
         emit({"event": "check", "name": name, "state": done["state"], "message": done["message"]})
     starts = {"auto": [plan.quiet, plan], "quiet": [plan.quiet], "window": [plan], "off": []}[test]
     starts, tried = [start for start in starts if start], []
@@ -189,10 +191,10 @@ def _saves(report, spec, saves_to, game, ctx):
     try:
         if saves_to is not None:
             moved = _moved(spec.folder, saves_to, game, game.app_name, ctx.warn, last=True)
-            ctx.log(moved["message"])
+            ctx.log(translate(moved["message"]))
         with cancel.later(last=True):
             if saves.seed(spec):
-                ctx.log("Copied the saves that came with the Windows game.")
+                ctx.log(translate("Copied the saves that came with the Windows game."))
     except (TransferError, OSError) as exc:
         ctx.warn(f"The save folder couldn't be set up: {reason(exc)}")
     if spec.note:
@@ -222,7 +224,7 @@ def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
         nonlocal step
         if event.get("event") == "stage" and event.get("stage") != step:
             step = event.get("stage")
-            log(f"[{step}] {event.get('message')}")
+            log(f"[{step}] {translate(event.get('message'))}")
         emit(event)
     done = dict(backend.convert(game, output, tell, log, test in ("auto", "window"), allow_missing))
     cancel.no_more()
@@ -457,23 +459,23 @@ def main(argv=None):
                          emit=emit, log=log)
     except (Exception, KeyboardInterrupt) as exc:
         kind, _headline, message = explain(exc)
-        print(language.translate(f"Not converted: {message}"), file=sys.stderr)
+        print(translate(f"Not converted: {message}"), file=sys.stderr)
         for text in getattr(exc, "advice", ()):
-            print("- " + language.translate(text), file=sys.stderr)
+            print("- " + translate(text), file=sys.stderr)
         if isinstance(exc, MissingError):
-            print(language.translate(without), file=sys.stderr)
+            print(translate(without), file=sys.stderr)
         if kind == "unexpected":
             traceback.print_exc()
         return 2
     if not args.progress_json:
         about = report.get("summary") or {}
-        print(language.translate(about.get("headline", "")))
+        print(translate(about.get("headline", "")))
         for text in (about.get("whats_missing") or []) + (report.get("advice") or []):
-            print("- " + language.translate(text))
+            print("- " + translate(text))
         if report.get("app"):
             print(report["app"])
         elif (report.get("preflight") or {}).get("can_override"):
-            print(language.translate(without))
+            print(translate(without))
     return 0 if report["result"] == "built" else 1
 
 
