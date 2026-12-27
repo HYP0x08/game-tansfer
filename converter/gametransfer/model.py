@@ -187,7 +187,7 @@ class SaveSpec:
     folder: str                     # starts with "~/"
     seed: List[Path] = field(default_factory=list)  # saves that came with the Windows game: copied when there are none
     windows: Optional[str] = None   # where the Windows version keeps them, for people
-    note: Optional[str] = None      # something the user should know
+    note: Optional[str] = None      # something the user should know: said after converting and at the first `play`
 
 
 @dataclass

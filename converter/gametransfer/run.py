@@ -65,8 +65,10 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
             if moved["other_saves"]:  # there were saves already: the user has to know which ones the game uses
                 emit({"event": "warning", "message": moved["message"]})
             log(translate(moved["message"]))
-        folder = _save_folder(spec)
-        saves.seed(spec)
+        folder, new = _save_folder(spec), not saves.look(spec.folder)["files"]
+        if (saves.seed(spec) or new) and spec.note:  # it may say which of the Windows game's saves these are
+            emit({"event": "warning", "message": spec.note})
+            log(translate(spec.note))
         left = saves.left_out(spec, game.folder)
         if left:
             emit({"event": "warning", "message": left["message"]})

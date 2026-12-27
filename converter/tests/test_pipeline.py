@@ -120,7 +120,7 @@ class FakeEngine(types.SimpleNamespace):
     def __init__(self, **options):
         super().__init__(body='echo "title shown"; exec sleep 30', needs_=[], markers=[
             ("engine", "engine ready", "the engine started"), ("title", "title shown", "the title screen came up")],
-            fail=None, problems=[], seed=[], picture=None, during=None, secret="/dev/null", timeout=20, quiet=None,
+            fail=None, problems=[], seed=[], note=None, picture=None, during=None, secret="/dev/null", timeout=20, quiet=None,
             more=[], slow=0, play='cp "$GAME/fake.dat" "$SAVES/played"; echo hi', **options)
 
     def inspect(self, source):
@@ -147,7 +147,7 @@ class FakeEngine(types.SimpleNamespace):
             self.during()
 
     def saves(self, game):
-        return SaveSpec(saves.default_folder(game), seed=self.seed)
+        return SaveSpec(saves.default_folder(game), seed=self.seed, note=self.note)
 
     def boot(self, game):
         return BootSpec(markers=self.markers, failures=[("fatal:", "the engine gave up")], timeout=self.timeout,
@@ -948,6 +948,22 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual(self.events[-1]["event"], "playing")
         folder = self.home / "Library/Application Support/Game Transfer/Saves/Fake Game"
         self.assertEqual((folder / "played").read_text(), "data")
+
+    def test_what_there_is_to_know_about_the_saves(self):
+        """Said when the game starts without saves of its own or gets some from Windows, not each time it is played."""
+        (self.game / "save9").write_text("from Windows")
+        self.before = self.contents(self.game)
+        self.engine.note, folder = "Those in www/save weren't taken.", saves.expand(saves.BASE + "/Fake Game")
+        for seed, there, expected in (([], None, 1), ([], "played", 0), ([self.game / "save9"], "config.ini", 1)):
+            shutil.rmtree(folder, ignore_errors=True)
+            if there:
+                folder.mkdir()
+                (folder / there).write_text("x")
+            self.engine.seed, said = seed, []
+            self.events.clear()
+            run.play(self.game, emit=self.events.append, log=said.append)
+            told = [e["message"] for e in self.events if e["event"] == "warning"]
+            self.assertEqual((told, said.count(self.engine.note)), ([self.engine.note] * expected, expected), there)
 
     def test_playing_is_stopped_with_everything_it_started(self):
         self.engine.run = lambda *a: RunSpec(["/bin/sh", "-c", f"(exec {NAP}) & echo on; exec {NAP}"])
