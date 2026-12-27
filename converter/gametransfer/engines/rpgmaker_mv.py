@@ -13,13 +13,13 @@ import posixpath
 import re
 import subprocess
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from .. import saves as save_folders
 from ..language import translate
 from ..model import BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError
 from ..paths import runtimes_dir
-from ..pipeline import sha256
 
 ID, NAME, ALSO = "rpgmaker-mv", "RPG Maker MV/MZ", ("rpgmaker-mz", "nwjs")
 
@@ -28,6 +28,8 @@ URL = f"https://dl.nwjs.io/v{VERSION}/nwjs-v{VERSION}-osx-arm64.zip"
 SHA256 = "ef8cd1a198f3278bb51ed849b18cfdb494cdbf6dbce4976706eee66c5874128e"  # as in SHASUMS256.txt next to it
 SIZE = 184_800_586
 MACOS = (13, 0)
+APP = f"nwjs/{VERSION}/nwjs.app"  # its place in the runtimes cache
+QUIET_APP = f"nwjs/{VERSION}/quiet.app"  # the same, without an icon in the Dock: for test starts that show nothing
 
 # Browser duties in nwjs.app's Info.plist. With them every converted game would offer to open web pages, PDFs and
 # pictures, and Finder would show NW.js's file types.
@@ -46,6 +48,10 @@ KEPT_SWITCHES = re.compile(r"--(mixed-context|enable-node-worker|force-color-pro
                            r"disable-background-timer-throttling|disable-renderer-backgrounding|enable-features=NW)")
 TEST_SWITCHES = ["--no-sandbox", "--disable-raf-throttling", "--disable-backgrounding-occluded-windows",
                  "--disable-renderer-backgrounding"]
+MUTE_SWITCHES = ["--mute-audio", "--disable-audio-output"]  # the second one: no sound device is opened at all
+# A test start that shows nothing: Chromium's headless mode. Its windows never get on the screen, while the game takes
+# itself for visible and in front.
+HEADLESS = ["--headless", "--screen-info={1920x1080}"]
 
 # The Windows files of NW.js 0.12 to 0.123, which are next to the game's own files.
 RUNTIME_FILES = {"credits.html", "debug.log", "icudtl.dat", "locales", "nacl_irt_x86_64.nexe", "natives_blob.bin",
@@ -173,7 +179,7 @@ def needs(game, config):
     if here and tuple(int(n) for n in (here.split(".") + ["0"])[:2]) < MACOS:
         out.append(Need("macos", "macOS", "engine", "unsupported",
                         f"The Mac version of NW.js {VERSION} needs macOS {MACOS[0]} or newer; this Mac has {here}."))
-    ready = _app(runtimes_dir()).is_dir()
+    ready = (runtimes_dir() / APP).is_dir()
     out.append(Need("nwjs", f"NW.js {VERSION} for Mac", "engine", "ready",
                     "The Mac version of the game's engine is ready." if ready else
                     f"The Mac version of the game's engine will be downloaded once ({SIZE / 1e6:.0f} MB).",
@@ -225,39 +231,64 @@ def _windows_only(game):
 
 
 # ---- the runtime -----------------------------------------------------------------------------------------------------
-def _app(runtimes):
-    return Path(runtimes) / "nwjs" / VERSION / "nwjs.app"
-
-
 def prepare(game, ctx):
-    """NW.js in the cache; returns the path of nwjs.app."""
-    app = _app(ctx.runtimes)
-    if app.is_dir():
-        return app
-    archive = app.parent.parent / URL.rsplit("/", 1)[1]
-    if not archive.is_file() or sha256(archive) != SHA256:  # else: an earlier try stopped while unpacking
-        ctx.download(URL, archive, SHA256, "Downloading NW.js for Mac")
-    ctx.stage("Unpacking NW.js", 0.95)
-    with tempfile.TemporaryDirectory(prefix=".unpack-", dir=app.parent.parent) as folder:
-        done = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), folder], capture_output=True, text=True)
-        unpacked = Path(folder) / f"nwjs-v{VERSION}-osx-arm64"
-        if done.returncode or not (unpacked / "nwjs.app/Contents/MacOS/nwjs").is_file():
-            raise ToolError("NW.js could not be unpacked. Is the disk full?", done.stderr[-2000:])
-        _no_browser(unpacked / "nwjs.app")
+    """NW.js in the cache; returns the path of nwjs.app. Another conversion may be doing the same at the same time, so
+    everything is made in a folder of its own and gets its place when it is finished."""
+    for name, make in ((APP, _nwjs_app), (QUIET_APP, _quiet_app)):
+        app = ctx.runtimes / name
+        if app.is_dir():
+            continue
+        app.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".unpack-", dir=app.parent) as folder:
+            made = make(Path(folder), ctx)
+            try:
+                made.rename(app)
+            except OSError:
+                if not app.is_dir():  # otherwise the other one was faster
+                    raise
+    return ctx.runtimes / APP
+
+
+def _nwjs_app(folder, ctx):
+    name = URL.rsplit("/", 1)[1]
+    shared, archive = ctx.runtimes / "nwjs" / name, folder / name
+    while not archive.exists():
+        # Under the same name every time, so that a download that was broken off goes on where it stopped. Then it gets
+        # a place of its own, where no other conversion deletes it.
+        ctx.download(URL, shared, SHA256, "Downloading NW.js for Mac")
         try:
-            unpacked.rename(app.parent)
-        except OSError:
-            if not app.is_dir():  # otherwise another conversion was faster
-                raise
-    os.unlink(archive)
+            shared.rename(archive)
+        except FileNotFoundError:  # the other one has just taken it
+            pass
+    ctx.stage("Unpacking NW.js", 0.95)
+    done = subprocess.run(["/usr/bin/ditto", "-x", "-k", str(archive), str(folder)], capture_output=True, text=True)
+    app = folder / f"nwjs-v{VERSION}-osx-arm64/nwjs.app"
+    if done.returncode or not (app / "Contents/MacOS/nwjs").is_file():
+        raise ToolError("NW.js could not be unpacked. Is the disk full?", done.stderr[-2000:])
+    _write_info(app, {k: v for k, v in _info(app).items() if k not in BROWSER_KEYS})
+    # This one is started, too (`run`, `boot`). macOS's mark for downloads could keep it from that.
+    subprocess.run(["/usr/bin/xattr", "-crs", str(app)], capture_output=True)
     return app
 
 
-def _no_browser(app):
-    plist = app / "Contents/Info.plist"
-    with open(plist, "rb") as f:
-        info = plistlib.load(f)
-    plist.write_bytes(plistlib.dumps({k: v for k, v in info.items() if k not in BROWSER_KEYS}))
+def _quiet_app(folder, ctx):
+    """Whether a program gets an icon in the Dock is decided by the .app whose path was started. So this is one with an
+    Info.plist and a link to nwjs.app's program. A copy would be a new program of 400 MB, which macOS would have to
+    check at its first start, and it shows a window when that takes long."""
+    app = folder / "quiet.app"
+    (app / "Contents/MacOS").mkdir(parents=True)
+    (app / "Contents/MacOS/nwjs").symlink_to("../../../nwjs.app/Contents/MacOS/nwjs")
+    _write_info(app, dict(_info(ctx.runtimes / APP), LSBackgroundOnly=True))
+    return app
+
+
+def _info(app):
+    with open(app / "Contents/Info.plist", "rb") as f:
+        return plistlib.load(f)
+
+
+def _write_info(app, info):
+    (app / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
 
 
 # ---- building --------------------------------------------------------------------------------------------------------
@@ -357,9 +388,25 @@ def boot(game):
     markers = [("page", r"\[game-transfer\] page ", "its first page was opened")]
     if game.engine != "nwjs":
         markers = [("scene", r"\[game-transfer\] scene (?!Scene_Boot\b)", "it reached its first screen")]
-    return BootSpec(args=list(TEST_SWITCHES), env={"GAME_TRANSFER_TEST": "1"}, markers=markers,
+    spec = BootSpec(args=list(TEST_SWITCHES), env={"GAME_TRANSFER_TEST": "1"}, markers=markers,
                     failures=[(r"\[game-transfer\] error ", "it stopped with an error message")],
-                    picture=PictureSpec(files="game-transfer-picture.png"))
+                    picture=PictureSpec(files="game-transfer-picture.png"), mute_args=list(MUTE_SWITCHES))
+    spec.quiet = _quiet(game, spec)
+    return spec
+
+
+def _quiet(game, spec):
+    """The same start in Chromium's headless mode, with the NW.js in the cache. None for games that could get an icon in
+    the Dock or come to the front all the same, because NW.js does what they ask for before our script runs."""
+    window = _package(game.folder).get("window")
+    window = window if isinstance(window, dict) else {}
+    if game.facts["page"].lower().endswith(".js") or window.get("kiosk") or window.get("show_in_taskbar") is False:
+        return None
+    # The last one is where NW.js keeps its data anyway (from the home folder, in which it is started). Without this
+    # switch the headless mode asks for the game's name before package.json was read, and crashes.
+    args = ["{app}/Contents/Resources/app.nw", *spec.args, *HEADLESS,
+            f"--user-data-dir=Library/Application Support/{_profile(game)}"]
+    return replace(spec, args=args, env={"GAME_TRANSFER_TEST": "quiet"}, engine=QUIET_APP)
 
 
 def run(game, runtime, saves_folder, work):

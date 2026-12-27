@@ -20,6 +20,7 @@ from gametransfer.engines import rpgmaker_mv as mv
 from gametransfer.model import Source, ToolError
 
 import fixtures
+import test_pipeline
 
 NODE = shutil.which("node") or next((p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node")
                                      if os.path.exists(p)), None)
@@ -154,7 +155,7 @@ class ChecklistTests(Case):
         need, = mv.needs(self.game(), {})
         self.assertEqual((need.id, need.status), ("nwjs", "ready"))
         self.assertIn("downloaded once (185 MB)", need.summary)
-        mv._app(self.tmp / "data/runtimes").mkdir(parents=True)
+        (self.tmp / "data/runtimes" / mv.APP).mkdir(parents=True)
         self.assertNotIn("downloaded", mv.needs(self.game(), {})[0].summary)
 
     def test_an_old_mac(self):
@@ -198,8 +199,8 @@ class RuntimeCase(Case):
 
     def download(self, url, dst, checksum, message):
         self.downloads.append((url, checksum))
-        dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(self.zip, dst)
+        subprocess.run(["/usr/bin/xattr", "-w", "com.apple.quarantine", "0081;0;Safari;", str(dst)], check=True)
 
 
 class RuntimeTests(RuntimeCase):
@@ -209,26 +210,69 @@ class RuntimeTests(RuntimeCase):
         self.assertTrue(os.access(app / "Contents/MacOS/nwjs", os.X_OK))
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         self.assertEqual(info, {"CFBundleExecutable": "nwjs", "LSMinimumSystemVersion": "13.0"})
-        self.assertEqual([p.name for p in (self.ctx.runtimes / "nwjs").iterdir()], [mv.VERSION])  # no archive left
+        self.check_the_cache()
         self.assertEqual(mv.prepare(None, self.ctx), app)
         self.assertEqual(len(self.downloads), 1)
 
-    def test_an_earlier_try_stopped_while_unpacking(self):
-        self.download(mv.URL, self.ctx.runtimes / "nwjs" / mv.URL.rsplit("/", 1)[1], "", "")
-        self.downloads.clear()
-        mv.prepare(None, self.ctx)
-        self.assertEqual(self.downloads, [])
+    def check_the_cache(self):
+        """Nothing is left there but the two apps. The second one, for test starts, has no icon in the Dock and nothing
+        that macOS would check anew: it only has a link to the program of the first."""
+        self.assertEqual(sorted(p.relative_to(self.ctx.runtimes / "nwjs").as_posix() for p in
+                                (self.ctx.runtimes / "nwjs").rglob("*") if p.is_symlink() or p.is_file()),
+                         [f"{mv.VERSION}/{name}" for name in ("nwjs.app/Contents/Info.plist", "nwjs.app/Contents/MacOS/nwjs",
+                                                              "quiet.app/Contents/Info.plist", "quiet.app/Contents/MacOS/nwjs")])
+        app, quiet = self.ctx.runtimes / mv.APP / "Contents", self.ctx.runtimes / mv.QUIET_APP / "Contents"
+        self.assertEqual(plistlib.loads((quiet / "Info.plist").read_bytes()),
+                         dict(plistlib.loads((app / "Info.plist").read_bytes()), LSBackgroundOnly=True))
+        self.assertFalse(os.readlink(quiet / "MacOS/nwjs").startswith("/"))  # it stays right when the cache is moved
+        self.assertTrue(os.path.samefile(quiet / "MacOS/nwjs", app / "MacOS/nwjs"))
 
-    def test_a_damaged_archive_in_the_cache(self):
-        put(self.ctx.runtimes / "nwjs", {mv.URL.rsplit("/", 1)[1]: b"PK half"})
-        self.assertTrue(mv.prepare(None, self.ctx).is_dir())
-        self.assertEqual(len(self.downloads), 1)
+    def test_half_a_cache(self):
+        for missing, downloads in ((mv.QUIET_APP, 1), (mv.APP, 2)):  # an earlier version made only one of them
+            mv.prepare(None, self.ctx)
+            shutil.rmtree(self.ctx.runtimes / missing)
+            mv.prepare(None, self.ctx)
+            self.check_the_cache()
+            self.assertEqual(len(self.downloads), downloads, missing)
+
+    def test_the_mark_for_downloads(self):
+        """macOS might not start a program with it. Unpacking passes it on to every file."""
+        app = mv.prepare(None, self.ctx)
+        marks = subprocess.run(["/usr/bin/xattr", "-r", str(app)], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn("quarantine", marks)
+
+    def test_two_conversions_at_the_same_time(self):
+        """The other one takes the archive as soon as it is there, and has finished before this one."""
+        app, quiet = self.ctx.runtimes / mv.APP, self.ctx.runtimes / mv.QUIET_APP
+        other = types.SimpleNamespace(**vars(self.ctx))
+
+        def download(url, dst, *more):
+            self.download(url, dst, *more)
+            if len(self.downloads) == 1:
+                mv.prepare(None, other)
+                (app / "Contents/of the other one").touch()
+                shutil.rmtree(quiet)
+        self.ctx.download = download
+
+        def load(file, real=plistlib.load):
+            info = real(file)
+            if Path(file.name).parent.parent == app:  # this one is just making quiet.app
+                self.assertFalse(quiet.exists())  # not half of it
+                (quiet / "Contents/of the other one").mkdir(parents=True)
+            return info
+        with mock.patch.object(plistlib, "load", load):
+            self.assertEqual(mv.prepare(None, self.ctx), app)
+        self.assertEqual(len(self.downloads), 3)
+        self.assertTrue((app / "Contents/of the other one").exists())
+        self.assertEqual(os.listdir(quiet / "Contents"), ["of the other one"])
+        self.assertEqual(os.listdir(self.ctx.runtimes / "nwjs"), [mv.VERSION])
+        self.assertEqual(sorted(os.listdir(app.parent)), ["nwjs.app", "quiet.app"])
 
     def test_an_archive_that_is_something_else(self):
         self.zip.write_bytes(b"not a zip")
         with self.assertRaises(ToolError):
             mv.prepare(None, self.ctx)
-        self.assertFalse(mv._app(self.ctx.runtimes).exists())
+        self.assertFalse((self.ctx.runtimes / mv.APP).exists())
 
     def test_the_addresses(self):
         self.assertRegex(mv.URL, rf"^https://dl\.nwjs\.io/v{re.escape(mv.VERSION)}/nwjs-v[\d.]+-osx-arm64\.zip$")
@@ -290,11 +334,11 @@ class AppTests(RuntimeCase):
         package = json.loads((app / "Resources/app.nw/package.json").read_text(encoding="utf-8"))
         self.assertEqual(package["main"], "game/index.html?mode=1")
         # its browser data may be all the saves it has
-        self.assertEqual(package["name"], "Game Transfer/Saves/Tower/Browser data")
+        self.assertEqual(package["name"], "Game Transfer/Saves/Pocket Tower/Browser data")
         self.assertEqual(self.contents(app), ["game-transfer/files.js", "game-transfer/page.js", "game/index.html",
                                               "package.json"])
         spec = mv.saves(game)
-        self.assertEqual((spec.folder, [p.name for p in spec.seed]), (f"~/{SAVES}/Tower", ["settings.json"]))
+        self.assertEqual((spec.folder, [p.name for p in spec.seed]), (f"~/{SAVES}/Pocket Tower", ["settings.json"]))
         self.assertIn("browser data", spec.note)
 
     def test_playing_without_converting(self):
@@ -330,6 +374,45 @@ class AppTests(RuntimeCase):
                                       ("[game-transfer] script error Uncaught x", False, False)):
             self.assertEqual((bool(re.search(marker, line)), bool(re.search(failure, line))), (reached, failed), line)
         self.assertIn("--no-sandbox", spec.args)  # Chromium can't start its own inside the test start's
+        self.assertFalse([a for a in spec.args if "audio" in a or a in mv.HEADLESS])  # the test mode is for playing
+
+    def test_a_test_start_without_a_window(self):
+        """The whole way, with a script in NW.js's place in the cache. It says how it was started."""
+        folder = mv_game(self.tmp / "game", **{"www/icon/icon.png": test_pipeline._gradient()})  # the picture, too
+        runtime = mv.prepare(None, self.ctx)
+        (runtime / "Contents/MacOS/nwjs").write_text("""#!/bin/sh
+echo "started: $0 $*"
+[ "$GAME_TRANSFER_TEST" = quiet ] && [ -f "$1/package.json" ] && echo "[game-transfer] scene Scene_Title"
+cp "$1/www/icon/icon.png" "$HOME/game-transfer-picture.png"
+exec sleep 30
+""")
+
+        def boot(game, real=mv.boot):
+            spec = real(game)
+            spec.quiet.watch = 0.5
+            return spec
+        with mock.patch.object(mv, "boot", boot), test_pipeline.scripts_through_sh():
+            report = convert.convert(folder, self.tmp / "out", test="quiet")
+        check = report["checks"]["boot"]
+        self.assertEqual((check["state"], check["window"], report["checks"]["picture"]["state"]), ("passed", False, "passed"),
+                         report["checks"])
+        started = next(line for line in Path(check["console"]).read_text().splitlines() if line.startswith("started: "))
+        self.assertEqual(started.split(" --"), [
+            f"started: {runtime.parent}/quiet.app/Contents/MacOS/nwjs {report['app']}/Contents/Resources/app.nw", "no-sandbox",
+            "disable-raf-throttling", "disable-backgrounding-occluded-windows", "disable-renderer-backgrounding", "headless",
+            "screen-info={1920x1080}",
+            # the folder that NW.js would take by itself. In the headless mode it crashes without this switch
+            "user-data-dir=Library/Application Support/Game Transfer/Profiles/さくらの冒険", "mute-audio",
+            "disable-audio-output"])
+
+    def test_games_that_could_show_up_all_the_same(self):
+        for number, (page, window, quiet) in enumerate((
+                ("game/index.html", {"fullscreen": True, "show": False}, True), ("game/start.JS", {}, False),
+                ("game/index.html", {"kiosk": True}, False), ("game/index.html", {"show_in_taskbar": False}, False),
+                ("game/index.html", "none", True))):
+            game = mv.inspect(Source(nw_game(self.tmp / str(number), **{
+                "game/start.JS": "", "package.json": {"main": page, "window": window}})))
+            self.assertEqual(bool(mv.boot(game).quiet), quiet, (page, window))
 
 
 FILES_TEST = r"""
@@ -450,14 +533,22 @@ PAGE_TEST = r"""
 const fs = require('fs'), path = require('path'), vm = require('vm');
 const [script, app, scenario] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
-const listeners = {}, timers = [], frames = [], r = {alerts: []};
+const listeners = {}, timers = [], frames = [], r = {alerts: []}, seen = [];  // seen: what the person at the Mac would notice
 let now = 0;
 const listen = (name, f) => (listeners[name] = listeners[name] || []).push(f);
 const fire = (name, event) => (listeners[name] || []).forEach(f => f(event || {}));
+const does = name => function (...args) { seen.push([name, ...args]); };
+class NWWindow { capturePage(f) { f(Buffer.from('picture')); } }  // made as in NW.js's newwin.js
+['setShowInTaskbar', 'enterKioskMode', 'toggleKioskMode'].forEach(name => { NWWindow.prototype[name] = does(name); });
+Object.defineProperty(NWWindow.prototype, 'isKioskMode', {get: () => false, set: does('isKioskMode')});
+const gameWindow = new NWWindow();
 global.window = global;
 Object.assign(global, {
-    require, nw: {__dirname: app, App: {manifest}, Menu: function () { this.createMacBuiltin = name => { r.menu = name; }; },
-                  Window: {get: () => ({capturePage: f => f(Buffer.from('picture'))})}},
+    require, nw: {__dirname: app, App: {manifest, registerGlobalHotKey: key => nw.Shortcut.registerGlobalHotKey(key)},
+                  Menu: function () { this.createMacBuiltin = name => { r.menu = name; }; },
+                  Shortcut: {registerGlobalHotKey: does('hot key')}, Tray: does('tray'),
+                  Window: {get: () => gameWindow, open: does('open')}},
+    Notification: does('notification'), confirm: does('confirm'), prompt: does('prompt'),
     document: {addEventListener: (n, f) => listen('document ' + n, f), getElementById: id => global.box && box[id] || null},
     location: {pathname: '/www/index.html'}, addEventListener: listen, alert: text => r.alerts.push(text),
     setInterval: (f, ms) => timers.push({f, ms, on: true}), clearInterval: id => { timers[id - 1].on = false; },
@@ -538,6 +629,19 @@ const scenarios = {
         SceneManager._scene = new Scene_Map(); tick(100);
         global.box = {ErrorPrinter: {innerText: 'Loading Error\n\nFailed to load: img/x.png'}}; tick(100); tick(100);
         fire('error', {message: 'Uncaught x', filename: 'a.js', lineno: 3});
+    },
+    noisy() {  // a game that tries everything
+        const win = nw.Window.get(), tray = new nw.Tray({title: 'My Game'});
+        win.setShowInTaskbar(true); win.enterKioskMode(); win.toggleKioskMode(); win.isKioskMode = true;
+        nw.Window.open('b.html', {show_in_taskbar: false, width: 300}); nw.Window.open('c.html');
+        const note = new Notification('Hello', {body: 'x'});
+        nw.App.registerGlobalHotKey({key: 'F5'});
+        alert('Hello\nplayer'); r.answers = [confirm('Really?'), prompt('Your name?', 'Sakura'), prompt('And yours?')];
+        if (process.env.GAME_TRANSFER_TEST === 'quiet') {  // what else a game does with these
+            tray.on('click', () => {}); tray.menu = null; tray.remove(); note.onclick = null; note.close();
+            r.answers.push(Notification.permission, win.isKioskMode);
+        }
+        r.seen = seen;
     }
 };
 scenarios[scenario]();
@@ -549,7 +653,7 @@ console.log(JSON.stringify(r));
 class PageScriptTests(Case):
     """rpgmaker_mv_page.js, in a page made of stand-ins."""
 
-    def page(self, scenario, testing=False, saves=None):
+    def page(self, scenario, testing="", saves=None):
         saves = saves or self.tmp / "saves"
         app = put(self.tmp / "app", {"www/index.html": "", "package.json": {
             "window": {"title": "My Game"}, "game-transfer": {"saves": str(saves), "main": "www/index.html",
@@ -557,7 +661,7 @@ class PageScriptTests(Case):
             **{f"game-transfer/{name}": text for name, text in mv._scripts()}})
         (self.tmp / "test.js").write_text(PAGE_TEST, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in ("APPDATA", "LOCALAPPDATA", "USERNAME")}
-        env.update({"GAME_TRANSFER_TEST": "1"} if testing else {}, USER="sakura")
+        env.update({"GAME_TRANSFER_TEST": testing} if testing else {}, USER="sakura")
         done = subprocess.run([NODE, str(self.tmp / "test.js"), str(app / "game-transfer/page.js"), str(app), scenario],
                               capture_output=True, text=True, timeout=60, env=env)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -587,11 +691,27 @@ class PageScriptTests(Case):
         self.assertEqual((r["perSecond"], r.get("cancelled"), messages), ([60, 60], None, []))
 
     def test_what_the_test_start_reports(self):
-        r, messages = self.page("test", testing=True)
+        r, messages = self.page("test", testing="1")
         self.assertEqual(messages, ["[game-transfer] " + m for m in (
             "page /www/index.html", "scene Scene_Boot", "scene Scene_Title", "picture of 7 bytes",
             "error Loading Error Failed to load: img/x.png", "script error Uncaught x (a.js:3)")])
         self.assertEqual((self.tmp / "home/game-transfer-picture.png").read_bytes(), b"picture")
+
+    def test_a_start_without_a_window(self):
+        r, messages = self.page("noisy", testing="quiet")
+        self.assertEqual(r["seen"], [["open", "b.html", {"show_in_taskbar": True, "width": 300}], ["open", "c.html"]])
+        self.assertEqual((r["alerts"], r["answers"]), ([], [True, "Sakura", "", "denied", True]))
+        self.assertEqual(messages, ["[game-transfer] message: " + m for m in
+                                    ("Hello player", "Really?", "Your name?", "And yours?")])
+
+    def test_other_starts_leave_the_game_alone(self):
+        for testing in ("", "1"):  # also in test mode, where someone plays
+            r, messages = self.page("noisy", testing=testing)
+            self.assertEqual([s[0] for s in r["seen"]], [
+                "tray", "setShowInTaskbar", "enterKioskMode", "toggleKioskMode", "isKioskMode", "open", "open",
+                "notification", "hot key", "confirm", "prompt", "prompt"])
+            self.assertEqual((r["seen"][5][2], r["alerts"], messages),
+                             ({"show_in_taskbar": False, "width": 300}, ["Hello\nplayer"], []))
 
 
 GAME = r"""
@@ -618,7 +738,7 @@ window.addEventListener("load", () => {
 """
 
 
-@unittest.skipUnless(RUNTIMES and mv._app(RUNTIMES).is_dir(), "no real NW.js named by $GAMETRANSFER_TEST_RUNTIMES")
+@unittest.skipUnless(RUNTIMES and Path(RUNTIMES, mv.APP).is_dir(), "no real NW.js named by $GAMETRANSFER_TEST_RUNTIMES")
 class RealEngineTests(Case):
     def test_convert_and_start(self):
         """The whole way with the real NW.js: our scripts run first, saves leave the app, the picture isn't empty."""
@@ -626,7 +746,7 @@ class RealEngineTests(Case):
         (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
         folder = mz_game(self.tmp / "game", title="ゲームが", **{"js/rmmz_core.js": GAME, "js/main.js": "",
                                                               "index.html": '<body><script src="js/rmmz_core.js"></script>'})
-        report = convert.convert(folder, self.tmp / "out")
+        report = convert.convert(folder, self.tmp / "out", test="quiet")
         self.assertEqual({k: c["state"] for k, c in report["checks"].items()}, {"boot": "passed", "picture": "passed"},
                          report["checks"])
         self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in report["checks"]["boot"]["saved"]),

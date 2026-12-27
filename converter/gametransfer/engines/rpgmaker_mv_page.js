@@ -4,7 +4,8 @@
 // 1. Saves: they go to the save folder named in package.json ("game-transfer": {"saves": "~/..."}), not into the app.
 // 2. Speed: some MV versions and plugins make one step per screen refresh and expect 60 of them in a second. On a
 //    120 Hz display they would run twice as fast.
-// 3. In a test start ($GAME_TRANSFER_TEST) it reports to stdout how far the game got and makes one picture of it.
+// 3. In a test start ($GAME_TRANSFER_TEST) it reports to stdout how far the game got and makes one picture of it. In
+//    one without a window ("quiet") it also keeps the game from showing up in another way.
 (function () {
     'use strict';
     if (typeof nw !== 'object' || typeof require !== 'function' || typeof process !== 'object') {
@@ -153,6 +154,48 @@
     // ---- the test start -------------------------------------------------------------------------------------------
     if (!testing) {
         return;
+    }
+
+    // Without a window: the browser runs in a mode in which none gets on the screen. This is for what that mode leaves
+    // open: things that bring the program into the Dock, the menu bar or to the front, take keys away from other programs
+    // or wait for an answer that nobody can give.
+    function keepQuiet() {
+        var win = nw.Window.get(), open = nw.Window.open;
+
+        function replace(thing, name, value) {
+            try {
+                Object.defineProperty(thing, name, {value: value, writable: true, configurable: true});
+            } catch (e) {
+                report('not replaced: ' + name + ', ' + e);
+            }
+        }
+        ['setShowInTaskbar', 'enterKioskMode', 'toggleKioskMode'].forEach(function (name) {
+            replace(Object.getPrototypeOf(win), name, function () {});
+        });
+        replace(win, 'isKioskMode', false);
+        replace(nw.Window, 'open', function () {
+            var args = Array.from(arguments);
+            if (args[1] && typeof args[1] === 'object') {
+                args[1] = Object.assign({}, args[1], {show_in_taskbar: true});  // false would do more than nothing
+            }
+            return open.apply(nw.Window, args);
+        });
+        replace(nw, 'Tray', class extends require('events') { remove() {} });
+        replace(nw.Shortcut, 'registerGlobalHotKey', function () {});  // nw.App's calls this one
+        replace(window, 'Notification', class extends EventTarget {
+            static get permission() { return 'denied'; }
+            static requestPermission() { return Promise.resolve('denied'); }
+            close() {}
+        });
+        [['alert'], ['confirm', true], ['prompt', '']].forEach(function (box) {
+            replace(window, box[0], function (text, answer) {
+                report('message: ' + text);
+                return box[0] === 'prompt' && answer !== undefined ? String(answer) : box[1];
+            });
+        });
+    }
+    if (process.env.GAME_TRANSFER_TEST === 'quiet') {
+        keepQuiet();
     }
     var scene = '', failed = '', timer = null, best = 0;
 
