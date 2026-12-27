@@ -66,15 +66,15 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
             moved = saves.move(spec.folder, saves_to, game.app_name, avoid=convert._game_folder(game))
             if moved["other_saves"]:  # there were saves already: the user has to know which ones the game uses
                 emit({"event": "warning", "message": moved["message"]})
-            log(translate(moved["message"]))
+            else:
+                log(translate(moved["message"]))
         folder, new = _save_folder(spec), not saves.look(spec.folder)["files"]
         if (saves.seed(spec) or new) and spec.note:  # it may say which of the Windows game's saves these are
             emit({"event": "warning", "message": spec.note})
-            log(translate(spec.note))
         left = saves.left_out(spec, game.folder)
         if left:
             emit({"event": "warning", "message": left["message"]})
-            log(translate(left["message"]) + "\n" + translate(saves.instead(left, saves.look(spec.folder), path)))
+            log(translate(saves.instead(left, saves.look(spec.folder), path)))
         ctx.step("start", 0.95, 1.0, "Starting the game")
         inner = work / "run"
         inner.mkdir()
@@ -103,7 +103,6 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
                 shutil.rmtree(work, ignore_errors=True)  # links to the game are removed, never followed
             if said:
                 emit({"event": "warning", "message": said})
-                log(translate(said))
 
 
 def _save_folder(spec):
@@ -127,11 +126,11 @@ def main(argv=None):
             playing.append(event["pid"])
         send(event)
 
-    def done(result, headline, message="", advice=()):
+    def done(result, headline, message="", advice=(), new=True):
         cancel.no_more()
         emit({"event": "done", "result": result, "headline": headline, "message": message})
         if result != "played" or not args.progress_json:
-            log(translate(message or headline))
+            log(translate(message if message and new else headline))
         for text in advice:
             log("- " + translate(text))
         return {"played": 0, "unsupported": 1}.get(result, 2)
@@ -149,7 +148,8 @@ def main(argv=None):
         return done("failed", "The game couldn't be started.",
                     f"Something unexpected went wrong: {type(exc).__name__}: {exc}")
     if code and seconds < 20:  # some engines also end a normal game with another code than 0
-        return done("failed", "The game closed right after it was started.", "\n".join(lines[-5:]))
+        return done("failed", "The game closed right after it was started.", "\n".join(lines[-5:]),
+                    new=False)  # these lines were in the log as they came
     return done("played", "The game has ended.")
 
 

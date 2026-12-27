@@ -117,7 +117,7 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         shutil.rmtree(work, ignore_errors=True)
         cancel.no_more()
         made.clear()
-        return _finish(report, files, emit)
+        return _finish(report, files, emit, ctx.warnings)
     except (Exception, KeyboardInterrupt) as exc:
         cancel.no_more()
         _remove(made)
@@ -192,7 +192,8 @@ def _saves(report, spec, saves_to, game, ctx):
     try:
         if saves_to is not None:
             moved = _moved(spec.folder, saves_to, game, game.app_name, ctx.warn, last=True)
-            ctx.log(translate(moved["message"]))
+            if not moved["other_saves"]:  # else it was a warning
+                ctx.log(translate(moved["message"]))
         with cancel.later(last=True):
             if saves.seed(spec):
                 ctx.log(translate("Copied the saves that came with the Windows game."))
@@ -330,7 +331,8 @@ def _whoever_listens(emit):
     return tell
 
 
-def _finish(report, files, emit):
+def _finish(report, files, emit, told=()):
+    """told: the warnings that were sent already."""
     cancel.no_more()
     emit = _whoever_listens(emit)
     emit({"event": "stage", "stage": "report", "message": "Writing the report", "progress": 1.0})
@@ -343,7 +345,8 @@ def _finish(report, files, emit):
         report["warnings"].append(f"The report couldn't be written: {reason(exc)}.")
         about, files = reports.summary(report), (None, None)
     for text in about["whats_missing"] if built else ():
-        emit({"event": "warning", "message": text})
+        if text not in told:
+            emit({"event": "warning", "message": text})
     emit(_done(report["result"], about["headline"], "" if built else " ".join(about["whats_missing"]),
                app=report.get("app"), report_json=files[0] and str(files[0]), report_md=files[1] and str(files[1]),
                evidence=about["evidence"],
@@ -425,7 +428,9 @@ def on_screen():
             name = reports.NAMES.get(event["name"])
             about = f"{translate(name)} ({translate(event['state'])}): " if name else ""
             return f"[{said[0]}] {about}{translate(text)}"
-        return ""  # the others are said at the end
+        if event["event"] == "warning" and said[0] != "report":  # those of the report are in the list at the end
+            return f"[{said[0]}] {translate(f'Warning: {text}')}"
+        return ""
 
     def emit(event):
         nonlocal shown

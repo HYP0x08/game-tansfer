@@ -871,7 +871,32 @@ echo "engine ready"; echo "title shown"; exec sleep 30
                 mock.patch.object(cancel, "on_signals"), mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "zh-Hans"}):
             convert.main([str(self.game), str(self.out), "--test", "off", "--progress-json"])
         self.assertEqual(log.getvalue().splitlines(), [  # nothing that the events say
-            "[inspect] Fake Game: Fake Engine 1.0 (里面有 fake.dat)", "[boot_test] 注意：游戏已关闭。"])
+            "[inspect] Fake Game: Fake Engine 1.0 (里面有 fake.dat)"])
+        self.assertEqual([e["message"] for e in self.events if e["event"] == "warning"], [self.engine.note])
+
+    def test_nothing_is_said_twice(self):
+        """Other saves are used, and the game stops at once: on the command line, and in the app's details, which have the
+        events and the log."""
+        self.engine.play = "echo oh; echo no; exit 3"
+        mine = saves.expand(saves.BASE + "/Fake Game")
+        for number, (module, *args) in enumerate(2 * [(convert, "--test", "off"), (run,)]):
+            shutil.rmtree(mine.parent, ignore_errors=True)
+            shutil.rmtree(self.out, ignore_errors=True)
+            for place in mine, self.tmp / f"{number}/Fake Game":
+                place.mkdir(parents=True)
+                (place / f"in {place.parent.name}").write_text("x")
+            args = [self.game, *([self.out] if module is convert else []), *args, "--saves", self.tmp / str(number)]
+            if number > 1:
+                self.events.clear()
+                with mock.patch.object(convert, "json_events", lambda: self.events.append):
+                    said = self.typed(module, *args, "--progress-json")[1]
+                self.assertEqual([e["message"][:12] for e in self.events if e["event"] == "warning"], ["The game now"])
+                self.assertNotIn("The game now", "".join(said))
+            else:
+                said = self.typed(module, *args)[1]
+                self.assertEqual(len([line for line in said if line.startswith("[") and "The game now" in line]), 1, said)
+                if module is run:
+                    self.assertEqual(said[-3:], ["oh", "no", "The game closed right after it was started."])
 
     def test_which_engine_a_package_is_for(self):
         self.engine.PACKAGES = ("fake-sounds",)
@@ -982,7 +1007,7 @@ echo "engine ready"; echo "title shown"; exec sleep 30
             self.events.clear()
             run.play(self.game, emit=self.events.append, log=said.append)
             told = [e["message"] for e in self.events if e["event"] == "warning"]
-            self.assertEqual((told, said.count(self.engine.note)), ([self.engine.note] * expected, expected), there)
+            self.assertEqual((told, said.count(self.engine.note)), ([self.engine.note] * expected, 0), there)
 
     def test_playing_is_stopped_with_everything_it_started(self):
         self.engine.run = lambda *a: RunSpec(["/bin/sh", "-c", f"(exec {NAP}) & echo on; exec {NAP}"])
