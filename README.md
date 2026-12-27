@@ -26,10 +26,12 @@
 
 ## 怎么用
 
+下面的命令都在“终端”里输入（在“应用程序”的“实用工具”里），并且要先进入 Game Transfer 所在的文件夹：输入 `cd` 和一个空格，把这个文件夹拖进终端窗口，按回车。第一次使用前，先安装 Apple 的命令行工具：`xcode-select --install`。编译 App 要用到它，命令行也用它带的 Python。
+
 ### 图形界面
 
 ```sh
-zsh app/build_app.sh                    # 第一次使用：编译 App（需要 Apple 的命令行工具：xcode-select --install）
+zsh app/build_app.sh                    # 第一次使用：编译 App
 open app/build/GameTransfer.app
 ```
 
@@ -54,20 +56,20 @@ open app/build/GameTransfer.app
 
 转换时加 `--saves "文件夹"` 可以一开始就指定存档位置。
 
-第一次遇到某个引擎版本时，会从引擎的官方网站下载它的 Mac 版（几十到两百 MB，放在 `tools/`；Unity 约 700 MB，放在 `engines/unity/tools/`）。每个版本只下载一次。
+第一次遇到某个引擎版本时，会从引擎的官方网站下载它的 Mac 版（十几到两百 MB，放在 `tools/`；Unity 约 700 MB，放在 `engines/unity/tools/`）。每个版本只下载一次。
 
 有两种游戏要先在自己的 Mac 上准备一次，之后就不用管了（缺什么，`check` 会提醒）：
 
-- **RPG Maker XP、VX、VX Ace**：运行时（mkxp-z）没有能用的官方成品，要自己编译：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，约 6 分钟，结果放进 `tools/`）。不少游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）；游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
-- **Unity**：`zsh engines/unity/setup.sh`（需要 Apple 的命令行工具和网络）。另外要有 Python 3.10 或更新的版本，用 IL2CPP 做的游戏要 3.11 或更新；macOS 自带的太旧，可以从 python.org 或用 Homebrew 安装。
+- **RPG Maker XP、VX、VX Ace**：运行时（mkxp-z）没有能用的官方成品，要自己编译：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，后两个可以用 Homebrew 安装；约 6 分钟，结果放进 `tools/`）。不少游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）；游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
+- **Unity**：先安装 Python 3.10 或更新的版本，用 IL2CPP 做的游戏要 3.11 或更新（macOS 自带的太旧，可以从 python.org 或用 Homebrew 安装）；再运行 `zsh engines/unity/setup.sh`（需要网络）。
 
 ## 原理
 
 大多数小游戏由两部分组成：游戏自己的数据，和游戏引擎的 Windows 程序。数据本身不分平台，所以我们保留数据，把引擎换成 Mac 版，再打包、签名成 Mac App。Godot 和 Unity 换成同一版本的官方 Mac 版；RPG Maker MV、MZ 和其他网页游戏换成较新的官方 NW.js；RPG Maker XP 到 VX Ace 和 2000、2003 没有官方 Mac 版，用的是免费开源的重制引擎（mkxp-z、EasyRPG Player）。
 
-引擎本身就是 Mac 程序，不用模拟 Windows，所以速度和原生游戏差不多。只有 Godot 3.0 到 3.2 的 Mac 版是给 Intel 芯片做的，要通过 Rosetta 运行。
+引擎本身就是 Mac 程序，不用模拟 Windows，所以速度和原生游戏差不多。只有 Godot 3.0 到 3.2 的 Mac 版是给 Intel 芯片做的，要通过 Rosetta 运行；还没装的话，`check` 会告诉你怎么装。
 
-每次转换后会自动试运行一次：断网、用空白的家目录、读不到你的文件和存档，确认游戏真的能启动，再把结果写进报告。试运行没有声音；引擎做得到时也不显示窗口，只有这样查出问题（或者引擎做不到）时才会开几秒钟窗口。**Unity 游戏是例外：试运行一定会开几秒钟窗口，也有声音**。想看第一个画面就加 `--test window`，不想试运行就加 `--test off`。
+每次转换后会自动试运行一次：断网、用空白的家目录、读不到你的文件和存档，确认游戏真的能启动，再把结果写进报告（App 旁边的 `游戏名-report.md`）。试运行没有声音；引擎做得到时也不显示窗口，只有这样查出问题（或者引擎做不到）时才会开几秒钟窗口。**Unity 游戏是例外：试运行一定会开几秒钟窗口，也有声音**。想看第一个画面就加 `--test window`，不想试运行就加 `--test off`。
 
 ## 项目需求
 
