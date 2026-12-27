@@ -1,14 +1,17 @@
 """Downloads: whole files and single files out of a zip archive on a server, with everything that goes wrong."""
+import errno
 import fcntl
 import hashlib
 import http.server
 import io
 import os
 import re
+import socket
 import ssl
 import tempfile
 import threading
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -276,6 +279,21 @@ class DownloadTests(unittest.TestCase):
         with mock.patch("gametransfer.pipeline.open", side_effect=full, create=True):
             with self.assertRaisesRegex(ToolError, "^Downloading file didn't work: No space left on device$"):
                 context.download(self.base + "/file", self.tmp / "file")
+
+    def test_a_server_that_isnt_there(self):
+        """Its name is enough for people: not the whole address, nor "[Errno 8] nodename nor servname provided"."""
+        offline = "x.y can't be found. Is this Mac connected to the internet?"
+        for error, said in ((socket.gaierror(8, "nodename nor servname provided, or not known"), offline),
+                            (OSError(errno.ENETUNREACH, "Network is unreachable"), offline),
+                            (OSError(errno.EHOSTUNREACH, "No route to host"), offline),
+                            (ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"),
+                             "x.y can't be reached: Connection refused"),
+                            (socket.timeout("timed out"), "x.y can't be reached: timed out")):
+            for raised in (urllib.error.URLError(error), error):
+                with mock.patch("urllib.request.urlopen", side_effect=raised), \
+                        self.assertRaises(RemoteZipError) as caught:
+                    remotezip._open("https://x.y/releases/engine.zip?key=1")
+                self.assertEqual(str(caught.exception), said)
 
     def test_a_python_without_certificates(self):
         """One from python.org has none until the user installs them. Servers are checked nevertheless."""

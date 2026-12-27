@@ -4,6 +4,7 @@ Every test class runs in a process of its own (some start programs and wait for 
 play a sound: $GAMETRANSFER_TEST is "quiet" for all of them. Exit code 0: all passed."""
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -35,6 +36,8 @@ def run(tests):
 
 
 def main():
+    # A script's "&" makes a program ignore Ctrl-C, and everything that it starts. Then no test could cancel anything.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     sys.path[:0] = [str(HERE.parent), str(HERE)]
     sys.dont_write_bytecode = True
     wanted, groups = sys.argv[1:], {}

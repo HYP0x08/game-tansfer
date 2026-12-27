@@ -5,6 +5,7 @@
 The game folder is only read. The saves are the ones the converted app uses, so playing first and converting later
 keeps the progress. Events: docs/app-protocol.md.
 """
+import atexit
 import os
 import shutil
 import subprocess
@@ -40,14 +41,16 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
     blockers = [n.summary for n in preflight.checklist(game, backend, config) if n.blocking and not n.overridable]
     if blockers:
         raise NotPossible(" ".join(blockers))
-    work = Path(tempfile.mkdtemp(prefix="game-transfer-run-"))
     last = bytearray()  # a game may write for hours: only the end is kept
 
     def keep(data):
         last.extend(data)
         del last[:-20000]
-    output = boot.Output(keep)
+    output, work = boot.Output(keep), None
     try:
+        with cancel.later():
+            work = Path(tempfile.mkdtemp(prefix="game-transfer-run-"))
+            atexit.register(shutil.rmtree, work, ignore_errors=True)  # if a cancel comes at the "finally" below
         ctx = Context(work, config, emit, log)
         ctx.step("tools", 0.03, 0.95, f"Getting the Mac version of {game.engine_name}")
         runtime = backend.prepare(game, ctx)
@@ -79,8 +82,10 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
             log(line)
         return code, lines, seconds
     finally:
-        output.stop()
-        shutil.rmtree(work, ignore_errors=True)  # links to the game are removed, never followed
+        with cancel.later():
+            output.stop()
+            if work:
+                shutil.rmtree(work, ignore_errors=True)  # links to the game are removed, never followed
 
 
 def _save_folder(spec):

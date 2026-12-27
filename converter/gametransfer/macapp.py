@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from . import icons, macho
-from .model import ToolError, TransferError
+from .model import ToolError, TransferError, reason
 from .paths import shown, unlock
 
 SAVES_KEY = "GameTransferSaves"    # Info.plist: the folder this app keeps its saves in ("~/...")
@@ -33,7 +33,7 @@ def clone(src, dst):
             path, _copy, why = exc.args[0][0]
             if any(os.strerror(errno.ENOSPC) in str(line[2]) for line in exc.args[0]):
                 raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(dst)) from None
-            raise TransferError(f"{shown(path)} couldn't be copied: {why}", str(exc)[:5000]) from None
+            raise TransferError(f"{shown(path)} couldn't be copied: {reason(why)}", str(exc)[:5000]) from None
     unlock(dst)
 
 
@@ -170,6 +170,10 @@ def sign(app):
     for command in (["--force", "--deep", "--sign", "-"], ["--verify", "--deep", "--strict"]):
         done = subprocess.run(["/usr/bin/codesign", *command, str(app)], capture_output=True, text=True)
         if done.returncode:
+            # codesign writes every program anew. When there is no space for that, it only speaks of an "internal error"
+            programs = [f for f in Path(app).rglob("*") if f.is_file() and not f.is_symlink() and macho.slices(f)]
+            if shutil.disk_usage(app).free < max((f.stat().st_size for f in programs), default=0) + (4 << 20):
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(app))
             raise ToolError("macOS could not sign the app.", done.stderr.strip()[-2000:])
 
 

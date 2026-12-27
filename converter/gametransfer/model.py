@@ -29,6 +29,11 @@ class ToolError(TransferError):
     kind = "tool"
 
 
+def reason(exc):
+    """What went wrong, for people: "Permission denied", not "[Errno 13] Permission denied: '/x/y'"."""
+    return re.sub(r"^\[Errno \d+\] (.*?)(: '.*)?$", r"\1", str(exc), flags=re.DOTALL)
+
+
 def not_allowed(where):
     return InputError(f"macOS doesn't allow access to {where}. Allow it in System Settings > Privacy & Security > Files & "
                       "Folders, or, if the files belong to another user, in Finder under File > Get Info > Sharing & "
@@ -63,7 +68,7 @@ class Source:
         where = exc.filename or self.path
         if isinstance(exc, PermissionError):
             return not_allowed(where)
-        return InputError(f"{where} can't be read: {exc.strerror or exc}.")
+        return InputError(f"{where} can't be read: {reason(exc)}.")
 
     @staticmethod
     def names(folder):

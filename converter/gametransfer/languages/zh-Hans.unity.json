@@ -64,6 +64,7 @@
 "FMOD version mismatch: {} ({} skipped).": "FMOD 版本不匹配：{}（已跳过 {}）。",
 "Windows-only plug-in not included: {}. Features that need it are unavailable.": "没有包含只支持 Windows 的插件：{}。用到它的功能不可用。",
 "{} already exists; choose another output folder or move it away.": "{} 已经存在。请换一个输出文件夹，或把它移走。",
+"Conversion failed: {}": "转换失败：{}",
 "Conversion failed: the output folder already has files with this game's name.": "转换失败：输出文件夹里已经有同名的文件。",
 "No Metal graphics device can be used from here (this happens when the converter runs inside a sandbox or a virtual machine).": "这里用不了 Metal 显卡（在沙盒或虚拟机里运行时会这样）。",
 "There were no translated graphics effects to check.": "没有需要检查的画面特效。",

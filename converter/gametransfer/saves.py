@@ -26,7 +26,7 @@ from pathlib import Path
 from . import cancel, folders
 from .folders import IN_ICLOUD, OURS, ignored, saved, saved_at
 from .language import any_terminal, print_json, remember, translate
-from .model import InputError, TransferError, not_allowed, plain_name
+from .model import InputError, TransferError, not_allowed, plain_name, reason
 from .paths import expand, inside, plain, same, shown, spot, unlock
 
 UNKNOWN = "This game doesn't say where it keeps its saves, so they can't be kept in another folder."
@@ -188,15 +188,16 @@ def _read(file):
 
 def _write(file, content):
     draft = file.with_name(f"{file.name}-{os.getpid()}")
-    try:
-        file.parent.mkdir(parents=True, exist_ok=True)
-        draft.write_text(json.dumps(content, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-        os.replace(draft, file)
-    except OSError:
+    with cancel.later():
         try:
-            draft.unlink()
+            file.parent.mkdir(parents=True, exist_ok=True)
+            draft.write_text(json.dumps(content, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            os.replace(draft, file)
         except OSError:
-            pass
+            try:
+                draft.unlink()
+            except OSError:
+                pass
 
 
 def _place(folder, home=None):
@@ -220,10 +221,11 @@ def _writable(folder):
         there = there.parent
     probe = there / f"{OURS}-{os.getpid()}"
     try:
-        probe.write_bytes(b"")
-        probe.unlink()
+        with cancel.later():
+            probe.write_bytes(b"")
+            probe.unlink()
     except OSError as exc:
-        raise InputError(f"Saves can't be kept in {shown(folder)}: {exc.strerror or exc}.") from None
+        raise InputError(f"Saves can't be kept in {shown(folder)}: {reason(exc)}.") from None
 
 
 def _is_kept(chosen):
@@ -252,7 +254,7 @@ def check(folder, chosen, name, home=None, avoid=None):
     try:
         new = own_folder(chosen, name, now)
     except OSError as exc:
-        raise InputError(f"Saves can't be kept in {shown(chosen)}: {exc.strerror or exc}.") from None
+        raise InputError(f"Saves can't be kept in {shown(chosen)}: {reason(exc)}.") from None
     if avoid and inside(new, avoid) or detect.inside_a_game(chosen):
         raise InputError("Choose a folder for the saves outside the game's folder: that one is only read, never "
                          "changed.")
@@ -300,8 +302,9 @@ def _answer(folder, home, moved=0, aside=None, other=None, message=""):
                 other_saves=str(other) if other else None, message=message)
 
 
-def move(folder, chosen, name, home=None, avoid=None):
-    """Keep the saves in the game's own folder inside `chosen` from now on."""
+def move(folder, chosen, name, home=None, avoid=None, last=False):
+    """Keep the saves in the game's own folder inside `chosen` from now on. last: the caller's work is done with that, so
+    a cancel that comes later is too late."""
     new, now = check(folder, chosen, name, home, avoid)
     if _is_kept(chosen):
         return use(folder, chosen, home)
@@ -324,7 +327,7 @@ def move(folder, chosen, name, home=None, avoid=None):
             with folders.draft(new) as draft:
                 copied = folders.copy(old, draft)
                 unchanged()
-                with cancel.later():  # from here on it's done completely or not at all
+                with cancel.later(last):  # it's done completely or not at all
                     other = folders.replace(draft, new)
                     try:
                         aside = connect()
@@ -332,8 +335,9 @@ def move(folder, chosen, name, home=None, avoid=None):
                         folders.put_back(new, other)
                         raise
         else:
-            new.mkdir(parents=True, exist_ok=True)  # a game can't make a folder through a link that leads nowhere
-            aside = connect()
+            with cancel.later(last):
+                new.mkdir(parents=True, exist_ok=True)  # a game can't make a folder through a link that leads nowhere
+                aside = connect()
     aside = aside or (old if now["files"] else None)
     message = f"The game now keeps its saves in {where}."
     if which == "go":
@@ -548,7 +552,7 @@ def of_target(path):
     from . import detect
     game, backend = detect.identify(path)
     if backend is None or game.problems:
-        raise InputError(f"{game.engine_name} games can't be converted yet, so there is no save folder."
+        raise InputError("This game can't be converted yet, so there is no save folder."
                          if backend is None else game.problems[0])
     spec = backend.saves(game)
     if spec is None:

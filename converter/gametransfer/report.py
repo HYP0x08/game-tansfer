@@ -38,9 +38,9 @@ def summary(report):
     save = report.get("saves") or {}
     if save.get("location"):
         place = shown(save["location"])
-        out["next_steps"].append(described(save) if not (save.get("reachable", True) and save.get("readable", True)) else
-                                 f"The app uses the {amount(save['files'])} already in {place}. That place can be changed "
-                                 "at any time." if save.get("files") else
+        out["next_steps"].append(described(save) if save.get("problem") else
+                                 f"The app uses the {amount(save['files'])} already in {place}. That place can be "
+                                 "changed at any time." if save.get("files") else
                                  f"Saves are kept in {place}. That can be changed at any time.")
     out["next_steps"].append("Open the app and see whether it plays: a check can be wrong. The details are in the report."
                              if failed else "Open the app and play."
@@ -84,8 +84,8 @@ def text(report):
         lines += [f"- {t('Test mode (plays without touching your saves)')}: `{report['test_mode']}`"] \
             if report.get("test_mode") else []
         lines.append("")
-    facts = [("Engine", f"{game.get('engine_name') or ''} {game.get('engine_version') or ''}".strip()),
-             ("Recognised by", "; ".join(game.get("evidence") or [])), ("Made from", game.get("input"))]
+    facts = [("Engine", f"{t(game.get('engine_name') or '')} {game.get('engine_version') or ''}".strip()),
+             ("Recognised by", t("; ").join(map(t, game.get("evidence") or []))), ("Made from", game.get("input"))]
     lines += [f"## {t('Details')}", "", *[f"- {t(name)}: {value}" for name, value in facts if value]]
     error = report.get("error") or {}
     if error.get("detail"):

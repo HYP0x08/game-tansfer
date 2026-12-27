@@ -16,11 +16,12 @@ from pathlib import Path
 
 FOLDER = Path(__file__).with_name("languages")
 # the fields of events and JSON answers that people read
-FIELDS = {"message", "headline", "summary", "detail", "error", "label", "instructions", "problem", "blockers", "missing_packages",
-          "unsupported_packages", "warnings", "what_we_did", "whats_missing", "next_steps"}
-
+FIELDS = {"message", "headline", "engine_name", "summary", "detail", "error", "label", "instructions", "problem",
+          "blockers", "missing_packages", "unsupported_packages", "warnings", "what_we_did", "whats_missing",
+          "next_steps"}
 
 LONGEST = 3000  # characters. Such a text is no message of ours, but what a game wrote before it broke
+SIZED = re.compile(r"(.+)( \([\d,]+ MB\))", re.DOTALL)  # any message while something is downloaded: Context.progress
 _names = set()  # what remember() was given
 
 
@@ -110,6 +111,9 @@ def translate(text, language=None):
 
 def _translated(text, language):
     """As a whole, else sentence by sentence, else what is known of it."""
+    sized = SIZED.fullmatch(text)
+    if sized:
+        return "".join(_whole(part, language) or part for part in sized.groups())
     found = _whole(text, language)
     if found is not None:
         return found

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import macapp, macho
 from ..godot_pck import FILE_ENCRYPTED, NoPack, Pack, PackError
-from ..model import Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, ToolError, TransferError
+from ..model import Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, ToolError, TransferError, reason
 from ..paths import real_home, runtimes_dir
 from ..pe import opened
 from ..pipeline import sha256
@@ -129,7 +129,7 @@ def _read(source, exe, pack):
              "files": len(names), "bytes": pack.end - pack.start, "version": version, "template": f"{number}-{status}",
              "build": about.get("build"), "steam": bool(about.get("steam")), "default_icon": own[0] == "Godot Engine"}
     game = Game(ID, NAME, title, source.folder, label, exe, company, SUPPORT_LEVEL, whole_folder=False, facts=facts)
-    game.evidence.append(f"{pack.path.name} {'has' if pack.embedded else 'is'} a pack of Godot {label}"
+    game.evidence.append(f"{pack.path.name} holds a pack of Godot {label}"
                          + (f" with {len(names):,} files" if names else ""))
     game.problems += _problems(pack, settings, names, version, about)
     if not game.problems:
@@ -354,7 +354,7 @@ def _download(url, dst, message, ctx):
         if "answered 404" in str(exc):
             raise ToolError(
                 "There is no official Mac version of the Godot build this game was made with.", url) from None
-        raise ToolError(f"{message} didn't work: {exc}", url) from None
+        raise ToolError(f"{message} didn't work: {reason(exc)}", url) from None
 
 
 def _unpack(archive, folder, origin, cpu, ctx):

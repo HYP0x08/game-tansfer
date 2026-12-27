@@ -4,14 +4,17 @@ Godot's export templates come as one archive of up to 1.4 GB for all platforms; 
 zip file's directory is at its end, so with HTTP range requests a few KB show where each member is, and one more request
 gets just that member. Its length and CRC-32 are checked against the directory.
 """
+import errno
 import functools
 import http.client
 import io
 import os
 import re
+import socket
 import ssl
 import struct
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 import zlib
@@ -19,6 +22,7 @@ import zlib
 AGENT = "game-transfer"
 CHUNK = 1 << 20
 CERTIFICATES = "/etc/ssl/cert.pem"  # macOS's own list of the authorities that vouch for web servers
+OFFLINE = (errno.ENETDOWN, errno.ENETUNREACH, errno.EHOSTDOWN, errno.EHOSTUNREACH)
 
 
 class RemoteZipError(Exception):
@@ -47,7 +51,10 @@ def _open(url, headers=None, method="GET", timeout=60):
         kind = WrongPart if exc.code == 416 else RemoteZipError
         raise kind(f"The server answered {exc.code} for {url}") from None
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
-        raise RemoteZipError(f"{url} can't be reached: {getattr(exc, 'reason', exc)}") from None
+        host, why = urllib.parse.urlsplit(url).netloc, getattr(exc, "reason", exc)
+        if isinstance(why, socket.gaierror) or getattr(why, "errno", None) in OFFLINE:
+            raise RemoteZipError(f"{host} can't be found. Is this Mac connected to the internet?") from None
+        raise RemoteZipError(f"{host} can't be reached: {getattr(why, 'strerror', None) or why}") from None
 
 
 def _read(answer, size):

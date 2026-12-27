@@ -12,7 +12,8 @@ from unittest import mock
 
 from gametransfer import convert, detect, paths, preflight, python, saves
 from gametransfer.engines import unity
-from gametransfer.model import InputError, Source, ToolError
+from gametransfer.language import translate
+from gametransfer.model import InputError, Source, ToolError, TransferError
 
 NEWER_PYTHON = python.find((3, 10))
 STAND_IN = '''
@@ -36,6 +37,10 @@ except KeyboardInterrupt:
     work.rmdir()
     say(event="done", result="failed", headline="Stopped.", message="", app=None, report_md=None,
         report_json=None, evidence=None, attention=False, existing_saves=[], test_mode=None)
+    sys.exit(2)
+if mode.startswith("failed "):
+    say(event="done", result="failed", headline=mode[7:], message="No player found. Try again later.", app=None,
+        report_md=None, report_json=None, evidence=None, attention=False, existing_saves=[], test_mode=None)
     sys.exit(2)
 if mode == "crash":
     print("Traceback: boom", file=sys.stderr); sys.exit(1)
@@ -290,6 +295,16 @@ class UnityTests(unittest.TestCase):
                 while time.monotonic() < until:
                     os.kill(pid, 0)
                     time.sleep(0.05)
+
+    def test_what_went_wrong_is_said_once(self):
+        """game-porter's headlines have the first sentence of the message in them."""
+        for said, headline in (("Conversion failed: No player found.", "Conversion failed."),
+                               ("Conversion failed: something else.", "Conversion failed: something else.")):
+            with self.assertRaises(TransferError):
+                self.convert("failed " + said)
+            self.assertEqual((self.events[-1]["headline"], self.events[-1]["message"]),
+                             (headline, "No player found. Try again later."))
+            self.assertRegex(translate(headline, "zh-Hans"), "^转换失败")
 
     def test_nobody_listens_any_more(self):
         """The app that shows the progress has ended. The conversion must not go on unseen."""

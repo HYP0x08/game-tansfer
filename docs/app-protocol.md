@@ -37,7 +37,7 @@ Options: `--allow-missing-packages`, `--saves <folder>` (keep the saves there), 
 
 Events, one per line; exactly one `done`, always the last. Exit codes: 0 built (also when a check failed), 1 not
 supported, 2 failed or cancelled (SIGINT, SIGTERM or SIGHUP). A cancel that comes when everything is in place already
-is ignored.
+is ignored. One that comes before the first event ends the program without a `done`; nothing was begun then.
 
 ```
 {"event": "stage", "stage": "...", "message": "...", "progress": 0..1}

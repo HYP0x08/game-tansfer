@@ -5,7 +5,7 @@ import os
 import time
 from pathlib import Path
 
-from .model import ToolError
+from .model import ToolError, reason
 from .paths import runtimes_dir
 from .remotezip import CHUNK, RemoteZipError, WrongPart, _mark, _open, _read, _whole_size
 
@@ -147,4 +147,4 @@ class Context:
         try:
             return fetch(url, dst, sha256, self.progress(message))
         except (RemoteZipError, OSError) as exc:
-            raise ToolError(f"{message} didn't work: {getattr(exc, 'strerror', None) or exc}") from None
+            raise ToolError(f"{message} didn't work: {reason(exc)}") from None

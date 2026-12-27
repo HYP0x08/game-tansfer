@@ -1,3 +1,4 @@
+{} ({} MB)
 Library/Application Support/Game Transfer
 {}: {} {}
 {} {}
@@ -21,10 +22,8 @@ Unreal Engine
 Wolf RPG Editor
 SRPG Studio
 Enigma Virtual Box
-XNA, MonoGame or FNA
 Fake Engine
 {}: {}
-Conversion failed:
 This folder has more than one game:
 The engine {} was made with wasn't recognised, so it can't be converted.{} If the game has more files than this one, choose its whole folder.
 Recognised the game: {}
@@ -33,13 +32,10 @@ The game started{}. It kept running for {} more seconds in a protected test star
 RPG Maker MV/MZ
 RPG Maker MV
 RPG Maker MZ
-NW.js {} for Mac
 Godot Engine
 Godot {}
 Library/Application Support/Godot
 Godot/app_userdata/[unnamed project]
-{} is made with Godot
-{} {} a pack of Godot {}
 {}: no {} program
 Godot Engine v\d
 Failed loading scene: |Couldn't load (the )?main scene
@@ -70,7 +66,6 @@ RPG Maker XP/VX/VX Ace
 RPG Maker XP
 RPG Maker VX
 RPG Maker VX Ace
-mkxp-z for Mac
 RTP {}
 {} names {}
 Windows Media

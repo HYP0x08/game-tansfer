@@ -1,6 +1,52 @@
 """Made-up Windows programs for the tests. No file of a real game is ever part of this project."""
+import atexit
+import os
+import signal
 import struct
+import sys
 import zlib
+
+from gametransfer import cancel
+
+CHANGES = {"os.rename", "os.remove", "os.mkdir", "os.rmdir", "os.symlink", "ctypes.dlsym", "shutil.copyfile"}
+
+
+def stopped(action, step, killed=False, functions=()):
+    """Do something in a process of its own that ends at the given step: like a power cut (killed), or with the signal of
+    the app's Cancel button. Steps are the changes of the disk, or the lines that the functions with these names run.
+    Returns whether it came that far."""
+    pid = os.fork()
+    if not pid:
+        count = [0]
+
+        def here():
+            count[0] += 1
+            if count[0] == step:
+                if killed:
+                    os._exit(9)
+                signal.raise_signal(signal.SIGTERM)
+
+        def trace(frame, event, _arg):
+            if frame.f_code.co_name in functions and "gametransfer" in frame.f_code.co_filename:
+                if event == "line":
+                    here()
+                return trace
+        atexit._clear()  # what the tests' own process wants to tidy up at its end
+        try:
+            cancel.on_signals()
+            if functions:
+                sys.settrace(trace)
+            else:
+                sys.addaudithook(lambda event, _args: here() if event in CHANGES else None)
+            action()
+        except BaseException:
+            pass
+        finally:
+            sys.settrace(None)
+            cancel.no_more()
+            atexit._run_exitfuncs()
+            os._exit(9 if count[0] >= step else 0)
+    return os.waitpid(pid, 0)[1] != 0
 
 
 def png(size, colour=(200, 40, 40, 255)):

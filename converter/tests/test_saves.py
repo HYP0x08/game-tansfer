@@ -7,7 +7,6 @@ import os
 import plistlib
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -24,7 +23,6 @@ from gametransfer import cancel, folders, language, saves
 from gametransfer.model import Game, InputError, SaveSpec, TransferError
 
 FOLDER = "~/Library/Application Support/Game Transfer/Saves/Game"
-CHANGES = {"os.rename", "os.remove", "os.mkdir", "os.rmdir", "os.symlink", "ctypes.dlsym", "shutil.copyfile"}
 
 
 class SavesCase(unittest.TestCase):
@@ -815,29 +813,6 @@ class SavesTests(SavesCase):
             self.move()
 
     # ---- stopped at any moment --------------------------------------------------------------------------------------
-    def stopped(self, action, step, how):
-        """Do something in a process of its own that ends at the given change of the disk: like a power cut ("killed"), or
-        with the signal of the app's Cancel button. Returns whether it came that far."""
-        pid = os.fork()
-        if not pid:
-            count = [0]
-
-            def hook(event, _args):
-                count[0] += event in CHANGES
-                if event in CHANGES and count[0] == step:
-                    if how == "killed":
-                        os._exit(9)
-                    signal.raise_signal(signal.SIGTERM)
-            try:
-                cancel.on_signals()
-                sys.addaudithook(hook)
-                action()
-            except KeyboardInterrupt:
-                pass
-            finally:
-                os._exit(9 if count[0] >= step else 0)
-        return os.waitpid(pid, 0)[1] != 0
-
     def test_stopped_at_any_moment(self):
         """Whatever is stopped when: the game finds all its saves, nothing is lost, and the next try works."""
         new, one, two = {"a": "chapter 9", "sub/b": "2"}, self.tmp / "one", self.tmp / "two"
@@ -862,7 +837,7 @@ class SavesTests(SavesCase):
             for how in ("killed", "cancelled"):
                 for step in itertools.count(1):
                     ready(start)
-                    if not self.stopped(action, step, how):
+                    if not fixtures.stopped(action, step, how == "killed"):
                         break
                     where = f"{name}, {how} at change {step}"
                     self.assertLessEqual({"chapter 9", "2"}, set(self.all_texts()), where)

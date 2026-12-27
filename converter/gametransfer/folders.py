@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import cancel
-from .model import TransferError
+from .model import TransferError, reason
 from .paths import alive, inside, plain, shown, unlock
 
 IGNORED = {".DS_Store", ".localized", "Icon\r"}  # macOS's own
@@ -200,7 +200,7 @@ def explained(folder):
             at = Path(exc.filename2 or exc.filename or folder)  # it may be the other disk: the link needs some space, too
             full = folder.parent if inside(at, folder.parent) else at.parent
             raise TransferError(f"There isn't enough free space for the saves in {shown(full)}.") from None
-        raise TransferError(f"The saves couldn't be copied: {exc.strerror or exc}"
+        raise TransferError(f"The saves couldn't be copied: {reason(exc)}"
                             + (f" ({shown(exc.filename)})." if exc.filename else ".")) from None
 
 

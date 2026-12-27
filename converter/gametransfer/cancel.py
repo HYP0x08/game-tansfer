@@ -29,8 +29,8 @@ def no_more():
 
 
 @contextmanager
-def later():
-    """A cancel that arrives in here waits until the end of it."""
+def later(last=False):
+    """A cancel that arrives in here waits until the end of it. last: then everything is in place, so it's too late."""
     came, old = [], {}
     if threading.current_thread() is threading.main_thread():
         old = {number: signal.getsignal(number) for number in SIGNALS}
@@ -38,9 +38,12 @@ def later():
             signal.signal(number, lambda *args: came.append(args))
     try:
         yield
+        if last:
+            came = [one for one in came if old[one[0]] is not _cancel]
+            old = {number: signal.SIG_IGN if handler is _cancel else handler for number, handler in old.items()}
     finally:
         for number, handler in old.items():
-            if callable(handler):
+            if handler is not None:  # None: not set by Python, and so not changed above
                 signal.signal(number, handler)
         if came:
             old[came[0][0]](*came[0])

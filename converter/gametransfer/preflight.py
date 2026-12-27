@@ -112,7 +112,7 @@ def readable(out):
     if "game" not in out:
         return translate(out.get("message") or "Added.")
     game = out["game"]
-    lines = [f"{game['product']}: {game['engine_name']} {game['engine_version'] or ''}".rstrip()]
+    lines = [f"{game['product']}: {translate(game['engine_name'])} {game['engine_version'] or ''}".rstrip()]
     marks = {"ready": "ok", "missing": "missing", "unsupported": "not possible", "warning": "note", "optional": "note"}
     for need in out["requirements"]:
         name = "" if need["summary"].startswith(need["name"]) else f"{translate(need['name'])}: "

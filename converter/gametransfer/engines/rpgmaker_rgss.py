@@ -79,7 +79,7 @@ def inspect(source):
     programs = [p for p in source.programs() if p.stem.lower() == stem.lower()] or source.programs()
     exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else programs[0] if programs else None
     title = texts.get("title", "").strip().strip('"') or None
-    evidence = [f"{ini.name} names {texts['library']}"] if ini and texts.get("library") else []
+    evidence = [f"{ini.name} says that it needs {texts['library']}"] if ini and texts.get("library") else []
     evidence += [f"it has {archive.name}"] if archive else [f"it has {scripts}"]
     game = Game(engine=engine, engine_name=name, title=title or source.folder.name, folder=source.folder,
                 engine_version=library.group(0).upper() if library else None, exe=exe, support="experimental",

@@ -26,7 +26,8 @@ with a shell script as the "engine".
 **Run them with `/usr/bin/python3` (3.9) before finishing**: that is the oldest Python we support, and the one a Mac with
 only Apple's Command Line Tools has.
 
-**A test that can't fail proves nothing.** After writing one, break the code on purpose and see it fail.
+**A test that can't fail proves nothing.** After writing one, break the code on purpose and see it fail. (When a script
+does that with many breaks, let it run the tests without one first. Tests that fail anyway "notice" everything.)
 
 Tests that need a real runtime or a real game are skipped unless the environment names one:
 

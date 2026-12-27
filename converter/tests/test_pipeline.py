@@ -1,12 +1,14 @@
 """The common pipeline from the game to the app, with a made-up engine whose "runtime" is a shell script. It really
 signs the app and starts it under the protection. Nothing here shows a window or plays a sound."""
 import errno
+import itertools
 import json
 import os
 import plistlib
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -16,9 +18,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import boot, convert, detect, macapp, preflight, run, saves
+from gametransfer import boot, cancel, convert, detect, macapp, preflight, report as reports, run, saves
 from gametransfer.model import (BootSpec, Game, InputError, Need, PictureSpec, RunSpec, SaveSpec, ToolError,
-                                TransferError, plain_name, plain_text)
+                                TransferError, plain_name, plain_text, reason)
 
 import fixtures
 
@@ -458,6 +460,13 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.convert(saves_to=disk, test="off")
         self.assertTrue(any("The game now uses the 2 save files already in" in w for w in self.done()["summary"]["whats_missing"]))
 
+    def test_what_the_report_says_about_saves(self):
+        for more, said in (({"files": 2}, "The app uses the 2 save files already in /x/A. "),
+                           ({"files": 0}, "Saves are kept in /x/A. "),
+                           ({"files": 0, "problem": "The disk is gone."}, "The disk is gone.")):
+            report = {"result": "built", "saves": {"location": "/x/A", "problem": None, **more}}
+            self.assertEqual(reports.summary(report)["next_steps"][0].partition("That")[0], said)
+
     def test_saves_in_the_windows_games_folder(self):
         for chosen in (self.game, self.game / "saves"):
             with self.assertRaisesRegex(InputError, "outside the game's folder"):
@@ -530,6 +539,67 @@ echo "engine ready"; echo "title shown"; exec sleep 30
             self.assertLess(len(done["message"] + done["headline"]), 500)
             self.assertEqual(json.loads(Path(done["report_json"]).read_text())["error"]["kind"], kind)
 
+    def test_a_disk_that_is_too_full_for_signing(self):
+        """codesign writes a program anew, and speaks of an "internal error" when there is no room for that."""
+        real, usage = subprocess.run, shutil.disk_usage("/")
+
+        def codesign(command, **options):
+            if command[0] == "/usr/bin/codesign":
+                return subprocess.CompletedProcess(command, 1, "", "x: internal error in Code Signing subsystem")
+            return real(command, **options)
+        (self.game / "program").write_bytes(struct.pack("<II", 0xFEEDFACF, 0x0100000C) + bytes(3 << 20))
+        self.engine.more, self.before = ["program"], self.contents(self.game)
+        for free, said, kind in ((6 << 20, "enough free space", "space"), (8 << 20, "could not sign", "tool")):
+            with mock.patch("gametransfer.macapp.subprocess.run", codesign), \
+                    mock.patch("gametransfer.macapp.shutil.disk_usage", return_value=usage._replace(free=free)):
+                with self.assertRaises((OSError, TransferError)):
+                    self.convert(test="off")
+            done = self.done()
+            self.assertIn(said, done["message"])
+            self.assertEqual(json.loads(Path(done["report_json"]).read_text())["error"]["kind"], kind)
+
+    def test_errors_of_macos_in_plain_words(self):
+        for exc, said in ((PermissionError(13, "Permission denied", "/x/y: z"), "Permission denied"),
+                          ("[Errno 13] Permission denied: '/x/y: z'", "Permission denied"),
+                          ("[Errno 5] Input/output error", "Input/output error"),
+                          (ValueError("The file [Errno 5] is: 'x'"), "The file [Errno 5] is: 'x'")):
+            self.assertEqual(reason(exc), said)
+
+    def test_nobody_listens_when_everything_is_in_place(self):
+        """Then the report must not say that it failed."""
+        real, self.events = self.events, mock.Mock()
+        for number, stage in enumerate(("report", "assemble")):
+            def emit(event):
+                if event.get("stage") == stage or real and real[-1].get("stage") == stage:
+                    real.append(event)
+                    raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+            out = self.tmp / f"out{number}"
+            if stage == "report":
+                self.assertEqual(convert.convert(self.game, out, test="off", emit=emit)["result"], "built")
+            else:
+                self.assertRaises(BrokenPipeError, convert.convert, self.game, out, test="off", emit=emit)
+            report = json.loads((out / "Fake Game-report.json").read_text())
+            self.assertEqual((report["result"], (out / "Fake Game.app").exists()),
+                             ("built", True) if stage == "report" else ("failed", False))
+
+    def test_an_output_folder_with_a_very_long_path(self):
+        """No link can be made there either, but it's not the disk's fault."""
+        inside, length = self.tmp, 1021 - len(f"/{convert.WORK}{os.getpid()}")  # the work folder still fits in 1023
+        while len(str(inside)) < length:
+            inside = inside / ("x" * min(200, length - len(str(inside)) - 1))
+        with self.assertRaisesRegex(InputError, "^The output folder can't be used: File name too long.$"):
+            convert.convert(self.game, inside, test="off")
+
+    def test_what_went_wrong_is_said_once(self):
+        """The headline says that it failed, the message why."""
+        for exc, headline, message in (
+                (ToolError("No Mac program. Try later.", "x"), "Conversion failed.", "No Mac program. Try later."),
+                (PermissionError(errno.EACCES, "Permission denied", str(Path.home() / "Games/x")), "Conversion failed.",
+                 "~/Games/x can't be used: Permission denied."),
+                (OSError("something"), "Conversion failed.", "something"),
+                (KeyError("x"), "Conversion failed: something unexpected went wrong.", "KeyError: 'x'")):
+            self.assertEqual(convert.explain(exc)[1:], (headline, message))
+
     def test_a_report_is_written_as_a_whole(self):
         with mock.patch("gametransfer.report.text", side_effect=OSError(errno.ENOSPC, "No space left on device")):
             self.assertEqual(self.convert(test="off")["result"], "built")
@@ -542,6 +612,63 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         with self.assertRaises(KeyboardInterrupt):
             self.convert()
         self.assertEqual((self.done()["headline"], self.left()), ("Conversion cancelled.", []))
+
+    def test_cancelling_before_any_line(self):
+        """Everything is there or nothing: the app, what was made on the way, the saves' new place."""
+        disk, place, results = self.tmp / "disk", self.home / "Library/Application Support/Game Transfer/Saves", set()
+        (self.game / "save9").write_text("from Windows")
+        self.engine.seed, self.before = [self.game / "save9"], self.contents(self.game)
+        with mock.patch("gametransfer.macapp.sign"):  # it takes long
+            for step in itertools.count(1):
+                disk.mkdir()
+                came = fixtures.stopped(lambda: self.convert(test="off", saves_to=disk), step, functions={
+                    "convert", "_remove", "_saves", "_moved", "check", "_writable", "move", "connect", "_write", "seed"})
+                found = len(self.left()), sorted(str(p.relative_to(disk)) for p in disk.rglob("*")), \
+                    os.path.lexists(place / "Fake Game")
+                self.assertIn(found, ((0, [], False),
+                                      (4, [".game-transfer.json", "Fake Game", "Fake Game/save9"], True)), step)
+                results.add(found[0])
+                for folder in (self.out, disk, self.home / "Library"):
+                    shutil.rmtree(folder, ignore_errors=True)
+                if not came:
+                    break
+        self.assertEqual(results, {0, 4})
+        self.assertGreater(step, 100)
+
+    def test_a_cancel_that_has_to_wait(self):
+        before = {number: signal.getsignal(number) for number in cancel.SIGNALS}
+        self.addCleanup(lambda: [signal.signal(*pair) for pair in before.items()])
+        done = []
+
+        def work(last, number=signal.SIGTERM):
+            done.clear()
+            with cancel.later(last):
+                with cancel.later():
+                    signal.raise_signal(number)
+                done.append("this")
+            done.append("more")
+        cancel.on_signals()
+        self.assertRaises(KeyboardInterrupt, work, False)
+        self.assertEqual(done, ["this"])
+        signal.raise_signal(signal.SIGTERM)  # there is only one: the clean-up goes on
+        cancel.on_signals()
+        work(True)
+        signal.raise_signal(signal.SIGTERM)
+        self.assertEqual(done, ["this", "more"])
+        signal.signal(signal.SIGINT, signal.default_int_handler)  # used as a function, Ctrl-C is the caller's
+        self.assertRaises(KeyboardInterrupt, work, True, signal.SIGINT)
+
+    def test_cancelling_play_before_any_line(self):
+        temporary, self.engine.play = self.tmp / "temporary", "exec sleep 0.4433"
+        for step in itertools.count(1):
+            temporary.mkdir()
+            with mock.patch("tempfile.tempdir", str(temporary)):
+                came = fixtures.stopped(lambda: run.play(self.game), step, functions={"play", "start", "stop"})
+            self.assertEqual((list(temporary.iterdir()), self.running("sleep 0.4433")), ([], ""), step)
+            temporary.rmdir()
+            if not came:
+                break
+        self.assertGreater(step, 40)
 
     def test_cancelling_during_the_test_start(self):
         with mock.patch("gametransfer.boot.boot_test", side_effect=KeyboardInterrupt):
@@ -563,10 +690,14 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         events, code = self.in_a_process("convert", {"body": "exec sleep 45.33"}, [str(self.out), "--test", "window"],
                                          lambda e: "est-starting" in e.get("message", ""), signal.SIGHUP)
         self.assertEqual((events[-1]["headline"], code, self.left()), ("Conversion cancelled.", 2, []))
-        events, code = self.in_a_process("run", {"play": "exec sleep 45.33"}, [], lambda e: e["event"] == "playing",
-                                         signal.SIGHUP)
-        self.assertEqual((events[-1]["headline"], code), ("The game was closed.", 0))
-        self.assertEqual(self.running("sleep 45.33"), "")
+        disk = self.tmp / "disk"
+        disk.mkdir()
+        for options in ([], ["--saves", str(disk)]):
+            events, code = self.in_a_process("run", {"play": "exec sleep 45.33"}, options,
+                                             lambda e: e["event"] == "playing", signal.SIGHUP)
+            self.assertEqual((events[-1]["headline"], code), ("The game was closed.", 0))
+            self.assertEqual(self.running("sleep 45.33"), "")
+        self.assertIn("Fake Game", os.listdir(disk))
 
     def test_nohup(self):
         events, code = self.in_a_process(
@@ -779,7 +910,7 @@ echo "engine ready"; echo "title shown"; exec sleep 30
 
     def test_a_disk_for_windows(self):
         with mock.patch("pathlib.Path.symlink_to", side_effect=OSError(45, "Operation not supported")):
-            with self.assertRaisesRegex(InputError, "exFAT"):
+            with self.assertRaisesRegex(InputError, "it has no links"):
                 self.convert()
         self.assertEqual([n for n in self.left() if "report" not in n], [])
 

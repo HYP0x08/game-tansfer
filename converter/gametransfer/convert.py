@@ -9,10 +9,10 @@ hidden folder next to the result, so a conversion that fails or is cancelled lea
 Events and exit codes: docs/app-protocol.md.
 """
 import argparse
+import atexit
 import errno
 import json
 import os
-import re
 import shutil
 import sys
 import time
@@ -20,8 +20,8 @@ import traceback
 from pathlib import Path
 
 from . import boot, cancel, detect, language, macapp, preflight, report as reports, saves
-from .model import InputError, TransferError
-from .paths import alive, expand, inside, load_config
+from .model import InputError, TransferError, reason
+from .paths import alive, expand, inside, load_config, shown
 from .pipeline import Context
 
 WORK = ".game-transfer-work-"
@@ -40,6 +40,7 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
     emit, log, started = emit or (lambda event: None), log or (lambda text: None), time.time()
     report = {"result": "failed", "warnings": [], "did": [], "checks": {}}
     made, files, ctx = [], None, None  # what this run created; removed again when it fails or is cancelled
+    atexit.register(_remove, made)  # if a cancel comes just when that begins
     try:
         emit({"event": "stage", "stage": "inspect", "message": "Looking at the game", "progress": 0.01})
         preflight.check_mac()
@@ -73,8 +74,9 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
             return _finish(report, files, emit)
         report["warnings"] += checked["missing_packages"] + checked["unsupported_packages"]
 
-        work = _work_folder(output)
-        made.append(work)
+        with cancel.later():  # here and below: what was made and the note about it go together
+            work = _work_folder(output)
+            made.append(work)
         ctx = Context(work, config, emit, log)
         ctx.step("tools", 0.03, 0.45, f"Getting the Mac version of {game.engine_name}")
         runtime = backend.prepare(game, ctx)
@@ -89,12 +91,14 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         ctx.step("assemble", 0.80, 0.88, "Signing the app for this Mac")
         macapp.sign(builder.path)
         _nothing_in_the_way(app)
-        builder.path.rename(app)
-        made.append(app)
+        with cancel.later():
+            builder.path.rename(app)
+            made.append(app)
         report["did"] += ["Put the game's own files together with the Mac version of its engine.",
                           "Signed the app so that this Mac starts it."]
-        test_dir.mkdir()
-        made.append(test_dir)
+        with cancel.later():
+            test_dir.mkdir()
+            made.append(test_dir)
         plan = backend.boot(game)
         report["test_mode"] = str(boot.write_test_mode(test_dir, app, game.title, plan, spec.folder))
         _checks(report, app, test_dir, plan, spec, ctx, emit, test)
@@ -103,15 +107,20 @@ def convert(path, output, test=None, allow_missing=False, saves_to=None, config=
         report.update(result="built", app=str(app), seconds=round(time.time() - started, 1))
         shutil.rmtree(work, ignore_errors=True)
         cancel.no_more()
-        made = []
+        made.clear()
         return _finish(report, files, emit)
     except (Exception, KeyboardInterrupt) as exc:
         cancel.no_more()
-        for folder in reversed(made):
-            shutil.rmtree(folder, ignore_errors=True)
+        _remove(made)
         if not isinstance(exc, _Reported):
             _failed(exc, report, files, emit)
         raise
+
+
+def _remove(made):
+    while made:
+        shutil.rmtree(made[-1], ignore_errors=True)
+        made.pop()
 
 
 class _Reported(TransferError):
@@ -156,7 +165,7 @@ def _test_start(app, test_dir, start, spec, ctx):
         try:
             return check(*args)
         except (OSError, ValueError, TransferError) as exc:
-            return dict(boot.record("unavailable", f"The check stopped: {exc}"), traceback=traceback.format_exc())
+            return dict(boot.record("unavailable", f"The check stopped: {reason(exc)}"), traceback=traceback.format_exc())
 
     def both():
         with boot.Protected(app, test_dir, start, spec.folder, ctx.runtimes) as place:
@@ -169,24 +178,26 @@ def _test_start(app, test_dir, start, spec, ctx):
 
 def _saves(spec, saves_to, game, ctx):
     """Put the saves where the user wants them and bring those that came with the game. Problems here are warnings.
-    Returns what saves.look() does, and what saves.move() did when it was asked to."""
+    Returns what saves.look() does, and what saves.move() did when it was asked to. Once something has changed there, it's
+    too late for a cancel: the app is ready."""
     moved = {}
     try:
         if saves_to is not None:
-            moved = _moved(spec.folder, saves_to, game, game.app_name, ctx.warn)
+            moved = _moved(spec.folder, saves_to, game, game.app_name, ctx.warn, last=True)
             ctx.log(moved["message"])
-        if saves.seed(spec):
-            ctx.log("Copied the saves that came with the Windows game.")
+        with cancel.later(last=True):
+            if saves.seed(spec):
+                ctx.log("Copied the saves that came with the Windows game.")
     except (TransferError, OSError) as exc:
-        ctx.warn(f"The save folder couldn't be set up: {exc}")
+        ctx.warn(f"The save folder couldn't be set up: {reason(exc)}")
     if spec.note:
         ctx.warn(spec.note)
     return dict(moved, **saves.look(spec.folder))
 
 
-def _moved(folder, saves_to, game, name, warn):
+def _moved(folder, saves_to, game, name, warn, last=False):
     saves.refuse_when_open(folder, name)
-    out = saves.move(folder, saves_to, name, avoid=_game_folder(game))
+    out = saves.move(folder, saves_to, name, avoid=_game_folder(game), last=last)
     if out["other_saves"]:  # the new place had saves already: the user has to know which ones the game uses
         warn(out["message"])
     return out
@@ -197,6 +208,10 @@ def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
     start always shows a window."""
     done = dict(backend.convert(game, output, emit, log, test in ("auto", "window"), allow_missing))
     cancel.no_more()
+    emit = _whoever_listens(emit)
+    start, _, more = (done.get("headline") or "").partition(": ")
+    if more and (done.get("message") or "").startswith(more.rstrip(".\u2026")):
+        done["headline"] = start + "."  # "Conversion failed: <what the message says>"
     report = backend.report_of(done)
     done["saves"], done["summary"] = None, _lists(report.get("summary") or {})
     if done["result"] == "built":
@@ -211,7 +226,7 @@ def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
                     raise InputError(saves.UNKNOWN)
                 moved = _moved(folder, saves_to, game, Path(done["app"]).stem, warn)
         except (TransferError, OSError) as exc:
-            warn(f"The save folder couldn't be set up: {exc}")
+            warn(f"The save folder couldn't be set up: {reason(exc)}")
         done["saves"] = dict(moved, **saves.look(folder)) if folder else None
     emit(done)
     report = dict(report, result=done["result"], app=done.get("app"), saves=done["saves"], done=done)
@@ -234,7 +249,7 @@ def _output_folder(output, game):
     try:
         output.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
-        raise InputError(f"The output folder can't be used: {exc.strerror or exc}.") from None
+        raise InputError(f"The output folder can't be used: {reason(exc)}.") from None
     if not os.access(output, os.W_OK):
         raise InputError(f"Nothing can be written into {output}. Choose another output folder.")
 
@@ -274,10 +289,14 @@ def _work_folder(output):
     try:
         (work / "link").symlink_to("target")
         (work / "link").unlink()
-    except OSError:
+    except OSError as exc:
         shutil.rmtree(work, ignore_errors=True)
-        raise InputError("Mac apps can't be stored on this disk: its format (exFAT, FAT or NTFS) is made for Windows. "
-                         "Choose an output folder on another disk. The saves can be kept on this one.") from None
+        if exc.errno == errno.ENOSPC:
+            raise
+        if exc.errno == errno.ENAMETOOLONG:
+            raise InputError(f"The output folder can't be used: {reason(exc)}.") from None
+        raise InputError("Mac apps can't be stored on this disk: it has no links, which they need. Choose an output "
+                         "folder on another disk. The saves can be kept on this one.") from None
     return work
 
 
@@ -288,8 +307,19 @@ def _done(result, headline, message, **more):
                  "test_mode": None, "saves": None, "summary": None}, **more)
 
 
+def _whoever_listens(emit):
+    """For the end, when everything is in place: nothing fails any more because the reader of the events has gone."""
+    def tell(event):
+        try:
+            emit(event)
+        except BrokenPipeError:
+            pass
+    return tell
+
+
 def _finish(report, files, emit):
     cancel.no_more()
+    emit = _whoever_listens(emit)
     emit({"event": "stage", "stage": "report", "message": "Writing the report", "progress": 1.0})
     built = report["result"] == "built"
     try:
@@ -297,7 +327,7 @@ def _finish(report, files, emit):
     except OSError as exc:
         if not built:
             raise
-        report["warnings"].append(f"The report couldn't be written: {exc.strerror or exc}.")
+        report["warnings"].append(f"The report couldn't be written: {reason(exc)}.")
         about, files = reports.summary(report), (None, None)
     for text in about["whats_missing"] if built else ():
         emit({"event": "warning", "message": text})
@@ -323,20 +353,14 @@ def explain(exc):
         return "exists", "Conversion failed: there already are files with this game's name.", text
     text = str(exc) if len(str(exc)) <= 1000 else str(exc)[:1000] + " \u2026"
     if isinstance(exc, TransferError):
-        return exc.kind, "Conversion failed: " + _sentence(text), text
+        return exc.kind, "Conversion failed.", text
     if isinstance(exc, OSError):
         if exc.errno == errno.ENOSPC:
             return "space", "Conversion failed: the disk is full.", \
                 "There isn't enough free space for the app. Free some, or choose an output folder on another disk."
-        return "files", f"Conversion failed: {_sentence(exc.strerror or text)}", text
+        return "files", "Conversion failed.", \
+            f"{shown(exc.filename)} can't be used: {reason(exc)}." if exc.filename else reason(exc)
     return "unexpected", "Conversion failed: something unexpected went wrong.", f"{type(exc).__name__}: {text}"[:300]
-
-
-def _sentence(text):
-    """The first sentence, for a headline."""
-    first = re.split(r"(?<=[.!?])\s", text)[0].strip()
-    first = first if len(first) <= 250 else first[:249] + "\u2026"
-    return first if first.endswith((".", "!", "?", "\u2026")) else first + "."
 
 
 def _failed(exc, report, files, emit):

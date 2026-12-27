@@ -96,7 +96,8 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   program `Game` in such cases. The .app itself may have any name.
 - **Files from a CD are read-only, and Finder can lock files; a copy keeps both.** Then the app can't be signed again or
   deleted, and the game can't write to such a save. `macapp.clone` and `saves.py` unlock every copy (`paths.unlock`).
-- **An exFAT or FAT disk can't hold apps**: no symbolic links. `convert.py` tests for that before the long work.
+- **Apps need links.** macOS 26 can store them on exFAT and FAT disks, too: apps on such disks had a sound signature and
+  passed the test start. `convert.py` tries it out before the long work instead of asking for the disk's format.
 - **Run `xattr -cr` before `codesign`**, or Finder's notes make it fail with "resource fork, Finder information, or
   similar detritus not allowed".
 - **`lipo`, `git`, `clang` and `python3` in `/usr/bin` are stubs** that open an installer when Apple's Command Line
@@ -108,6 +109,8 @@ More in `docs/rpgmaker-2000-2003.md`, "Pitfalls".
   be copied itself is resolved first; one inside a folder that leads outside is reported before the long work.
 - **"No space left" comes from many places and in many words**: `cp`, `codesign`, Python's `OSError`, a truncated zip.
   Catch it where it happens and say it once, plainly. Otherwise people read about a damaged download or a bad signature.
+  `codesign` writes a program anew and only speaks of an "internal error in Code Signing subsystem" when there is no room
+  for that: `macapp.sign` looks at the free space.
 
 ## Saves
 
@@ -199,11 +202,17 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 - **Code must run on Python 3.9**: no `match`, no `X | Y` types at run time, no `zip(strict=)`.
 - **`io.BufferedReader(raw)` closes `raw` when it is garbage-collected.** A temporary one closed our download stream.
 - **`PYTHONDONTWRITEBYTECODE=1` for everything that runs from inside an app**: a `__pycache__` breaks its signature.
+- **A signal handler that raises can do so before any line**: between making a folder and noting that it was made, and at
+  the first line of a `finally` or `except`, which then doesn't clean up. So: `cancel.later()` around the first kind, and
+  `atexit` for whatever must not stay (a started game, a temporary folder). `fixtures.stopped(..., functions={...})`
+  cancels before every line and shows what is left.
 
 ## macOS shell
 
 - `xargs -I` cuts off at 255 bytes; use a helper script. macOS itself has no `timeout` (`perl -e 'alarm N; exec @ARGV'`)
   and no `cat -A`. In zsh an unmatched glob ends the command, and `log` is a command of zsh itself: `/usr/bin/log`.
+- **A script's `&` makes a program ignore Ctrl-C (SIGINT), and everything that it starts.** Tests that cancel something
+  waited for a minute and failed, but only when they were started that way. `tests/run.py` sets the signal back.
 - **Don't chain a `cd` with commands that delete or change things.** When the `cd` (or an `rm` before it) fails, the rest
   runs in the wrong folder. Absolute paths and `set -e`.
 - The sandbox profile needs real paths: `/tmp` and `/var` are links to `/private/...`.

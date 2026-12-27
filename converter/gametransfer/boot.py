@@ -8,6 +8,7 @@ profile, the check is "unavailable". Only the process group that was started her
 
 A test start plays no sound. Where the engine can do it, it shows no window either (BootSpec.quiet).
 """
+import atexit
 import fcntl
 import os
 import pty
@@ -271,6 +272,7 @@ class Output:
             with cancel.later():  # or the program could go on without anyone knowing of it
                 self.proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=self._theirs,
                                              stderr=subprocess.STDOUT, start_new_session=True, **options)
+                atexit.register(self.stop)  # if a cancel comes just when the caller begins to clean up
                 self._thread = threading.Thread(target=self._read, args=(ours,), daemon=True)
                 self._thread.start()
         except BaseException:
@@ -305,6 +307,7 @@ class Output:
             os.close(self._theirs)
             self._theirs = None
             self._thread.join(timeout=2)
+            atexit.unregister(self.stop)
 
 
 def stop(proc, grace=STOP_GRACE):
