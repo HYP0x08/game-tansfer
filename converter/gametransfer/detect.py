@@ -122,7 +122,8 @@ def game_at(folder):
 
 def inside_a_game(folder):
     """Is this folder a Windows game's, or in one (www/save)? One that only has a single .exe isn't, and neither is the
-    folder for downloads when a Godot game lies there."""
+    folder for downloads when a Godot game lies there. Where a link leads counts, not what it is called."""
+    folder = Path(os.path.realpath(folder))
     for place in (folder, *list(folder.parents)[:2]):
         hit = game_at(place)
         if hit and (hit[0].whole_folder or place.name.lower() not in SHARED and

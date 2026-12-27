@@ -934,8 +934,12 @@ class SavesTests(SavesCase):
         godot.mkdir()
         (godot / "Night.exe").write_bytes(fixtures.exe())
         (godot / "Night.pck").write_bytes(test_godot.pack(test_godot.game()))
+        links = self.tmp / "links"  # what counts is where they lead, not what they are called
+        links.mkdir()
+        for name, place in (("Downloads", godot), ("Music", game / "Music"), ("Mine", downloads)):
+            (links / name).symlink_to(place)
         before = self.everything()
-        for chosen in (game, game / "Music", game / "Music/new", godot):
+        for chosen in (game, game / "Music", game / "Music/new", godot, links / "Downloads", links / "Music"):
             with self.assertRaisesRegex(InputError, "outside the game's folder"):
                 self.move(chosen)
         self.assertEqual(self.everything(), before)
@@ -943,6 +947,7 @@ class SavesTests(SavesCase):
             (godot / name).rename(downloads / name)
         self.assertEqual(self.move(downloads)["location"], str(downloads / "Game"))
         self.assertEqual(self.move(downloads / "Saves")["location"], str(downloads / "Saves/Game"))
+        self.assertEqual(self.move(links / "Mine/More")["location"], str(links / "Mine/More/Game"))
 
     def test_the_present_folder(self):
         self.play(a="1")
