@@ -3,6 +3,7 @@
 The Ruby scripts that we put into the apps are run by macOS's own Ruby, with stand-ins for mkxp-z's functions. With
 GAMETRANSFER_TEST_RUNTIMES (a runtimes cache that has mkxp-z, made by scripts/build_mkxpz.sh) small games are also
 converted and really played, with an empty home folder, without a window and without sound."""
+import gzip
 import json
 import os
 import plistlib
@@ -595,6 +596,7 @@ class BuildTests(Games):
 # What mkxp-z provides, just enough for an ordinary Ruby to run our scripts.
 STAND_INS = r'''
 require "json"
+require "zlib"
 CFG = JSON.parse(ENV["CFG_TEXT"])
 module System
   MOUNTS, LOG = CFG["patches"] + ["."] + CFG["RTP"], []
@@ -663,7 +665,7 @@ FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.tx
          "System/note.txt": b"note", "System/cut.txt": b"cut it", "System/a.rb": b"$loaded = ['a']",
          "System/b.rb": b"$loaded << 'b'", "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old",
          "Data/Test.rvdata2": dump(5), "Data/quest.txt": b"name=Slime\r\nitem=1\r\n",
-         "Data/quest.dat": b"name=Slime\r\nitem=1\r\n"}
+         "Data/quest.dat": b"name=Slime\r\nitem=1\r\n", "Data/packed.gz": gzip.compress(b"packed")}
 CHECK = r'''
 def check(name)
   result = begin
@@ -759,7 +761,34 @@ check("entries of both places") do
     Dir.foreach("Texts").to_a.size == 6 && Dir.each_child("Texts").to_a.size == 4 &&
     Dir.open("Graphics") { |d| d.children } == ["Pictures"] && Dir.new("Graphics").entries.size == 3
 end
-check("entries of a missing folder") { fails(Errno::ENOENT) { Dir.entries("nope") } }
+check("a folder that is opened") do
+  folder, names = Dir.new("Texts"), Dir.entries("Texts")
+  read = names.map { folder.read }
+  read == names && folder.read.nil? && folder.each { |name| read << name }.equal?(folder) && read == names * 2 &&
+    folder.read.nil? && folder.rewind.read == names[0] && (place = folder.pos) && folder.read == names[1] &&
+    folder.seek(place).read == names[1] && (folder.pos = place) && folder.tell == place && folder.read == names[1] &&
+    folder.each_child.to_a == names - %w[. ..] && folder.children == names - %w[. ..] && folder.close.nil? &&
+    Dir.open("Texts") { |d| d.map { |name| name } } == names && Dir.open("Texts").each {}.read.nil?
+end
+check("a folder somewhere else") do
+  File.binwrite(HOME + "/one.txt", "x")
+  [Dir.new(HOME).to_a, Dir.open(HOME) { |d| d.children }, Dir.entries(HOME)].all? { |names| names.include?("one.txt") }
+end
+check("a missing folder") do
+  fails(Errno::ENOENT) { Dir.entries("nope") } && fails(Errno::ENOENT) { Dir.new("nope") } &&
+    fails(Errno::ENOENT) { Dir.open("nope") { |d| d.read } }
+end
+check("other ways to open a file") do
+  File::Stat.new("Data/quest.dat").size == 20 && fails(Errno::ENOENT) { File::Stat.new("nope") } &&
+    IO.for_fd(IO.sysopen("Data/quest.dat", "rb")).read(4) == "name" && !SAVED["Data/quest.dat"] &&
+    IO.sysopen("Data/quest.dat", File::WRONLY).is_a?(Integer) && SAVED["Data/quest.dat"]
+end
+check("packed files") do
+  packed, reader = "Data/packed.gz", Zlib::GzipReader
+  before = [reader.open(packed) { |f| f.read }, reader.open(packed, :external_encoding => "UTF-8").read]
+  Zlib::GzipWriter.open(packed, 9) { |f| f.write("mine") }
+  before == %w[packed packed] && reader.open(packed).read == "mine" && OURS[packed].bytesize > 20 && SAVED[packed]
+end
 check("mkdir, rmdir") do
   Dir.mkdir("Shots")
   made = SAVED["Shots"] && Dir.empty?("Shots")
@@ -947,9 +976,11 @@ end
 EXTENDED = r'''
 NAMES, USED = [], {}
 FILE = %w[exist? exists? file? directory? readable? writable? size size? zero? mtime stat]
-ANY = %w[read binread readlines foreach write binwrite copy_stream]
+ANY = %w[read binread readlines foreach write binwrite copy_stream sysopen]
 { File => %w[initialize], File.singleton_class => FILE + ANY + %w[open new delete unlink rename truncate],
-  FileTest.singleton_class => FILE, IO.singleton_class => ANY, Bitmap => %w[initialize], Dir => %w[initialize],
+  FileTest.singleton_class => FILE, File::Stat => %w[initialize], IO.singleton_class => ANY, Bitmap => %w[initialize],
+  Zlib::GzipReader.singleton_class => %w[open], Zlib::GzipWriter.singleton_class => %w[open],
+  Dir => %w[initialize each read children each_child rewind tell pos seek pos=],
   Dir.singleton_class => %w[open new glob [] entries children foreach each_child exist? empty? mkdir chdir rmdir],
   ENV.singleton_class => %w[[] fetch], Kernel => %w[load_data save_data load require] }.each do |place, names|
   names = names.select { |name| place.method_defined?(name) || place.private_method_defined?(name) }

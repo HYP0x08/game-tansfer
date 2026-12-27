@@ -23,7 +23,7 @@ module GameTransfer
   # Ruby's own functions, as they were before this file changed them
   EXIST, FOLDER, WRITABLE = File.method(:exist?), File.method(:directory?), File.method(:writable?)
   MKDIR, GLOB, COPY, TIME = Dir.method(:mkdir), Dir.method(:glob), IO.method(:copy_stream), File.method(:mtime)
-  READ, WRITE = IO.method(:binread), IO.method(:binwrite)
+  READ, WRITE, OPEN = IO.method(:binread), IO.method(:binwrite), Dir.method(:new)
 
   @gone = {}         # files of the game that aren't there any more, as far as the game knows
   @media_written = false
@@ -325,6 +325,14 @@ class File
   end
 end
 
+class File::Stat
+  alias_method :game_transfer_initialize, :initialize
+
+  def initialize(name)
+    game_transfer_initialize(GameTransfer.reading(name))
+  end
+end
+
 [File, FileTest].each do |place|
   class << place
     %w[exist? exists? file? directory? readable? size size? zero? empty? mtime atime ctime birthtime stat lstat
@@ -364,25 +372,86 @@ class << IO
       __send__(before, GameTransfer.writing(path, keep), data, *rest, **options)
     end
   end
-  alias_method :game_transfer_copy_stream, :copy_stream
+  %w[copy_stream sysopen].each { |name| alias_method "game_transfer_#{name}", name }
 
   def copy_stream(from, to, *rest)
     game_transfer_copy_stream(GameTransfer.reading(from), GameTransfer.writing(to), *rest)
   end
+
+  def sysopen(name, *rest)
+    game_transfer_sysopen(GameTransfer.opening(name, rest[0]), *rest)
+  end
 end
 
+if defined?(Zlib)  # the engine loads it
+  { Zlib::GzipReader => :reading, Zlib::GzipWriter => :writing }.each do |place, path|
+    class << place; alias_method :game_transfer_open, :open end
+    place.define_singleton_method(:open) do |name, *rest, **options, &block|
+      options = GameTransfer.options(rest, options)
+      game_transfer_open(GameTransfer.__send__(path, name), *rest, **options, &block)
+    end
+  end
+end
+
+# A folder that a game opens is a list of what was in both folders at that moment.
 class Dir
-  alias_method :game_transfer_initialize, :initialize
+  %w[initialize each].each { |name| alias_method "game_transfer_#{name}", name }
 
   def initialize(name, **options)
     game_transfer_initialize(GameTransfer.reading(name), **options)
+    @game_transfer_names, @game_transfer_at = GameTransfer.names(name) || [], 0
+    game_transfer_each { |entry| @game_transfer_names << entry } if @game_transfer_names.empty?  # somewhere else
+  end
+
+  def each(&block)
+    return to_enum(:each) unless block
+    @game_transfer_at = @game_transfer_names.size
+    @game_transfer_names.each(&block)
+    self
+  end
+
+  def each_child(&block)
+    return to_enum(:each_child) unless block
+    (@game_transfer_names - [".", ".."]).each(&block)
+    self
+  end
+
+  def children
+    @game_transfer_names - [".", ".."]
+  end
+
+  def read
+    @game_transfer_at += 1
+    @game_transfer_names[@game_transfer_at - 1]
+  end
+
+  def tell
+    @game_transfer_at
+  end
+  alias_method :pos, :tell
+
+  def seek(place)
+    @game_transfer_at = place
+    self
+  end
+  alias_method :pos=, :seek
+
+  def rewind
+    @game_transfer_at = 0
+    self
   end
 
   class << self
-    %w[open entries empty? mkdir chdir rmdir].each { |name| alias_method "game_transfer_#{name}", name }
+    %w[entries empty? mkdir chdir rmdir].each { |name| alias_method "game_transfer_#{name}", name }
 
-    def open(name, **options, &block)
-      game_transfer_open(GameTransfer.reading(name), **options, &block)
+    def open(name, **options)
+      folder = GameTransfer::OPEN.call(name, **options)
+      return folder unless block_given?
+      begin
+        yield folder
+      ensure
+        folder.close
+      end
     end
 
     def glob(patterns, *rest, **options, &block)

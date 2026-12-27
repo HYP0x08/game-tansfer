@@ -146,9 +146,10 @@ signed), and `run` must not change the user's game either. `rpgmaker_rgss_saves.
 
 - **The save folder becomes the current folder.** So whatever writes to a relative path writes there, also in ways that
   nobody thought of. A full path into the game's folder is turned into one in the save folder.
-- **Reading** looks in the save folder, then in the game's folder. That is done for `File`, `FileTest`, `IO`, `Dir`,
-  `load`, `require` and `load_data`; for pictures and sounds the engine's own list of places is changed
-  (`System.mount`). Listings (`Dir.glob`, `entries`, ...) show both together. `a` and `A` are the same, as on Windows.
+- **Reading** looks in the save folder, then in the game's folder. That is done for `File`, `File::Stat`, `FileTest`,
+  `IO`, `Dir`, Zlib's packed files, `load`, `require` and `load_data`; for pictures and sounds the engine's own list of
+  places is changed (`System.mount`). Listings (`Dir.glob`, `entries`, `Dir.open`, ...) show both together. `a` and `A`
+  are the same, as on Windows.
 - **A file of the game that is changed** is copied to the save folder first.
 - **A file of the game that is deleted** is noted in `.game-transfer-deleted` in the save folder, with its date, and not
   seen any more. When it has another date, it came with a new version of the game and is seen again.
