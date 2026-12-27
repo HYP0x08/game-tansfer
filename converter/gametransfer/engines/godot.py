@@ -4,6 +4,7 @@ The pack itself is read by godot_pck.py. Why things are done this way, with the 
 what was proven how: docs/godot.md.
 """
 import glob
+import itertools
 import json
 import os
 import re
@@ -22,7 +23,7 @@ from ..detect import generic, some
 from ..godot_pck import FILE_ENCRYPTED, MOST_TEXT, NewerPack, NoPack, Pack, PackError
 from ..model import (Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError, TransferError,
                      plain_name, reason)
-from ..paths import real_home, runtimes_dir
+from ..paths import real_home, runtimes_dir, shown, unlock
 from ..pe import opened
 from ..pipeline import sha256
 from ..remotezip import RemoteZip, RemoteZipError
@@ -51,6 +52,7 @@ SAVES = {"save", "saves"}
 ABOUT = re.compile(r"(read[ _-]?me|licen[cs]es?|copying|credits|change[ _-]?log|说明|desktop\.ini|thumbs\.db|__macosx)"
                    r"[^.]*(\.\w+)?", re.I)
 MOST_BESIDE = 40  # files and folders. A folder that isn't named like the game and has more isn't one game's alone
+MOST_LOOKED_AT = 100_000  # files and folders in one that lies beside the game
 # A folder for all games: its name says nothing about the game in it, but something about what else is there
 COLLECTION = re.compile(r".*games\d*|(my|new|win(dows)?)?([游遊][戏戲]|ゲーム|게임)\d*")
 WITH_A_PACK = {".pck", ".exe", ".x86", ".x86_32", ".x86_64", ".arm64"}  # the last four: Godot's programs for Linux
@@ -200,11 +202,12 @@ def _beside(folder, exe, pack, title, content):
     beside      what surely belongs to it: settings that the engine reads there, more packs (an add-on, a translation)
     around      what else is there, when the folder is this game's own
     left_out    the same when it isn't, or when that can't be told: who knows what the user keeps there
-    unreadable  what can't be copied: a link that leads nowhere, or a file that macOS doesn't let us read
+    unreadable  what can't be copied: a link that leads nowhere, or a file that macOS doesn't let us read. In a folder
+                that is taken along also a link that leads out of it: who knows how much is there
     In a folder like Downloads nothing is said about the rest, and nothing else is opened."""
     names, shared, mine = Source.names(folder), folder.name.lower() in SHARED, pack.settings().get(TITLE)
     programs = {name.lower() for name in names if name.lower().endswith(".exe") and folder / name != exe}
-    out, more, second, unsure = {"beside": [], "unreadable": []}, [], False, False
+    out, more, foreign, second, unsure = {"beside": [], "unreadable": []}, [], [], False, False
     for name in names:
         path, low, kind = folder / name, name.lower(), Path(name).suffix.lower()
         if path in (exe, pack.path) or low.startswith(".") or ABOUT.fullmatch(low) or \
@@ -219,11 +222,11 @@ def _beside(folder, exe, pack, title, content):
                 second = second or kind == ".exe" or not ours
             elif kind == ".exe" and not low.endswith(".console.exe") and not Source.UNINSTALLER.search(name):
                 unsure = True  # a helper program, or a game of another kind
-        elif not (path.is_file() or path.is_dir()) or not os.access(path, os.R_OK):
+        elif not _readable(path):
             out["unreadable"].append(name)
         elif kind == ".pck" and programs & {low[:-4], low[:-4] + ".exe"}:
             second = second or bool(other)
-            more.append(name)
+            foreign.append(name)  # that program's, also when nothing can be read in it
         elif low == "override.cfg" and path.is_file() or other and (other[0] is None or ours):
             out["beside"].append(name)
         else:
@@ -234,7 +237,26 @@ def _beside(folder, exe, pack, title, content):
     own = not second and (_named(folder.name, title, pack.path.stem, exe.stem if exe else "") or not (
         unsure or not generic(folder.name) or COLLECTION.fullmatch(_letters(folder.name)) or len(more) > MOST_BESIDE
         or any(name.lower().endswith((".exe", ".pck")) for inner in more for name in Source.names(folder / inner))))
-    return dict(out, around=more if own else [], left_out=[] if own else more)
+    if own:
+        out["unreadable"] += [f"{name}/{path}" for name in more for path in _not_taken(folder / name)]
+    return dict(out, around=more if own else [], left_out=foreign if own else sorted(more + foreign, key=names.index))
+
+
+def _readable(path):
+    return (os.path.isfile(path) or os.path.isdir(path)) and \
+        os.access(path, os.R_OK | (os.X_OK if os.path.isdir(path) else 0))
+
+
+def _not_taken(folder):
+    """What can't be copied in a folder beside the game: its paths there, for the checklist and for the copy."""
+    top = Path(os.path.realpath(folder))
+
+    def leads_out(path):  # also the full name of something in the folder: the copy has another one
+        return os.path.islink(path) and (os.path.isabs(os.readlink(path)) or top not in Path(
+            os.path.normpath(os.path.join(os.path.dirname(path), os.readlink(path)))).parents)
+    inside = (os.path.join(here, name) for here, folders, names in os.walk(top) for name in folders + names)
+    return sorted(os.path.relpath(path, top) for path in itertools.islice(inside, MOST_LOOKED_AT)
+                  if not _readable(path) or leads_out(path))
 
 
 def _pack_in(path):
@@ -412,18 +434,16 @@ def needs(game, config):
             out.append(Need(f"add-on-{name}", name, "plugin", "warning",
                             f"This copy of the game comes without {file}, the Windows library of its add-on {name}. So "
                             "what the add-on does is missing on Windows, too."))
-    if facts["beside"] or facts["around"]:
-        program = (game.app_name or "").replace(".", "-").lower()  # a file with this name stays out: see _assemble()
-        files = [name for name in facts["beside"] + facts["around"]
-                 if name.lower() != program or (game.folder / name).is_dir()]
+    files = _names(game, game.app_name or "")[1]
+    if files:
         out.append(Need("files", "Other files", "package", "ready", "What lies next to the game is put into the app, "
                         f"too, in case the game reads it: {some(files)}.", files=files))
     if facts["left_out"]:
         out.append(Need("left-out", "Other files", "package", "warning",
                         f"Other files next to the game aren't put into the app: {some(facts['left_out'])}. They may "
                         "have nothing to do with it. If the game needs them, make a new folder called "
-                        f"“{facts['own_name']}”, put only the game and these files into it, and choose that folder.",
-                        files=facts["left_out"]))
+                        f"“{facts['own_name']}”, put only the game and its files into it, these too, and choose that "
+                        "folder.", files=facts["left_out"]))
     kept = next((name for name in facts["around"] + facts["left_out"] if name.lower() in SAVES
                  and (game.folder / name).is_dir()), None)
     if kept:
@@ -433,8 +453,9 @@ def needs(game, config):
                         "then, and its saves stay."))
     if facts["unreadable"]:
         out.append(Need("unreadable", "Other files", "package", "warning",
-                        f"Files next to the game that can't be read aren't put into the app: "
-                        f"{some(facts['unreadable'])}.", files=facts["unreadable"]))
+                        "The game has to do without some of the files next to it, because they can't be read or are "
+                        f"links to another place: {some(facts['unreadable'])}. If it needs them, put the files "
+                        "themselves there.", files=facts["unreadable"]))
     if facts["black_pictures"]:
         out.append(Need("bptc", "Pictures", "engine", "warning",
                         f"{facts['black_pictures']} of the game's pictures are stored in a format (BPTC) that Godot 3 "
@@ -568,24 +589,29 @@ def build(game, runtime, app, ctx):
         ctx.log("Files that don't fit their checksum: " + ", ".join(bad[:50]))
 
 
+def _names(game, app_name):
+    """(the name of the program in the app, the names of what lies beside the game that get into the app with it)"""
+    names = [*game.facts["beside"], *game.facts["around"]]
+    # A plain name (macapp.py), and not the usual "Game": the game may have another pack that is called Game.pck. A
+    # folder or a pack beside the game keeps its name, so the program and its pack may not be called like one.
+    taken = {name.lower() for name in names if name.lower().endswith(".pck") or (game.folder / name).is_dir()}
+    program = next(name for name in (app_name.replace(".", "-"), NAME, *(f"{NAME}-{i}" for i in range(2, 99)))
+                   if name.isascii() and not {name.lower(), f"{name}.pck".lower()} & taken)
+    return program, [name for name in names if name.lower() != program.lower()]  # a file: the game's program for Linux
+
+
 def _assemble(game, runtime, app):
     """Everything in the app but the pack. Returns where that has to be: the engine looks for a file named like its
     program, without the last extension. So the program's name has no dots."""
     facts = game.facts
-    # A plain name (macapp.py), and not the usual "Game": the game may have another pack that is called Game.pck. A
-    # folder or a pack beside the game keeps its name, so the program and its pack may not be called like one.
-    taken = {name.lower() for name in facts["beside"] + facts["around"]
-             if name.lower().endswith(".pck") or (game.folder / name).is_dir()}
-    app.executable = next(name for name in (app.name.replace(".", "-"), NAME, *(f"{NAME}-{i}" for i in range(2, 99)))
-                          if name.isascii() and not {name.lower(), f"{name}.pck".lower()} & taken)
+    app.executable, names = _names(game, app.name)
     app.copy(runtime / "godot", f"MacOS/{app.executable}")
     pack = app.resources / f"{app.executable}.pck"
-    for name in facts["beside"] + facts["around"]:
-        if name.lower() != app.executable.lower():  # a file: the game's program for Linux
-            # The game looks for them beside its program (some versions in Resources). They are only links there:
-            # codesign keeps the signature of a data file in MacOS in extended attributes, where it is easily lost.
-            app.copy(game.folder / name, f"Resources/{name}")
-            (app.macos / name).symlink_to(f"../Resources/{name}")
+    for name in names:
+        # The game looks for them beside its program (some versions in Resources). They are only links there: codesign
+        # keeps the signature of a data file in MacOS in extended attributes, where it is easily lost.
+        _copy(app, game.folder / name, app.resources / name)
+        (app.macos / name).symlink_to(f"../Resources/{name}")
     app.info["NSHighResolutionCapable"] = facts["every_pixel"]
     if facts["microphone"]:
         app.info["NSMicrophoneUsageDescription"] = "The game uses the microphone."
@@ -598,6 +624,22 @@ def _assemble(game, runtime, app):
             app.icon(_picture(source, name))
     app.icon(game.exe or runtime / "icon.icns")
     return pack
+
+
+def _copy(app, src, dst):
+    """app.copy(), but without what can't be copied. It is an ordinary copy then: a clone is always the whole folder."""
+    without, top = _not_taken(src), os.path.realpath(src)
+    if not without:
+        app.copy(src, dst)
+        return
+    try:
+        shutil.copytree(top, dst, symlinks=True, ignore=lambda here, names: [
+            name for name in names if os.path.relpath(os.path.join(here, name), top) in without])
+    except shutil.Error as exc:  # one line for every file
+        path, _copy_of_it, why = exc.args[0][0]
+        raise TransferError(f"{shown(path)} couldn't be copied: {reason(why)}", str(exc)[:5000]) from None
+    unlock(dst)
+    macapp.own_links(dst)
 
 
 def _picture(pack, name):

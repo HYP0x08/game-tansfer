@@ -890,7 +890,7 @@ class BuildTests(Files):
                 found, said = needs(self.temp / f"{number}/{folder}/{exe}")
                 self.assertEqual((said["left-out"].status, "files" in said), ("warning", False))
                 self.assertIn("voices", said["left-out"].files)
-                name = re.search("a new folder called “(.*)”, put only the game and these", said["left-out"].summary)[1]
+                name = re.search("a new folder called “(.*)”, put only the game and its", said["left-out"].summary)[1]
                 for file in (exe, *said["left-out"].files):
                     (self.temp / f"new/{number}/{name}").mkdir(parents=True, exist_ok=True)
                     (self.temp / f"{number}/{folder}/{file}").rename(self.temp / f"new/{number}/{name}/{file}")
@@ -940,6 +940,60 @@ class BuildTests(Files):
         self.assertEqual((said["files"].files, said["unreadable"].files, said["unreadable"].status),
                          (["open.txt"], ["closed.txt", "latest"], "warning"))
         self.assertTrue((self.build(exe).macos / "open.txt").is_file())
+
+    def test_what_cant_be_copied_in_a_folder_beside_the_game(self):
+        """The same in a folder that is taken along: the check knows what the copy will leave out."""
+        exe, voices = self.file("Hero/Hero.exe", embedded(game())), self.temp / "Hero/voices"
+        for name in ("a", "more/b", "more/closed", "locked/c", "elsewhere/d"):
+            self.file(f"Hero/voices/{name}" if name[0] != "e" else name, b"x")
+        for name, to in (("dead", "/nowhere/x"), ("more/out", "../../../elsewhere"), ("full", str(voices / "a")),
+                         ("same", "more/b")):
+            (voices / name).symlink_to(to)
+        (voices / "more/closed").chmod(0)
+        (voices / "locked").chmod(0)
+        self.addCleanup((voices / "locked").chmod, 0o755)
+        said = {need.id: need for need in godot.needs(self.identify(exe), {})}
+        bad = [f"voices/{name}" for name in ("dead", "full", "locked", "more/closed", "more/out")]
+        self.assertEqual((said["files"].files, said["unreadable"].status, said["unreadable"].files),
+                         (["voices"], "warning", bad))
+        self.assertRegex(language.translate(said["unreadable"].summary, "zh-Hans"), "^游戏旁边.*：voices/dead, .*。$")
+        app = self.build(exe)
+        self.assertEqual(sorted(p.relative_to(app.resources).as_posix() for p in (app.resources / "voices").rglob("*")),
+                         ["voices/a", "voices/more", "voices/more/b", "voices/same"])
+        macapp.sign(app.path)
+
+    def test_a_pack_of_another_program(self):
+        """Also when nobody can tell what is in it. The rest of the game's own folder is taken along."""
+        exe, secret = self.file("Hero/Hero.exe", embedded(game())), pack(game())
+        self.file("Hero/Secret.exe", fixtures.exe(sections=[("pck", b"")]))
+        self.file("Hero/voices/a", b"a")
+        for what, data in (("newer", b"GDPC" + struct.pack("<4I", 9, 5, 0, 0) + bytes(99)), ("cut off", secret[:200]),
+                           ("a format of its makers", b"XXXX" + bytes(5000))):
+            self.file("Hero/Secret.pck", data)
+            facts = self.identify(exe).facts
+            self.assertEqual((facts["beside"], facts["around"], facts["left_out"]),
+                             ([], ["voices"], ["Secret.pck"]), what)
+        self.file("Hero/more.pck", pack({"a.txt": b"x"}))
+        found = self.identify(exe)
+        said = {need.id: need for need in godot.needs(found, {})}
+        self.assertIn("put only the game and its files into it, these too,", said["left-out"].summary)
+        for name in ("Hero.exe", *said["files"].files, *said["left-out"].files):  # what the sentence says
+            (self.temp / "new" / found.facts["own_name"]).mkdir(parents=True, exist_ok=True)
+            (self.temp / "Hero" / name).rename(self.temp / "new" / found.facts["own_name"] / name)
+        after = {need.id: need.files for need in godot.needs(self.identify(self.temp / "new"), {})}
+        self.assertEqual((sorted(after["files"]), "left-out" in after), (["Secret.pck", "more.pck", "voices"], False))
+
+    def test_the_game_s_program_for_linux(self):
+        """The checklist names what gets into the app. A program without an ending only stays out when the app's own has
+        that name."""
+        for name, wanted in (("Hero", []), ("归途", ["归途"])):
+            exe = self.file(f"{name}/{name}.exe", embedded(game(more={"application/config/name": name})))
+            self.file(f"{name}/{name}", b"\x7fELF")
+            found, app = self.identify(exe), self.build(exe, name=name)
+            said = [need.files for need in godot.needs(found, {}) if need.id == "files"]
+            self.assertEqual(said, [wanted] if wanted else [], "and there is no line without a name")
+            self.assertEqual([path.name for path in app.resources.iterdir() if path.suffix != ".pck"], wanted)
+            shutil.rmtree(app.path)
 
     def test_names_that_the_program_would_have(self):
         """The app's program, and the pack that is named after it, get another name than what the game brings."""

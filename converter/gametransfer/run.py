@@ -39,11 +39,13 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
     if not hasattr(backend, "run"):
         raise NotPossible(f"{game.engine_name} games can only be played after they were converted into an app.")
     config = config if config is not None else load_config()
-    missing = [need.as_json() for need in preflight.checklist(game, backend, config) if need.blocking]
+    checklist = preflight.checklist(game, backend, config)
+    missing = [need.as_json() for need in checklist if need.blocking]
     blockers = [need for need in missing if not need["overridable"]]
     if blockers:
         raise NotPossible(" ".join(need["summary"] for need in blockers), advice=preflight.steps(blockers))
-    for text in [need["summary"] for need in missing] + preflight.steps(missing):  # it goes without
+    without = [need.summary for need in checklist if need.id == "unreadable"]
+    for text in [need["summary"] for need in missing] + preflight.steps(missing) + without:  # it goes without
         log(translate(text))
     last = bytearray()  # a game may write for hours: only the end is kept
 

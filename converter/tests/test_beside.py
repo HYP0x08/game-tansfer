@@ -130,6 +130,16 @@ class PlayTests(test_godot.Files):
                 for _start in range(2):
                     self.assertEqual(self.play('cat $(find "$here/../Resources/data" -type f)', folder), (wanted, []))
 
+    def test_files_that_the_game_has_to_do_without(self):
+        """They don't stop it, and there is a word about them."""
+        self.file("Other/Hero/Hero.exe", embedded(game()))
+        self.file("Other/Hero/voices/a", b"a")
+        (self.temp / "Other/Hero/voices/l").symlink_to("/nowhere/x")
+        self.engine('ls "$here/voices/"')
+        said = []
+        self.assertEqual(run.play(self.temp / "Other/Hero", config={}, log=said.append, limit=20)[:2], (0, ["a"]))
+        self.assertEqual(len([line for line in said if "voices/l" in line]), 1, said)
+
     def test_playing_twice_at_the_same_time(self):
         """Each window of the game only keeps what it has changed itself."""
         found = detect.identify(self.game)[0]

@@ -114,8 +114,8 @@ sorts what is there:
 |---|---|---|
 | `beside` | `override.cfg`; packs without a project of their own, or with this game's title | always |
 | `around` | everything else, when the folder is this game's own | yes; the checklist names it (`ready`) |
-| `left_out` | the same, when it isn't, or when that can't be told | no; a warning names it, also in the report, and says what to do |
-| `unreadable` | links that lead nowhere, files that macOS doesn't let us read | no; a warning names them |
+| `left_out` | the same, when it isn't, or when that can't be told; and always a pack beside another program with its name | no; a warning names it, also in the report, and says what to do |
+| `unreadable` | links that lead nowhere, files that macOS doesn't let us read. In a folder that is taken along also links that lead out of it | no; a warning names them |
 
 Whose folder is it?
 
@@ -129,7 +129,12 @@ Whose folder is it?
 - **A folder for all games** (`Games`, `游戏`) or any other name: not the game's.
 - **Desktop, Downloads and the like**: only `override.cfg` and packs are looked at, and nothing is said about the rest.
 
-Whoever follows the advice (a new folder with the name that the checklist gives, with only the game and these files)
+`_not_taken()` finds the last kind in folders, for the checklist and for the copy, so what is "ready" can be copied. A
+folder with such a file is really copied, without a clone. (A link right beside the program that leads to a folder
+elsewhere is followed. Inside a folder it isn't: nobody knows how much is there, or whether it leads in a circle.) Not
+more than 100,000 files of a folder are looked at.
+
+Whoever follows the advice (a new folder with the name that the checklist gives, with only the game and its files)
 gets all of them into the app; `test_the_advice_works` does that for every reason. Never taken: programs and libraries
 of any system, read-me files, licences.
 
