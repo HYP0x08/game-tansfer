@@ -78,6 +78,7 @@ struct ResultCollector {
     private var done: ConverterDone?
     private var warnings: [String] = []
     private var checks: [ConverterCheck] = []
+    private var begun = false  // it has said something
     private(set) var result: ConversionResult?
 
     init(_ job: ConverterJob) { isPlay = job.isPlay }
@@ -88,7 +89,7 @@ struct ResultCollector {
         case .check(let check): checks.append(check)
         case .done(let event): done = event
         case .exited(let code, let cancelled): result = make(code, cancelled)
-        default: break
+        default: begun = true
         }
     }
 
@@ -99,10 +100,10 @@ struct ResultCollector {
                                     message: "", exitCode: code)
         }
         // "built": the cancel came too late, and the app is there. Otherwise a done event means that the converter stopped
-        // cleanly; without one it had to be forced.
+        // cleanly; without one it had to be forced, or it hadn't begun yet.
         if cancelled && done?.result != "built" {
             return ConversionResult(outcome: .cancelled,
-                                    headline: done != nil ? String(localized: "The conversion was cancelled.")
+                                    headline: done != nil || !begun ? String(localized: "The conversion was cancelled.")
                                         : String(localized: "The conversion was cancelled. The output folder may contain unfinished files."),
                                     message: "", exitCode: code)
         }
