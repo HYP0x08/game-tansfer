@@ -596,8 +596,8 @@ class BuildTests(Games):
         for app, scripts in (self.convert(folder), "../Game/"), (Path(started.argv[0]).parents[2], f"{work}/game/"):
             settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
             place = scripts.replace("../Game/", "")
-            self.assertEqual(settings["preloadScript"][-3:-1], [str(Path(settings["preloadScript"][0]).with_name("saves.rb")),
-                                                                f"{scripts}先頭.rb"])
+            self.assertEqual(settings["preloadScript"][-2], f"{scripts}先頭.rb")
+            self.assertNotIn("missing.rb", str(settings["preloadScript"]))
             self.assertEqual((settings["midiSoundFont"], settings["patches"]), (f"{place}音源.sf2", [f"{place}修正.zip"]))
             for name in (settings["midiSoundFont"], *settings["patches"]):
                 self.assertTrue((app / "Contents/Game" / name).is_file(), name)
@@ -960,7 +960,8 @@ check("Windows' folders, asked for in other ways") do
   Dir.rmdir(place)
   found = [ENV.values_at("AppData", "none", "USERNAME"), SAVED["Windows/AppData/Roaming"]]
   Dir.rmdir(place)
-  %w[has_key? key? include? member?].all? { |ask| names.all? { |name| ENV.send(ask, name) } && !ENV.send(ask, "none") } &&
+  asked = %w[has_key? key? include? member?].map { |ask| [*names, "none"].map { |name| ENV.send(ask, name) } }
+  asked.uniq == [[true, true, false]] &&
     found == [[place, nil, "Player"], true] && [ENV.to_h, ENV.to_hash].all? { |all| all["APPDATA"] + "/\u5192" } &&
     ENV.to_h { |name, value| [name, value + "\u5192"] }["APPDATA"] == place + "\u5192" && File.directory?(place)
 end

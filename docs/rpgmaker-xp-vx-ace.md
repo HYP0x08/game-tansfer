@@ -160,9 +160,9 @@ signed), and `run` must not change the user's game either. `rpgmaker_rgss_saves.
 - **Folders that every Windows has** are below `Windows/` in the save folder (`PLACES`): `%USERPROFILE%`, with
   `Documents`, `My Documents`, `Saved Games` and `Desktop` in it, `%APPDATA%`, `%LOCALAPPDATA%`, `%TEMP%`, and
   `%SystemRoot%` with `Fonts` in it, for games that install a font. They are made when a game asks for one of them.
-  The variables are set in `ENV` itself, so `ENV.has_key?` and the like answer as on Windows; the functions that give a
-  value also make the folders and take the names in any case.
-  `%USERNAME%` is always `Player`: games show the name, and the Mac user's is nobody's business.
+  The variables are set in `ENV` itself, so `ENV.has_key?` and the like answer as on Windows; `[]`, `fetch`, `values_at`
+  and `to_h` also make the folders. A game can set the variables to something else.
+  `%USERNAME%` is `Player`: games show the name, and the Mac user's is nobody's business.
 - **Names without an encoding**, or in the one of the game's country, become UTF-8 first (`utf8()`). See "Pitfalls".
 
 Saves that lie beside the Windows program are copied into the empty save folder once (`SaveSpec.seed`), not into the
