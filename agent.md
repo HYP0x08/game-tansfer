@@ -78,6 +78,8 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   left out of the app when they held only Finder's notes or RPG Maker's library.
 - **No `prepend` on anything that a game's script can extend.** Games use `alias`, which leads back to itself after a
   `prepend` ("stack level too deep"). Nearly all extend `Graphics.update`, so good games failed the test start.
+- **Ruby on Windows does more than Ruby on a Mac**, and games rely on it: `\r\n` in a text is read as `\n`,
+  `ENV["AppData"]` is found in any case, `FindWindow` means `FindWindowA`. A missing `ENV` text stops the game.
 
 ## RPG Maker 2000 and 2003
 

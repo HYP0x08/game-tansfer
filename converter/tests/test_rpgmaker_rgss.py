@@ -759,6 +759,7 @@ end
 check("bytes, and files that aren't texts, stay as they are") do
   [File.binread(QUEST), File.open(QUEST, "rb") { |f| f.read }, File.open(QUEST, "r", :binmode => true) { |f| f.read },
    File.read(QUEST, :mode => "rb"), File.open(QUEST, "r+") { |f| f.read }, File.read("Data/quest.dat"),
+   File.open(QUEST, "r", :universal_newline => false) { |f| f.read }, File.open(QUEST, :newline => :lf) { |f| f.read },
    File.open("Data/quest.dat").read].all? { |found| found.b == OURS[QUEST] }
 end
 check("adding to the game's file") do

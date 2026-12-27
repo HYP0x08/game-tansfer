@@ -305,8 +305,13 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 - **Errors in our first scripts are only noticed later.** An exception or `exit` there is ignored at that moment, the
   remaining ones still run, and then the engine stops before the game's scripts.
 - **One character in another encoding, even in a comment**, and Ruby refuses to search in that script (`invalid byte
-  sequence in UTF-8`). A search of ours in all scripts failed that way, and by the point before, nothing of the game ran.
-  `scrub` a text of the game first, or search in its bytes (`script.b =~ /.../n`).
+  sequence in UTF-8`). A search of ours failed that way, and by the point before, nothing of the game ran. `scrub` a
+  text of the game first, or search in its bytes (`script.b =~ /.../n`).
+- **Ruby on Windows does more than Ruby on a Mac**, and games rely on it: `\r\n` in a text is read as `\n`,
+  `ENV["AppData"]` is found in any case, `Win32API` takes `FindWindow` for `FindWindowA` and has `Call` besides `call`.
+- **macOS's Ruby (2.6), which runs `ScriptTests`, isn't the engine's (3.1).** Only in the old one a Hash at the end of
+  the arguments counts as options, and only there `Dir.open` calls `Dir#initialize`. A change that passes `ScriptTests`
+  has to pass `EngineTests`, too.
 - **The engine lists all files at the start.** What a game writes and then loads as a picture isn't found:
   `System.reload_cache`, which `Bitmap.new` does when it is needed.
 - **In encrypted archives `a` and `A` differ** for `load_data`. `System.desensitize` gives the right spelling.
@@ -328,8 +333,10 @@ draw text in several scripts, play MIDI, save in several ways and count how ofte
 | A window, a Dock icon | the same | none: the list of windows was looked at all the time |
 | The pictures, looked at | XP open, VX encrypted, VX Ace encrypted | size, colours, Latin, Japanese and Chinese text right |
 | Saving and loading while it runs; points of a picture through `RtlMoveMemory` | all nine; the three of `EngineTests` | right |
-| 59 checks: files, names, settings, `CopyFile`, text conversions, pictures, fonts. 4 more at the next start: what was deleted, renamed and written, the player's `mkxp.json` | XP open and VX Ace open, titles in GBK | right |
-| `when 1:` in a script | three XP samples | repaired, the game runs |
+| 76 checks: files, folders, names, settings, functions and folders of Windows, texts, pictures, fonts. 4 more at the next start: what was deleted, renamed and written, the player's `mkxp.json` | XP open and VX Ace open, titles in GBK | right |
+| The same in a game that extends all the functions that our scripts change, with `alias` (twice) and with modules | XP, VX and VX Ace, open | right |
+| `when 1:` in a script, and in a script inside an event | three XP samples; XP and VX | repaired, the game runs |
+| Patches and a sound font of a game made for mkxp-z | XP and VX Ace open, converted and played | found (macOS's instruments under another name, not listened to) |
 | Played twice without converting, the second time with another save folder | VX Ace open (女王の塔 😀) | the saves went along to the new folder, the second start loaded them |
 | A script with an error | VX Ace open | recognised by the test start |
 
@@ -346,7 +353,7 @@ shows nothing; the build before it still drew with Apple's OpenGL:
 | macOS's MIDI instruments | a C program with the FluidSynth of the build | six instruments give sound (measured, not heard) |
 
 Without the engine: the three Ruby files with macOS's Ruby 2.6 and with the engine's Ruby 3.1.3, with stand-ins for the
-engine's functions (`ScriptTests`; the same list as the 59 checks above); titles in seven encodings.
+engine's functions (`ScriptTests`; nearly the same checks as above); titles in seven encodings.
 
 ## Not tested
 
