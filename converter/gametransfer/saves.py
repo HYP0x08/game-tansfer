@@ -275,8 +275,8 @@ def _which(folder, old, new, home=None):
     """What becomes of the saves in `old` when the game uses the folder `new` from now on? "go": they go there. "stay":
     there are others, which are used instead. "same": the same ones are there. "none": there are no saves at all."""
     mine, theirs = folders.names(old), folders.names(new)
-    if not mine or not theirs:
-        return "go" if mine else "stay" if theirs else "none"
+    if not mine or not theirs:  # when the player deleted all of them, that is taken along
+        return "stay" if theirs else "go" if mine or os.path.lexists(old / folders.DELETED) else "none"
     there = folders.state(new)
     if there == folders.state(old):
         return "same"
@@ -340,7 +340,7 @@ def move(folder, chosen, name, home=None, avoid=None, last=False):
                 aside = connect()
     aside = aside or (old if now["files"] else None)
     message = f"The game now keeps its saves in {where}."
-    if which == "go":
+    if copied:
         message += f" {amount(copied)} moved there; the old copy is still in {shown(aside, home)}."
         if other:
             message += f" The other saves there, last saved {saved_at(other)}, were kept in {shown(other, home)}."

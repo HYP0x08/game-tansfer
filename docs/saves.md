@@ -48,6 +48,10 @@ Rules the code keeps, each with a test in `tests/test_saves.py`:
   count as saves. macOS's own files (`.DS_Store`, `._*`) are neither counted nor copied. Links among the saves stay
   links; a browser engine leaves one that leads nowhere (`SingletonLock`), which a disk for Windows can't take and
   doesn't need.
+- **What the player deleted stays deleted.** RPG Maker XP to VX Ace games can delete files that came with them; the save
+  folder has a list of these (`.game-transfer-deleted`, `folders.DELETED`). It's no save and isn't counted, but it goes
+  wherever the saves go. It belongs to the saves beside it: with other saves (`--use`, or those in the chosen folder)
+  only their own list counts.
 - The target folder is created together with the link: a program can't `mkdir` through a link that leads nowhere.
 - When the present saves can't be used, `look()` says why in `problem`, and nothing is moved: their disk isn't connected,
   their folder was moved or renamed, macOS doesn't allow access, or a file is still in iCloud.

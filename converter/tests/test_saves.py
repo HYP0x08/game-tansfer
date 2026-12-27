@@ -540,6 +540,57 @@ class SavesTests(SavesCase):
         out = self.move()
         self.assertEqual((self.loaded(), Path(out["other_saves"]).name[:11]), ({"file3.rpgsave": "1"}, "Game (kept "))
 
+    # ---- what the game deleted --------------------------------------------------------------------------------------
+    def note(self, text):
+        """In the save folder: a file that came with the game was deleted in it (engines/rpgmaker_rgss_saves.rb)."""
+        self.play(**{folders.DELETED: text})
+
+    def noted(self, folder=None):
+        file = (folder or self.place) / folders.DELETED
+        return file.read_text() if file.exists() else None
+
+    def test_deleted_saves_stay_deleted(self):
+        """The list of them goes wherever the saves go. It's no save itself."""
+        script = Path(saves.__file__).with_name("engines") / "rpgmaker_rgss_saves.rb"
+        self.assertIn(f'DELETED = "{folders.DELETED}"', script.read_text(encoding="utf-8"))
+        self.play(**{"Saves__Save03": "mine"})
+        self.note("1 Saves/Save01\n")
+        out = self.move()
+        self.assertEqual((out["moved"], out["files"], self.noted(self.other / "Game")), (1, 1, "1 Saves/Save01\n"))
+        self.assertEqual(self.noted(Path(out["kept_aside"])), "1 Saves/Save01\n")
+        self.note("1 Saves/Save01\n2 Saves/Save02\n")
+        out = saves.reset(FOLDER, self.home)
+        self.assertEqual((out["moved"], out["files"], self.noted()), (1, 1, "1 Saves/Save01\n2 Saves/Save02\n"))
+        # both places have the same saves, but there none of the deleted ones was deleted yet
+        self.note("2 Saves/Save02\n1 Saves/Save01\n3 Saves/Save04\n")
+        self.move()
+        self.assertEqual(self.noted(), "2 Saves/Save02\n1 Saves/Save01\n3 Saves/Save04\n")
+
+    def test_deleted_saves_without_any_other(self):
+        """The player deleted all that came with the game: that's all there is to take along."""
+        self.note("1 Saves/Save01\n")
+        out = self.move()
+        self.assertEqual((out["moved"], out["files"], out["kept_aside"]), (0, 0, None))
+        self.assertEqual(self.noted(), "1 Saves/Save01\n")
+        self.assertEqual(out["message"], f"The game now keeps its saves in {self.other / 'Game'}.")
+        saves.reset(FOLDER, self.home)
+        self.assertEqual(self.noted(), "1 Saves/Save01\n")
+
+    def test_deleted_saves_and_other_ones(self):
+        """The list belongs to the saves that it lies beside. With older ones, what was deleted later is back."""
+        self.play(Save03="mine")
+        kept = Path(self.move()["kept_aside"])
+        self.note("1 Saves/Save01\n")
+        with_list = Path(saves.use(FOLDER, kept, self.home)["kept_aside"])
+        self.assertEqual((self.noted(), self.loaded()), (None, {"Save03": "mine"}))
+        saves.use(FOLDER, with_list, self.home)
+        self.assertEqual((self.noted(), self.loaded()), ("1 Saves/Save01\n", {"Save03": "mine"}))
+        self.assertIn("are the same", saves.use(FOLDER, with_list, self.home)["message"])
+        # saves from another Mac are used: with their own list, not with that of the present ones
+        self.put(self.tmp / "synced/Game", **{"Save05.rvdata2": "there"})
+        self.move(self.tmp / "synced")
+        self.assertEqual((self.noted(), self.loaded()), (None, {"Save05.rvdata2": "there"}))
+
     # ---- other saves ------------------------------------------------------------------------------------------------
     def test_going_on_with_other_saves(self):
         self.play(a="now")

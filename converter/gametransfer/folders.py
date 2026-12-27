@@ -22,6 +22,9 @@ from .paths import alive, inside, plain, shown, unlock
 
 IGNORED = {".DS_Store", ".localized", "Icon\r"}  # macOS's own
 OURS = ".game-transfer"  # what the names of our own files begin with
+# In a save folder: which of the files that came with the game were deleted in it (engines/rpgmaker_rgss_saves.rb). It's
+# no save, but it belongs to them: without it, deleted saves are back at the next start.
+DELETED = OURS + "-deleted"
 # What Godot writes into its save folder by itself, already when a game is only opened, and makes again when it's missing
 NOT_SAVES = re.compile(r"logs/[^/]+\.log|(shader_cache|vulkan)/.+", re.I)
 IN_ICLOUD = re.compile(r"\.(.+)\.icloud")  # before macOS 14: a small file in place of one that isn't on this Mac
@@ -99,9 +102,12 @@ def watch(*folders):
 
 
 def state(folder):
-    """A text that is the same for two folders with the same saves, whatever a disk does to their names and times."""
-    total = hashlib.sha256()
-    for name, path in sorted((plain(path.relative_to(folder)), path) for path in saved(folder, strict=True)):
+    """A text that is the same for two folders with the same saves, whatever a disk does to their names and times. Where
+    another file was deleted, it is another one."""
+    total, files_here = hashlib.sha256(), saved(folder, strict=True)
+    if os.path.lexists(Path(folder) / DELETED):
+        files_here.append(Path(folder) / DELETED)
+    for name, path in sorted((plain(path.relative_to(folder)), path) for path in files_here):
         content = hashlib.sha256()
         with open(path, "rb") if path.is_file() else open(os.devnull, "rb") as file:  # a link may lead to a folder
             for block in iter(lambda: file.read(1 << 20), b""):
@@ -171,7 +177,7 @@ def copy(src, dst):
         here = dst / plain(Path(top).relative_to(src))
         here.mkdir(exist_ok=True)
         for name in names_here + [name for name in folders_here if os.path.islink(os.path.join(top, name))]:
-            if not ignored(name):
+            if not ignored(name) or name == DELETED and here == dst:
                 _copy_one(Path(top) / name, here / plain(name))
     return len(saved(dst))
 
