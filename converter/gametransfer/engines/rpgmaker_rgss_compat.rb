@@ -379,16 +379,47 @@ module GameTransfer
       false
     end
 
+    # The code as today's Ruby reads it. nil: that isn't needed, or it doesn't help.
+    def self.changed(code)
+      changed = code.scrub.gsub(HEAD, '\1 then')  # scrub: Ruby 1.8 didn't mind characters in another encoding
+      changed if changed != code && !readable?(code) && readable?(changed)
+    end
+
     def self.repair(scripts)
       scripts.each do |script|
-        code = script[3]
-        next if !code.is_a?(String) || readable?(code)
-        changed = code.scrub.gsub(HEAD, '\1 then')  # scrub: Ruby 1.8 didn't mind characters in another encoding
-        script[3] = changed if readable?(changed)
-        result = script[3].equal?(changed) ? "changed for" : "not readable by"
+        next if !script[3].is_a?(String) || readable?(script[3])
+        changed = changed(script[3])
+        script[3] = changed if changed
+        result = changed ? "changed for" : "not readable by"
         System.puts("[game-transfer] script #{script[1]}: #{result} Ruby #{RUBY_VERSION}")
       end
     end
+
+    # The same for scripts in events: of a map, the common events or the monsters' battles. The command 355 has the
+    # first line of a script, and each 655 behind it one more.
+    def self.repair_events(data)
+      places = data.respond_to?(:events) ? data.events.values : data.is_a?(Array) ? data : []
+      places.flat_map { |place| place.respond_to?(:pages) ? place.pages : [place] }.each do |page|
+        next unless page.respond_to?(:list)
+        page.list.each_with_index do |command, i|
+          next unless command.code == 355
+          lines = [command] + page.list.drop(i + 1).take_while { |more| more.code == 655 }
+          changed = changed(lines.map { |line| "#{line.parameters[0]}\n" }.join)
+          lines.zip(changed.lines) { |line, text| line.parameters[0] = text.chomp } if changed
+        end
+      end
+      data
+    end
   end
 end
-GameTransfer::OldRuby.repair($RGSS_SCRIPTS.to_a) unless defined?(RGSS_VERSION)
+unless defined?(RGSS_VERSION)
+  GameTransfer::OldRuby.repair($RGSS_SCRIPTS.to_a)
+  module Kernel
+    alias_method :game_transfer_read_data, :load_data
+
+    def load_data(*args)
+      GameTransfer::OldRuby.repair_events(game_transfer_read_data(*args))
+    end
+    module_function :load_data, :game_transfer_read_data
+  end
+end

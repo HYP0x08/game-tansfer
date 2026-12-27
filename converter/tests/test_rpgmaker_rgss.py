@@ -1089,9 +1089,33 @@ def script(code) [1, "name", "", code && code.dup.force_encoding("UTF-8")] end  
 $RGSS_SCRIPTS = [script("case 1\nwhen 1: 'one'\nwhen 2..4 : 'few'\nend\nif x.y(:a): z = {:b => 'c: d'} end"),
                  script("a = b ? c : d # when 1: this is fine"), script("def broken("), script(nil),
                  script("if 1: 'caf\xE9' end # another encoding"), script("# caf\xE9")]
+module Kernel; def load_data(*) end end
 System = $stdout
 load ENV["COMPAT"]
 puts $RGSS_SCRIPTS.map { |s| s[3].inspect }
+'''
+# What a map, the common events and the battles hold: lists of commands. 355 is a script, 655 one more line of it.
+OLD_EVENTS = r'''
+Command, List = Struct.new(:code, :parameters), Struct.new(:list)
+Event, Map = Struct.new(:pages), Struct.new(:events)
+def commands
+  [[101, "when 1: they say"], [355, "case 2"], [655, "when 2: 'two' # caf\xE9"], [655, ""], [655, "end"],
+   [355, "$x ? 1 : 2 # when 1: this is fine"], [355, "if 1: broken("], [355, "text = 'Look,"],
+   [655, "when 1: a text'"], [355, nil], [0, nil]]
+    .map { |code, line| Command.new(code, [line && line.dup.force_encoding("UTF-8")]) }  # as the engine does
+end
+FILES = { "map" => Map.new({ 3 => Event.new([List.new(commands), List.new(commands)]) }),
+          "common" => [nil, List.new(commands)], "battles" => [nil, Event.new([List.new(commands)])],
+          "other" => { 1 => "when 1: x" }, "actors" => [nil, 7] }
+module Kernel
+  def load_data(name) FILES[name] end
+  module_function :load_data
+end
+System = $stdout
+load ENV["COMPAT"]
+map, common, battles = load_data("map").events[3].pages, Kernel.load_data("common")[1], load_data("battles")[1].pages[0]
+lists = [*map, common, battles].map { |place| place.list.map { |command| command.parameters[0] } }
+puts lists.uniq.size, lists[0].map(&:inspect), load_data("other"), load_data("actors").inspect
 '''
 
 
@@ -1191,6 +1215,16 @@ class ScriptTests(Games):
             json.dumps("a = b ? c : d # when 1: this is fine"), json.dumps("def broken("), "nil",
             '"if 1 then \'caf\uFFFD\' end # another encoding"', r'"# caf\xE9"'])
 
+    def test_events_for_old_ruby(self):
+        """Ruby reads the scripts in events only when they happen: an error in one would stop a game in the middle."""
+        for start, line in (("", "\"when 2 then 'two' # caf\ufffd\""),
+                            ("RGSS_VERSION = '3.0.1'\n", "\"when 2: 'two' # caf\\xE9\"")):
+            lines = self.ruby(self.temp, start + OLD_EVENTS, COMPAT=str(self.part("compat")))
+            self.assertEqual(lines, [
+                "1", '"when 1: they say"', '"case 2"', line, '""', '"end"', '"$x ? 1 : 2 # when 1: this is fine"',
+                '"if 1: broken("', '"text = \'Look,"', '"when 1: a text\'"', "nil", "nil",
+                '{1=>"when 1: x"}', "[nil, 7]"])
+
 
 # ---- the real engine ---------------------------------------------------------------------------------------------------
 GAME = r'''
@@ -1277,6 +1311,15 @@ $stdout.sync = true
 FIRST_START = r'''
 check("a save that came with the game, deleted") do
   File.binread("Save09.rvdata2") == "old" && File.delete("Save09.rvdata2") == 1
+end
+check("a script for Ruby 1.8 in an event of XP") do
+  map, event, page = RPG::Map.new(20, 15), RPG::Event.new(0, 0), RPG::Event::Page.new
+  page.list = ["case 2", "when 1: 5", "when 2: 6", "end"].map { |line| RPG::EventCommand.new(655, 0, [line]) }
+  page.list[0].code = 355
+  event.pages, map.events = [page], { 1 => event }
+  save_data(map, "Data/Map099.rxdata")
+  code = load_data("Data/Map099.rxdata").events[1].pages[0].list.map { |command| command.parameters[0] + "\n" }.join
+  defined?(RGSS_VERSION) ? code.include?("when 2: 6") : eval(code) == 6
 end
 check("fonts: only the game's and the built-in one") { Font.exist?("Andale Mono") && !Font.exist?("Helvetica") }
 check("the size of the window, for the mouse") do

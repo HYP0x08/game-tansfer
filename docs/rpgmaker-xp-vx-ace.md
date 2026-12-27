@@ -203,8 +203,10 @@ names like `.txt`, `.ini`, `.csv`: other files hold data, and a game that forgot
 **Old Ruby.** XP and VX had Ruby 1.8, which allowed `when 1: ...` and `if x: ...`. Today that is a syntax error, and one
 such line stops the whole game. Scripts that don't compile get `then` instead, if they compile with it
 (`GameTransfer::OldRuby`). Nor did Ruby 1.8 mind a character in another encoding in a text, which other tools than RPG
-Maker's editor can leave there; it is replaced in the same step. mkxp-z's `ruby_classic_wrap.rb` brings back
-`Hash#index`, `TRUE`, `Object#type` and others.
+Maker's editor can leave there; it is replaced in the same step. Scripts in events are changed the same way when
+`load_data` reads a map, the common events or the battles: Ruby sees them only when the event happens, and an error
+there would end the game in the middle. mkxp-z's `ruby_classic_wrap.rb` brings back `Hash#index`, `TRUE`, `Object#type`
+and others.
 
 ## Fonts, music, videos
 
