@@ -274,13 +274,16 @@ class RecognisingTests(Case):
     def test_compiled_code(self):
         """Without the engine's own scripts there is no game; without one plugin there may be."""
         load, plugins = "nw.Window.get().evalNWBin(null, 'x.bin')", [{"name": "on", "status": True},
-                                                                     {"name": "sub/off", "status": False}]
+                                                                     {"name": "sub/off", "status": False},
+                                                                     {"name": "ガ", "status": True}]
         for number, (files, whole, named) in enumerate((
                 ({"www/index.html": f"<script>{load}</script>"}, True, []), ({"www/js/main.js": load}, True, []),
                 ({"www/js/rpg_core.js": load}, True, []), ({"www/js/plugins.js": load}, True, []),
                 ({"www/js/plugins/on.js": load, "www/js/plugins/sub/off.js": load}, False, ["www/js/plugins/on.js"]),
                 ({"www/js/plugins/on.js": "", "www/js/libs/a.js": load}, False, ["www/js/libs/a.js"]),
-                ({"www/js/plugins/sub/off.js": load}, False, []))):
+                ({"www/js/plugins/On.js": load, "www/js/plugins/カ\u3099.js": load}, False,  # as the Mac may write them
+                 ["www/js/plugins/On.js", "www/js/plugins/カ\u3099.js"]),
+                ({"www/js/plugins/sub/off.js": load, "www/js/plugins/not in the list.js": load}, False, []))):
             files = {"www/js/plugins.js": f"var $plugins =\n{json.dumps(plugins)};\n", **files}
             game = self.game(name=str(number), **files)
             self.assertEqual(["No Mac version" in text for text in game.problems], [True] * whole, files)

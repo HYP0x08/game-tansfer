@@ -14,6 +14,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+import unicodedata
 from dataclasses import replace
 from pathlib import Path
 
@@ -260,19 +261,26 @@ def _compiled(root, page, web):
                if name.lower().endswith(".js")]
     found = [path.relative_to(root).as_posix() for path in [root / page, *sorted(scripts)]
              if "evalNWBin" in _text(path, 1 << 24)]
-    off, plugins = _plugins_off(root / web), posixpath.join(web, "js/plugins/")
+    used, plugins = _plugins_used(root / web), posixpath.join(web, "js/plugins/")
     whole = [name for name in found if name == page or MAIN_SCRIPT.fullmatch(posixpath.relpath(name, web or "."))]
-    return whole, [name for name in found if name not in whole and name[len(plugins):-3] not in off]
+    return whole, [name for name in found if name not in whole and (
+        used is None or not name.startswith(plugins) or _same(name[len(plugins):-3]) in used)]
 
 
-def _plugins_off(web):
-    """The names of the plugins that are switched off in js/plugins.js: "var $plugins = [{...}, ...];"."""
+def _same(name):
+    """A name as macOS compares it."""
+    return unicodedata.normalize("NFC", name).lower()
+
+
+def _plugins_used(web):
+    """The names of the plugins that are switched on in js/plugins.js: "var $plugins = [{...}, ...];". The engine loads
+    no others. None when the list can't be read."""
     text = _text(web / "js/plugins.js", 1 << 24)
     try:
         entries = json.loads(text[text.index("["):text.rindex("]") + 1])
-        return {entry["name"] for entry in entries if not entry["status"]}
+        return {_same(entry["name"]) for entry in entries if entry["status"]}
     except (ValueError, KeyError, TypeError):  # somebody has written it by hand
-        return set()
+        return None
 
 
 def _texts(web):

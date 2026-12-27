@@ -49,7 +49,8 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 - **Not ours**: Electron (`resources/app.asar`), plain web pages, a page that lies outside the game's folder.
 - **Impossible**: `evalNWBin`. That is program code compiled for one exact NW.js on one processor. All scripts in `js/`
   are searched for it (`_compiled`): in the page, the engine or `main.js` it is a problem, in a plugin that is switched
-  on only a warning. What today's NW.js does with such a file wasn't tried.
+  on only a warning. The engine never loads a plugin that `js/plugins.js` doesn't list; when that list can't be read, all
+  plugins count. What today's NW.js does with such a file wasn't tried.
 
 **Packed or incomplete.** `inspect` returns these games with a problem that says what to do:
 
