@@ -35,12 +35,13 @@ is a free rebuild of that library for other systems, with a Ruby of its own (3.1
   renamed `Hero.exe` has a `Hero.ini` and a `Hero.rgss3a`. The text is in the code page of the maker's Windows, and
   nothing says which: `_encoding_of()` takes UTF-8 when it is valid, then the code page in which the title has the same
   letters as the game's own texts, and for encrypted games the likeliest one ([file-names.md](file-names.md)). UTF-16
-  and byte order marks occur.
+  and byte order marks occur. As in Windows, a pair of quotes around a whole value doesn't belong to it.
 - **`Data/Scripts.*`** is Ruby's Marshal format 4.8: an array of `[number, name, source code packed with zlib]`.
   `marshal()` reads only arrays, numbers and texts and refuses all else. Nothing from a game is ever evaluated by us.
 - **Encrypted archives** hold `Data` and `Graphics`. mkxp-z opens them itself, as RGSS does, so they stay as they are
-  and we never open one. The scripts in them can't be checked beforehand, which the checklist says. For the tests,
-  `archive()` in the test file writes both formats (version 1 of XP and VX, version 3 of VX Ace).
+  and we never open one. The scripts in them can't be checked beforehand, which the checklist says (with other words
+  when there is no archive and the scripts are damaged). For the tests, `archive()` in the test file writes both formats
+  (version 1 of XP and VX, version 3 of VX Ace).
 
 ## The runtime
 

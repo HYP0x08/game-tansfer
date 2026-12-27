@@ -85,7 +85,7 @@ def inspect(source):
     texts = dict(_sections(_read_ini(ini, encoding))).get("game", {}) if ini else {}
     programs = [p for p in source.programs() if p.stem.lower() == stem.lower()] or source.programs()
     exe = source.path if source.is_file and source.path.suffix.lower() == ".exe" else programs[0] if programs else None
-    title = texts.get("title", "").strip().strip('"') or None
+    title = texts.get("title", "").strip() or None
     evidence = [f"{ini.name} says that it needs {texts['library']}"] if ini and texts.get("library") else []
     evidence += [f"it has {archive.name}"] if archive else [f"it has {scripts}"]
     game = Game(engine=engine, engine_name=name, title=title or source.folder.name, folder=source.folder,
@@ -133,7 +133,7 @@ def _start_of(path):
 
 
 def _sections(text):
-    """[(section in lower case, {key in lower case: value})]"""
+    """[(section in lower case, {key in lower case: value})]. Like Windows, without quotes around a whole value."""
     out = [("", {})]
     for line in text.splitlines():
         line = line.strip()
@@ -141,7 +141,7 @@ def _sections(text):
             out.append((line.strip("[]").strip().lower(), {}))
         elif "=" in line and not line.startswith((";", "#")):
             key, value = line.split("=", 1)
-            out[-1][1].setdefault(key.strip().lower(), value.strip())
+            out[-1][1].setdefault(key.strip().lower(), re.sub(r"""\A(["'])(.*)\1\Z""", r"\2", value.strip()))
     return out
 
 
@@ -317,10 +317,14 @@ def needs(game, config):
     out = [_runtime_need()]
     out += [need for need in map(lambda name: _rtp_need(game, name, config), _rtp_names(game)) if need]
     facts = game.facts
-    if not facts["scripts_read"]:
+    if not facts["scripts_read"] and facts["archive"]:
         out.append(Need("scripts", "Scripts", "plugin", "optional",
                         "The game's scripts are in its encrypted archive, so they weren't checked for parts that only "
                         "work on Windows."))
+    elif not facts["scripts_read"]:
+        out.append(Need("scripts", "Scripts", "plugin", "warning",
+                        f"The file with the game's scripts ({facts['scripts']}) can't be read, so it wasn't checked "
+                        "for parts that only work on Windows. If it is damaged, the game won't start."))
     if facts.get("windows_functions"):
         out.append(Need("windows", "Windows functions", "plugin", "warning",
                         "The game uses functions of Windows that have no Mac version. It is told that they did "

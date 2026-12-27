@@ -113,6 +113,7 @@
 "Build mkxp-z": "编译 mkxp-z",
 "Scripts": "脚本",
 "The game's scripts are in its encrypted archive, so they weren't checked for parts that only work on Windows.": "游戏脚本在加密档案里，所以没有检查其中是否有只能在 Windows 上用的部分。",
+"The file with the game's scripts ({}) can't be read, so it wasn't checked for parts that only work on Windows. If it is damaged, the game won't start.": "无法读取游戏的脚本文件（{}），所以没有检查其中是否有只能在 Windows 上用的部分。如果这个文件已损坏，游戏将无法启动。",
 "Windows functions": "Windows 函数",
 "The game uses functions of Windows that have no Mac version. It is told that they did nothing, so small extras (window handling, for example) may be missing.": "游戏调用了没有 Mac 版的 Windows 函数。调用会被当作什么都没做，所以一些小功能（例如窗口控制）可能会缺少。",
 "Windows libraries": "Windows 程序库",

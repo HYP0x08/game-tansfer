@@ -232,6 +232,15 @@ class RecogniseTests(Games):
             found = self.identify(self.game(3, name, text))
             self.assertEqual((found.title, found.facts["scripts"]), ("A Game", "Data/Scripts.rvdata2"), name)
 
+    def test_quotes_in_the_settings_file(self):
+        """Windows takes a pair of quotes off when it encloses the whole value."""
+        text = ini(3, "{}", RTP='"RPGVXAce"').replace("Data\\Scripts.rvdata2", '"Data\\Scripts.rvdata2"')
+        for title, wanted in (('"A Game"', "A Game"), ("'A Game'", "A Game"), ('Story of "Red"', 'Story of "Red"'),
+                              ('"Red" is back', '"Red" is back'), ("\"Red'", "\"Red'"), ('""', "quotes")):
+            found = self.identify(self.game(3, "quotes", text.format(title)))
+            self.assertEqual((found.title, found.problems, found.facts["scripts_read"], found.facts["rtp"]),
+                             (wanted, [], True, ["RPGVXAce"]))
+
     def test_program_with_a_name_of_its_own(self):
         folder = self.game(2, "named", files={"Adventure.exe": fixtures.exe(), "Adventure.ini": ini(2, "Mine").encode()})
         found = self.identify(folder / "Adventure.exe")
@@ -387,6 +396,15 @@ class NeedsTests(Games):
         self.assertEqual((needs["windows"].detail, needs["libraries"].files), ("Foo", ["my.dll"]))
         self.assertEqual((needs["wma"].files, needs["videos"].files), (["Audio/BGM/a.wma"], ["Movies/c.avi"]))
         self.assertEqual(self.needs(self.game(2, "packed", packed=True))["scripts"].status, "optional")
+
+    def test_scripts_that_cant_be_read(self):
+        folder = self.game(3)
+        (folder / "Data/Scripts.rvdata2").write_bytes(b"nothing useful")
+        need = self.needs(folder)["scripts"]
+        self.assertEqual(need.status, "warning")
+        self.assertIn("scripts (Data/Scripts.rvdata2) can't be read", need.summary)
+        shutil.copy(self.game(3, "packed", packed=True) / "Game.rgss3a", folder)
+        self.assertIn("encrypted archive", self.needs(folder)["scripts"].summary)
 
 
 # ---- the app -----------------------------------------------------------------------------------------------------------
