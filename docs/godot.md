@@ -73,7 +73,8 @@ Little-endian. Header: `GDPC`, format, major, minor, patch (5 × u32). Then:
   checked.
 - `project.binary` has the settings that differ from the defaults (`ECFG`, then name and Variant). Godot 3 and 4 number
   the Variant types differently from 5 on. `name.macos` goes before `name`; with several such variants Godot 4 takes
-  the first and Godot 3 the last.
+  the first and Godot 3 the last. A setting can have a value of any type (a project edited by hand, damage):
+  `Settings.get()` alone sees to it that a text is a text (`TYPES`).
 - Exported scenes and imported pictures are stored under other names: `main.tscn.remap` and `x.png.import` name the
   real file. A `uid://` main scene (4.4+) is looked up in `.godot/uid_cache.bin`; the text is base 34, `a` to `y`, `0`
   to `8`.
@@ -187,7 +188,7 @@ behind the pack has to be copied (the `pck` section is looked up in the running 
 | Newer than this converter | pack format 5 and up, engine 4 to 9 | not possible yet; the version is named |
 | Unreadable | a Godot program with something behind it, or a `.pck` beside it, that is no pack | not possible: damaged, or a format of the makers' own |
 | Only the engine | a Godot program without either | the missing file is named |
-| C# (.NET edition) | `.cs` in a 4.x pack, feature `C#`, `.mono/` in a 3.x pack | not yet, see below |
+| C# (.NET edition) | `.cs` in a 4.x pack, feature `C#`, `.mono/` in a 3.x pack, or `.cs` in one whose .exe is the .NET edition (`mono`) | not yet, see below |
 | Godot 2, double precision builds | version, `double` | no official Mac program |
 
 BPTC (3.x only): the Mac's OpenGL can't show it and Godot 3 can't unpack it. S3TC is fine, and Godot 4 shows both.

@@ -218,7 +218,8 @@ def _problems(pack, settings, names, version, about):
                 "and Game Transfer doesn't get around that."]
     if not settings:
         return ["This pack has no game in it, only extra files for one. Choose the game's own .exe or .pck file."]
-    if any(name.startswith(".mono/") or name.endswith(".cs") and version[0] >= 4 for name in names) or \
+    sharp = version[0] >= 4 or about.get("mono")  # another Godot 3 game may have a .cs file that nothing uses
+    if any(name.startswith(".mono/") or name.endswith(".cs") and sharp for name in names) or \
             "C#" in (settings.get("application/config/features") or ()):
         return ["This game uses Godot's .NET edition (C#). Game Transfer can't convert those yet."]
     if about.get("double"):

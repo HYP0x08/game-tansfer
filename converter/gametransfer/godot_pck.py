@@ -318,6 +318,16 @@ STRING_NAME, STRINGS_3, STRINGS_4 = 21, 23, 34  # Variant's type numbers differ 
 # What OS.has_feature() says yes to in the Mac's release templates; settings can have other values for each of these.
 FEATURES_3 = {"OSX", "pc", "release", "standalone", "64"}
 FEATURES_4 = {"macos", "pc", "template", "template_release", "release", "single", "64", "system_fonts"}
+# The types of the settings that the converter asks for. In a damaged project, or one edited by hand, anything may stand
+# there. Settings that aren't in this list are only asked whether they are on.
+TEXT, NUMBER, LIST = (str, int, float), (int, float), (list,)
+TYPES = {**{f"application/config/{key}": TEXT for key in ("name", "custom_user_dir_name", "icon", "macos_native_icon",
+                                                          "windows_native_icon")},
+         **{f"display/window/size/{key}": NUMBER for key in ("mode", "viewport_width", "viewport_height",
+                                                             "window_width_override", "window_height_override")},
+         **dict.fromkeys(("application/run/main_scene", "display/window/stretch/mode",
+                          "rendering/renderer/rendering_method", "rendering/quality/driver/driver_name"), TEXT),
+         "application/config/features": LIST}
 
 
 class Settings:
@@ -331,8 +341,8 @@ class Settings:
             self._read(data)
         except struct.error:
             pass  # cut off: what was read until there is used
-        custom = self.values.get("_custom_features") or ()
-        custom = custom.split(",") if isinstance(custom, str) else custom
+        custom = self.values.get("_custom_features")
+        custom = custom.split(",") if isinstance(custom, str) else custom if isinstance(custom, list) else ()
         self.custom = [c.strip() for c in custom if c.strip()]
         self.features = (FEATURES_4 if major >= 4 else FEATURES_3) | {cpu} | set(self.custom)
         if major >= 4:
@@ -352,12 +362,14 @@ class Settings:
 
     def get(self, key, default=None):
         """A setting as the Mac engine sees it. With several matching variants ("name.macos", "name.release"), Godot 4
-        takes the first, Godot 3 the last."""
+        takes the first, Godot 3 the last. A number becomes a text where one is expected; anything else of another type
+        counts as not there."""
         found = [k for k in self.values if k.startswith(key + ".")
                  and any(part.strip() in self.features for part in k[len(key) + 1:].split("."))]
-        if found:
-            key = found[0 if self.major >= 4 else -1]
-        return self.values.get(key, default)
+        value, types = self.values.get(found[0 if self.major >= 4 else -1] if found else key), TYPES.get(key)
+        if value is None or types and not isinstance(value, types):
+            return default
+        return str(value) if types is TEXT else value
 
 
 def _variant(data, major):

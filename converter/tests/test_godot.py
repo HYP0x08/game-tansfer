@@ -19,7 +19,7 @@ import fixtures
 from gametransfer import detect, macapp, pipeline, run
 from gametransfer.engines import godot
 from gametransfer.godot_pck import (ENCRYPTED, FILE_ENCRYPTED, FILE_REMOVED, RELATIVE, NewerPack, NoPack, Pack,
-                                    PackError, Settings)
+                                    TYPES, PackError, Settings)
 from gametransfer.model import InputError, Source, ToolError
 from gametransfer.remotezip import RemoteZipError
 
@@ -221,6 +221,25 @@ class PackTests(Files):
             self.assertEqual((found.custom, found.get("s"), found.get("t", 7)), (["product", "demo"], chosen, 7))
         self.assertEqual(Settings(project(values)[:-9], 4).get("s.macos"), "first")  # cut off: what is there is used
 
+    def test_settings_of_another_type(self):
+        """A damaged project, or one edited by hand: every setting that is asked for, with a value of every kind."""
+        asked = {"_custom_features", *TYPES, "application/config/use_custom_user_dir", "application/run/print_header",
+                 "application/run/disable_stdout", "display/window/dpi/allow_hidpi", "audio/driver/enable_input"}
+        beside = self.file("a/fine.exe", embedded(game())).with_name("odd.pck")
+        for kind in (KINDS[1], KINDS[7]):
+            for key in sorted(asked):
+                for value in (7, 1.5, True, "text", ["a", "b"]):
+                    more = {"application/config/use_custom_user_dir": True, key: value}
+                    with self.subTest(key, value=value):
+                        beside.write_bytes(pack(game(kind, more=more), kind))
+                        found = self.identify(beside)
+                        self.assertEqual(found.problems, [])
+                        self.assertTrue(godot.boot(found) and godot.saves(found) and godot.needs(found, {}))
+                        self.assertEqual(self.identify(beside.with_name("fine.exe")).problems, [])
+        number = Settings(project({"application/config/name": 2048, "application/run/main_scene": ["x"]}), 4)
+        self.assertEqual((number.get("application/config/name"), number.get("application/run/main_scene", "none")),
+                         ("2048", "none"))
+
 
 # ---- recognising ----------------------------------------------------------------------------------------------------
 class RecogniseTests(Files):
@@ -300,6 +319,12 @@ class RecogniseTests(Files):
         for word, data in cases:
             with self.subTest(word):
                 self.assertIn(word, self.problem(self.file("a.pck", data)))
+        mono, stray = b"\x003.5.3.stable.mono.official\0", game(old, notes___cs=b"\n")
+        for text, files, problems in ((mono, stray, 1), (mono, game(old), 0),  # the .NET edition, but no C# in the game
+                                      (b"\x003.5.3.stable.official\0", stray, 0)):
+            program = fixtures.exe(sections=[(".rdata", text), ("pck", bytes(8))])
+            found = self.identify(self.file("a.exe", embedded(files, old, program=program)))
+            self.assertEqual(["C#" in problem for problem in found.problems], [True] * problems, text)
         self.assertIn("Alone.pck", self.problem(self.file("x/Alone.exe", fixtures.exe(sections=[("pck", b"")]))))
         self.assertIn("double precision", self.problem(self.file("a.exe", embedded(game(), program=fixtures.exe(
             sections=[(".rdata", b"\x004.6.1.stable.double.custom_build\0")])))))
