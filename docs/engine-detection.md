@@ -70,3 +70,5 @@ incomplete").
   program is recognised and the user is asked for the unpacked game.
 - UPX, MPRESS, ASPack, VMProtect and Themida are named when the engine isn't recognised.
 - **Programs for MS-DOS and Windows 3.1** begin with `MZ` like today's (`pe.is_old`). The user is pointed to DOSBox.
+- **Programs that were made to do harm** can name the same data millions of times. `pe.py` stops after 5,000 resources
+  of one type or 64 MB of them, and after 256 characters of a name, so that no file keeps the check busy.

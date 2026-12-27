@@ -285,7 +285,7 @@ def _program(exe):
         head, end = program.data[:1 << 20], program.end
         tail = program.data[end:end + (1 << 16)]
         out["installer"] = next((tool for sign, tool in INSTALLERS if sign in head or sign in tail), None)
-        out["archive"] = bool(UNPACKS_ITSELF.search(tail)) or "CABINET" in dict(program.resources(10)) or any(
+        out["archive"] = bool(UNPACKS_ITSELF.search(tail)) or "CABINET" in program.resource_names(10) or any(
             name.lower().endswith(".exe") for name in _zipped(exe))
         if XP3 in tail or program.data.find(XP3, 0, 1 << 24) >= 0:
             out["engine"] = "kirikiri"

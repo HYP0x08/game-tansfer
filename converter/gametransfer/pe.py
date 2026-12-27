@@ -7,6 +7,10 @@ from pathlib import Path
 MACHINES = {0x8664: "x64", 0x14C: "x86", 0xAA64: "arm64"}
 RT_ICON, RT_GROUP_ICON, RT_VERSION = 3, 14, 16
 MOST_IMAGES = 100  # no icon has more; a damaged one can claim thousands
+# Limits for programs that were made to keep us busy: a few KB can name the same data millions of times.
+MOST_RESOURCES, MOST_BYTES = 5000, 1 << 26  # of one type, all together
+LONGEST_NAME = 256  # characters
+MOST_SECTIONS = 1000  # normal programs have about ten
 
 
 class PEError(Exception):
@@ -52,7 +56,7 @@ class PE:
         count = struct.unpack_from("<I", d, directories - 4)[0]
         self.directories = [struct.unpack_from("<II", d, directories + 8 * i) for i in range(min(count, 16))]
         self.sections = []  # (name, virtual address, virtual size, file offset, file size)
-        for i in range(sections):
+        for i in range(min(sections, MOST_SECTIONS)):
             at = optional + optional_size + 40 * i
             size, address, raw_size, raw = struct.unpack_from("<IIII", d, at + 8)
             self.sections.append((bytes(d[at:at + 8]).rstrip(b"\0").decode("latin-1"), address, size, raw, raw_size))
@@ -95,23 +99,36 @@ class PE:
     # ---- resources ----------------------------------------------------------------------------------------------
     def resources(self, kind):
         """[(name or number, data)] of one resource type, in the program's order."""
-        if len(self.directories) < 3 or not self.directories[2][0]:
-            return []
-        base = self.offset(self.directories[2][0])
-        if base is None:
-            return []
-        out = []
+        out, read, room = [], {}, MOST_BYTES
+        for name, where, size in self._places(kind):
+            if (where, size) not in read:
+                if size > room:
+                    continue
+                read[where, size], room = bytes(self.data[where:where + size]), room - size
+            out.append((name, read[where, size]))
+        return out
+
+    def resource_names(self, kind):
+        """Their names and numbers alone: the data can be hundreds of MB."""
+        return [name for name, _where, _size in self._places(kind)]
+
+    def _places(self, kind):
+        """[(name or number, file offset, size)] of the resources of one type."""
+        base = self.offset(self.directories[2][0]) if len(self.directories) > 2 and self.directories[2][0] else None
+        out, seen = [], 0
         try:
-            for number, at, is_folder in self._entries(base, base):
-                if number == kind and is_folder:
-                    for name, language, deeper in self._entries(base, at):
-                        leaf = next(iter(self._entries(base, language)), None) if deeper else (0, language, False)
-                        if leaf is None or leaf[2]:
-                            continue
-                        address, size = struct.unpack_from("<II", self.data, leaf[1])
-                        where = self.offset(address)
-                        if where is not None and where + size <= len(self.data):
-                            out.append((name, bytes(self.data[where:where + size])))
+            for number, at, is_folder in self._entries(base, base) if base is not None else ():
+                for name, language, deeper in self._entries(base, at) if number == kind and is_folder else ():
+                    seen += 1
+                    if seen > MOST_RESOURCES:
+                        return out
+                    leaf = next(iter(self._entries(base, language)), None) if deeper else (0, language, False)
+                    if leaf is None or leaf[2]:
+                        continue
+                    address, size = struct.unpack_from("<II", self.data, leaf[1])
+                    where = self.offset(address)
+                    if where is not None and where + size <= len(self.data):
+                        out.append((name, where, size))
         except struct.error:
             pass
         return out
@@ -122,7 +139,7 @@ class PE:
             name, target = struct.unpack_from("<II", self.data, at + 16 + 8 * i)
             if name & 0x80000000:
                 where = base + (name & 0x7FFFFFFF)
-                length = struct.unpack_from("<H", self.data, where)[0]
+                length = min(struct.unpack_from("<H", self.data, where)[0], LONGEST_NAME)
                 name = bytes(self.data[where + 2:where + 2 + 2 * length]).decode("utf-16-le", "replace")
             yield name, base + (target & 0x7FFFFFFF), bool(target & 0x80000000)
 
@@ -132,13 +149,14 @@ class PE:
         for _name, group in groups:
             if len(group) < 6:
                 continue
-            count, entries = struct.unpack_from("<H", group, 4)[0], []
+            count, entries, room = struct.unpack_from("<H", group, 4)[0], [], MOST_BYTES
             for i in range(min(count, MOST_IMAGES)):
                 if 6 + 14 * (i + 1) > len(group):
                     break
                 head, number = group[6 + 14 * i:6 + 14 * i + 8], struct.unpack_from("<H", group, 18 + 14 * i)[0]
-                if number in images:
+                if number in images and len(images[number]) <= room:
                     entries.append((head, images[number]))
+                    room -= len(images[number])
             if entries:
                 at, out = 6 + 16 * len(entries), struct.pack("<HHH", 0, 1, len(entries))
                 for head, image in entries:
@@ -151,6 +169,7 @@ class PE:
         """The version resource's texts, e.g. {"ProductName": "...", "FileVersion": "..."}."""
         out = {}
         for _name, data in self.resources(RT_VERSION):
+            data = data[:1 << 16]  # its length is a number of 16 bits
             try:
                 _version_block(data, 0, len(data), out)
             except struct.error:
@@ -167,6 +186,8 @@ def _version_block(data, at, end, out, depth=0):
     stop = at + 6
     while data[stop:stop + 2] not in (b"\0\0", b""):
         stop += 2
+        if stop - at > 2 * LONGEST_NAME:
+            raise struct.error("a name without an end")
     name = data[at + 6:stop].decode("utf-16-le", "replace")
     value = (stop + 2 + 3) & ~3
     if depth == 3:  # StringFileInfo > language > this text

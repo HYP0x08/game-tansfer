@@ -58,7 +58,7 @@ def bitmap(data):
 
 def ico_images(data):
     """{size: PNG file} for the images of an .ico file, for each size the one with the most colours."""
-    out, best = {}, {}
+    out, best, seen = {}, {}, set()
     if data[:4] != b"\0\0\1\0" or len(data) < 6:
         return out
     for i in range(min(struct.unpack_from("<H", data, 4)[0], MOST_IMAGES)):
@@ -66,6 +66,9 @@ def ico_images(data):
         if len(entry) < 16:
             break
         bits, size, at = struct.unpack_from("<HII", entry, 6)
+        if (size, at) in seen:  # a hundred entries for one large image would take minutes
+            continue
+        seen.add((size, at))
         image = data[at:at + size]
         try:
             if image[:8] == PNG:

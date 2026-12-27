@@ -2,6 +2,7 @@
 import struct
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -86,7 +87,7 @@ class WindowsProgramTests(unittest.TestCase):
         entry = struct.pack("<BBBBHHI", 16, 16, 0, 0, 1, 32, len(image))
         with mock.patch("gametransfer.icons.png_size", wraps=icons.png_size) as looked:
             found = icons.ico_images(head + (entry + struct.pack("<I", 80006)) * 5000 + image)
-        self.assertEqual((sorted(found), looked.call_count <= 100), ([16], True))
+        self.assertEqual((sorted(found), looked.call_count), ([16], 1))
         group = head + (entry + struct.pack("<H", 1)) * 5000
         program = pe.PE(self.write(fixtures.exe()))
         with program, mock.patch.object(program, "resources", {pe.RT_GROUP_ICON: [(1, group)],
@@ -97,6 +98,35 @@ class WindowsProgramTests(unittest.TestCase):
         whole = struct.pack("<HHH", 0, 1, 1) + struct.pack("<BBBBHHII", 16, 16, 0, 0, 1, 32, 99, 22) + fixtures.png(16)
         for length in range(30):
             self.assertIsNone(icons.from_file(self.write(whole[:length], "a.ico")), length)
+
+    def test_a_version_text_that_is_made_to_take_long(self):
+        """Names without an end: twice the size took four times as long, minutes for 64 KB."""
+        names = {f"Name{i}": "text " * 20 for i in range(200)}
+        with pe.PE(self.write(fixtures.exe(version=names))) as program:
+            self.assertEqual(program.version(), {name: text.strip() for name, text in names.items()})
+        started = time.monotonic()
+        block = struct.pack("<HHH", 0, 0, 0) + "V\0".encode("utf-16-le")
+        with pe.PE(self.write(fixtures.program({16: {1: block + b"\1\0" * 30000}}))) as program:
+            self.assertEqual(program.version(), {})
+        self.assertLess(time.monotonic() - started, 5)
+
+    def test_resources_that_name_the_same_data_again_and_again(self):
+        """100 KB, of which each type and each name leads to the same 60 KB: a million times, that is 60 GB."""
+        count, piece = 1000, 60_000
+        head, size = struct.pack("<IIHHHH", 0, 0, 0, 0, 0, count), 16 + 8 * count
+        section = head + struct.pack("<II", 3, 0x80000000 | size) * count + head + \
+            struct.pack("<II", 1, 2 * size) * count + struct.pack("<IIII", 0x2000 + 2 * size + 16, piece, 0, 0) + bytes(piece)
+        whole = bytearray(fixtures.exe(machine=0x14C, sections=[(".rsrc", section)]))
+        struct.pack_into("<II", whole, 200, 0x2000, len(section))
+        with pe.PE(self.write(bytes(whole))) as program, mock.patch.object(pe, "MOST_BYTES", 100_000):
+            found = program.resources(3)
+            self.assertEqual((len(found), len({id(data) for _name, data in found})), (pe.MOST_RESOURCES, 1))
+            self.assertEqual(program.resource_names(3), [1] * pe.MOST_RESOURCES)
+        many = {number: bytes([number]) * 40_000 for number in range(1, 6)}  # different ones: until it is too much
+        with pe.PE(self.write(fixtures.program({3: many}))) as program:
+            self.assertEqual(dict(program.resources(3)), many)
+            with mock.patch.object(pe, "MOST_BYTES", 100_000):
+                self.assertEqual([number for number, _data in program.resources(3)], [1, 2])
 
     def test_a_dll_name_without_an_end(self):
         """What follows it, up to the end of the file, isn't part of the name."""
