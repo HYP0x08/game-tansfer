@@ -307,14 +307,7 @@ struct SavesRow: View {
         } buttons: {
             if model.isChangingSaves { ProgressView().controlSize(.small) }
             Button("Choose Folder…", action: model.chooseSavesFolder).disabled(model.isChangingSaves)
-            Menu {
-                Button("Open Folder", action: model.openSavesFolder)
-                Button("Import Saves…", action: model.importSaves)
-                if saves.custom {
-                    Divider()
-                    Button("Use the Normal Place") { model.changeSaves(.useDefault) }
-                }
-            } label: {
+            Menu { SavesMenu(model: model, saves: saves) } label: {
                 Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More about the saves"))
             }
             .menuStyle(.borderlessButton)
@@ -341,6 +334,21 @@ struct SavesRow: View {
         case (true, 0): return Text("The folder you chose. There are no saves yet.")
         case (true, 1): return Text("The folder you chose. 1 file is there.")
         case (true, let files): return Text("The folder you chose. \(files) files are there.")
+        }
+    }
+}
+
+/// What else can be done with the saves.
+struct SavesMenu: View {
+    @ObservedObject var model: AppModel
+    let saves: SavesInfo
+
+    var body: some View {
+        Button("Open Folder", action: model.openSavesFolder).disabled(!saves.reachable)
+        Button("Import Saves…", action: model.importSaves)
+        if saves.custom {
+            Divider()
+            Button("Use the Normal Place") { model.changeSaves(.useDefault) }
         }
     }
 }

@@ -6,8 +6,9 @@ struct SavesInfo: Sendable, Equatable {
     var folder: String  // where the engine looks; may start with "~/"
     var location: String  // where the files really are
     var custom: Bool  // the user chose the place
+    var reachable: Bool  // false: the folder is gone, for example because its disk isn't connected
     var files: Int
-    var problem: String?  // why the saves can't be used now, in the converter's words: their disk isn't connected
+    var problem: String?  // why the saves can't be used now, in the converter's words
     var message: String?  // what a change did, in the converter's words
     var otherSaves: String?  // a folder with saves that differ from the present ones and could be used instead
 
@@ -18,6 +19,7 @@ struct SavesInfo: Sendable, Equatable {
         self.folder = folder
         location = json["location"].string ?? folder
         custom = json["custom"].bool ?? false
+        reachable = json["reachable"].bool ?? true
         files = json["files"].int ?? 0
         (problem, message, otherSaves) = (text("problem"), text("message"), text("other_saves"))
     }

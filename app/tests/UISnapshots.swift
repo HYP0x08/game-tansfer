@@ -333,6 +333,15 @@ enum UISnapshots {
         check("ui-saves-normal", model.saves?.custom == false && model.saves?.files == 3 && model.saves?.message == nil,
               model.saves?.location ?? "none")
 
+        let place = model.saves!.location.fileURL
+        check("ui-saves-folder-not-yet", opened(model, model.openSavesFolder).isEmpty
+                  && model.savesMessage?.contains("when it saves for the first time") == true, model.savesMessage ?? "nothing said")
+        try? FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        let shown = opened(model, model.openSavesFolder)
+        check("ui-saves-folder", shown == [place.path], "\(shown)")
+        try? FileManager.default.removeItem(at: place)
+        choose(model, game, "ready")
+
         // Before converting.
         model.changeSaves(.move(to: folder("My Saves")))
         let busy = model.isChangingSaves && !model.canConvert && !model.canPlay
@@ -378,6 +387,13 @@ enum UISnapshots {
         settle(model)
         check("ui-saves-unreachable", model.saves?.problem?.contains("Connect that disk") == true, model.saves?.problem ?? "no problem")
         render(SetupView(model: model), "2-setup-saves-unreachable", height: 660)
+        model.openSavesFolder()
+        check("ui-saves-unreachable-once", model.savesMessage == nil, "nothing else is said about the folder: \(model.savesMessage ?? "nothing")")
+        if #available(macOS 14.4, *) {
+            let menu = Choices(SavesMenu(model: model, saves: model.saves!))
+            check("ui-saves-unreachable-menu", menu.titles == ["Open Folder", "Import Saves…", "Use the Normal Place"]
+                      && menu.enabled == ["Import Saves…", "Use the Normal Place"], "can be chosen: \(menu.enabled.joined(separator: ", "))")
+        }
         forgetSaves()
     }
 
@@ -623,7 +639,7 @@ enum UISnapshots {
                   && model.canConvert && model.preflight?.requirements.isEmpty == false,
               "\(model.title) · \(model.preflight?.game.engine ?? "\(model.preflightState)"), Play Now: \(model.offersPlay)")
         check("real-saves", model.saves?.location == normal && model.saves?.custom == false && model.saves?.files == 0
-                  && model.saves?.problem == nil, "\(model.saves.map { "\($0)" } ?? "none")")
+                  && model.saves?.problem == nil && model.saves?.reachable == true, "\(model.saves.map { "\($0)" } ?? "none")")
 
         let save = URL(fileURLWithPath: "\(normal)/file1.rpgsave"), chosen = URL(fileURLWithPath: "\(work)/My Saves")
         try? FileManager.default.createDirectory(at: save.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -660,7 +676,7 @@ enum UISnapshots {
         try? FileManager.default.moveItem(at: chosen, to: URL(fileURLWithPath: "\(work)/Unplugged"))
         model.recheck()
         settle(model)
-        check("real-saves-unreachable", model.saves?.problem != nil, model.saves?.problem ?? "no problem")
+        check("real-saves-unreachable", model.saves?.problem != nil && model.saves?.reachable == false, model.saves?.problem ?? "no problem")
         try? FileManager.default.moveItem(at: URL(fileURLWithPath: "\(work)/Unplugged"), to: chosen)
         change(.useDefault)
 
@@ -781,6 +797,17 @@ enum UISnapshots {
         settle(model)
     }
 
+    /// The paths that `body` would open, or show in Finder.
+    @MainActor static func opened(_ model: AppModel, _ body: () -> Void) -> [String] {
+        let forbidden = (model.open, model.showFile)
+        var paths: [String] = []
+        model.open = { paths.append($0.path) }
+        model.showFile = { paths.append("in Finder: \($0.path)") }
+        body()
+        (model.open, model.showFile) = forbidden
+        return paths
+    }
+
     /// The arguments of every call of one of the stub's commands so far.
     static func calls(_ module: String) -> [[String]] { notes(module).map { $0["argv"] as? [String] ?? [] } }
     static func processes(_ module: String) -> [pid_t] { notes(module).compactMap { ($0["pid"] as? Int).map(pid_t.init) } }
@@ -886,15 +913,16 @@ enum UISnapshots {
     }
 }
 
-/// A Picker the way macOS puts it into a menu: to read its items and to click them without a window.
+/// A Picker, or some buttons, the way macOS puts them into a menu: to read and to click the items without a window.
 @available(macOS 14.4, *)
 @MainActor struct Choices<Content: View> {
     private let menu: NSHostingMenu<Content>
 
-    init(_ picker: Content) { menu = NSHostingMenu(rootView: picker) }
+    init(_ content: Content) { menu = NSHostingMenu(rootView: content) }
 
     var name: String? { menu.items.first?.title }
     var titles: [String] { items.map(\.title) }
+    var enabled: [String] { items.filter(\.isEnabled).map(\.title) }
     var chosen: [String] { items.filter { $0.state == .on }.map(\.title) }
 
     func click(_ title: String) {  // performActionForItem does nothing unless an app is running
@@ -905,6 +933,6 @@ enum UISnapshots {
 
     private var items: [NSMenuItem] {
         menu.update()
-        return menu.items.first?.submenu?.items.filter { !$0.isSeparatorItem } ?? []
+        return (menu.items.first?.submenu ?? menu).items.filter { !$0.isSeparatorItem }
     }
 }

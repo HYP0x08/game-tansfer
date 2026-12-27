@@ -312,7 +312,8 @@ final class AppModel: ObservableObject {
     }
 
     func openSavesFolder() {
-        guard let folder = saves?.location.fileURL else { return }
+        guard let saves, saves.reachable else { return }
+        let folder = saves.location.fileURL
         if FileManager.default.fileExists(atPath: folder.path) {
             open(folder)
         } else {

@@ -71,6 +71,8 @@ folder and repeats no rule of `saves.py`: an earlier version only planned a chan
 `--saves` later, which needed both, and a plan that was forgotten too late undid a later move.
 
 - `problem` (the disk isn't connected, ...) stands in place of the number of files.
+- `reachable: false` switches **Open Folder** off: there is nothing to open, and the game won't make the folder either.
+  With any other `problem` it stays on, because Finder may open what this app isn't allowed to read.
 - `other_saves` adds the button **Use the Other Saves Instead**. Its answer names the ones that gave way, so the same
   button leads back.
 
