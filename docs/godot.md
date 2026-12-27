@@ -132,7 +132,8 @@ pack, the program is called `Godot` instead. (A file with that name is the game'
 **More than one game** in a folder is an error that names the packs: different titles, but also two programs whose packs
 have the same title and different content (an old and a new version, the demo). One pack for two kinds of processors
 (`Game.x86_32.exe`, `Game.x86_64.exe`) is one game. A pack without a program, beside one that has its game, is an add-on
-and no second game, whatever its title is: Godot's exporter writes a project into such a pack, too.
+and no second game, whatever its title is. (An add-on that was made as a project of its own probably always has one; no
+real export was looked at.)
 
 ## Saves
 
@@ -152,7 +153,8 @@ and no second game, whatever its title is: Godot's exporter writes a project int
   we don't support).
 
 A game can also save beside its program (`OS.get_executable_path()`). On a Mac that is inside the signed app. We can't
-see that beforehand.
+see that beforehand; a folder `save` or `saves` beside the program gets a warning. Played without converting, such a game
+keeps its saves ("Playing without converting", below). They don't get into an app that is made later.
 
 ## The test start
 
@@ -190,9 +192,26 @@ The marker for the scene takes either name. A project can turn messages off: `ap
 
 ## Playing without converting
 
-`run()` makes a small app in the temporary folder whose `<program>.pck` is a **link to the original pack or .exe**.
-Every version from 3.0 to 4.8 also looks for a pack at the end of the file it is given. Only an .exe with a signature
-behind the pack has to be copied (the `pck` section is looked up in the running program only).
+`run()` makes an app in the temporary folder whose `<program>.pck` is a **clone of the original pack or .exe**. Every
+version from 3.0 to 4.8 also looks for a pack at the end of the file it is given. Only from an .exe with a signature
+behind the pack it has to be taken out (the `pck` section is looked up in the running program only).
+
+**Clones and no links**, of the pack and of everything beside it: a game can write to what lies beside its program, and
+through a link it changed and deleted the user's files. Clones are instant and take no space on the same disk; a game on
+another disk is really copied, which takes a while and needs the space.
+
+What the game writes there would be gone with the temporary app. `beside.py` looks at sizes and times before and after
+the game, in `MacOS` (which is also the working folder at the start) and in `Resources`:
+
+- What is new or changed goes to `~/Library/Application Support/Game Transfer/Beside the program/<title>` (the title as
+  for a save folder, without the version). Each file gets there in one step, and only those that this start has changed:
+  the game can be open twice. What it has deleted is noted in `.game-transfer-deleted`.
+- The next start puts it back and leaves out what was deleted (an empty folder stays). These files win over the game's
+  own, also over those of a newer version of the game. Whoever deletes that folder starts afresh.
+- One warning names the files and the folder. A game that writes nothing there has no such folder and no warning.
+- A cancel stops the game and then does the same. After a crash of Game Transfer itself or a power cut the changes are
+  lost.
+- A new pack that the game writes for itself under the name of the app's own isn't kept.
 
 ## What gets lost, and what can't be converted
 

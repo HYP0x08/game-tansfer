@@ -63,7 +63,8 @@ with their links. `report.json` itself is always English. It has `result`,
 Plays the Windows game with the Mac runtime, without making an app. Option `--saves <folder>`. Same `stage` and
 `warning` events while the runtime is prepared, then `{"event": "playing", "pid": N}`, and when the game has ended
 `{"event": "done", "result": "played|unsupported|failed", "headline", "message"}`. SIGINT, SIGTERM or SIGHUP closes the
-game (`played`); before `playing` it is a cancel (`failed`). The saves are the same ones the converted app uses.
+game (`played`); before `playing` it is a cancel (`failed`). One more `warning` can come after the game, right before
+`done`: where files are kept that the game has written beside its program. The saves are the same ones the converted app uses.
 
 ## saves `<converted .app or game> --json`
 

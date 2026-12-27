@@ -43,7 +43,7 @@ A backend is a module in `converter/gametransfer/engines/`, listed in `engines/_
 | `build(game, runtime, app, ctx)` | Fill `app` (an `AppBuilder`, below). Not signed yet, not at its final place. |
 | `saves(game) -> SaveSpec` | The one folder with the Mac app's saves. None when the game doesn't say where it is (Unity only). |
 | `boot(game) -> BootSpec` | How the protected test start knows that the game runs. |
-| `run(game, runtime, saves_folder, work) -> RunSpec` | Optional: play the Windows game as it is. `work` is an empty temporary folder. |
+| `run(game, runtime, saves_folder, work) -> RunSpec` | Optional: play the Windows game as it is. `work` is an empty temporary folder. The game must not be able to write to the user's files: give it clones, not links. `RunSpec.after` is called once the game has ended, also after a cancel, and may return a warning (Godot: [godot.md](godot.md), "Playing without converting"). |
 | `PACKAGES`, `install_package(kind, path)` | Optional: the kinds of files that the user can add by hand (`Need.action.kind`), and what is done with one. |
 
 Things that are easy to miss:

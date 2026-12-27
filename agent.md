@@ -50,6 +50,9 @@ things work is in `docs/`.
 - **The template's program changes its name, too**: 4.8 has one program per processor instead of a universal one.
 - **The first start with Forward+ or Mobile takes 16 to 54 seconds**: macOS translates the graphics programs, once per
   app. That isn't a hang. `boot()` waits up to 180 s for these renderers.
+- **A link to the user's file is no protection: a game writes through it.** Games that keep settings or levels beside
+  their program changed the user's own folder when they were played without converting. Give them clones, and keep what
+  they have written, or their progress is gone with the temporary app.
 - **`--headless` needs neither the screen nor the sound system** in all versions from 4.0 on, so games can be
   test-started without disturbing anyone. Godot 3's Mac programs can't do that.
 

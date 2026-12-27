@@ -232,6 +232,7 @@ class RunSpec:
     argv: List[str]
     env: Dict[str, str] = field(default_factory=dict)
     cwd: Optional[str] = None
+    after: Any = None  # a function that is called once the game has ended. It returns a text for the user, or None
 
 
 def plain_text(text):

@@ -50,7 +50,7 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
     def keep(data):
         last.extend(data)
         del last[:-20000]
-    output, work = boot.Output(keep), None
+    output, work, after = boot.Output(keep), None, None
     try:
         with cancel.later():
             work = Path(tempfile.mkdtemp(prefix="game-transfer-run-"))
@@ -77,6 +77,7 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
         inner = work / "run"
         inner.mkdir()
         how = backend.run(game, runtime, folder, inner)
+        after = how.after and atexit.register(how.after)  # as above
         with saves.playing(spec.folder):
             output.start([str(a) for a in how.argv], env={**os.environ, **how.env}, cwd=str(how.cwd or inner))
             started = time.monotonic()
@@ -94,8 +95,13 @@ def play(path, saves_to=None, config=None, emit=None, log=None, limit=None):
     finally:
         with cancel.later():
             output.stop()
+            atexit.unregister(after)
+            said = after and after()
             if work:
                 shutil.rmtree(work, ignore_errors=True)  # links to the game are removed, never followed
+            if said:
+                emit({"event": "warning", "message": said})
+                log(translate(said))
 
 
 def _save_folder(spec):

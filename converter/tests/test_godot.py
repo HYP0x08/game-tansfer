@@ -114,7 +114,8 @@ class Files(unittest.TestCase):
     def setUp(self):
         self.temp = Path(os.path.realpath(tempfile.mkdtemp()))
         self.addCleanup(shutil.rmtree, self.temp, ignore_errors=True)
-        cache = mock.patch.dict(os.environ, {"GAMETRANSFER_DATA_DIR": str(self.temp / "data")})
+        cache = mock.patch.dict(os.environ, {"GAMETRANSFER_DATA_DIR": str(self.temp / "data"),
+                                             "HOME": str(self.temp / "home")})
         cache.start()
         self.addCleanup(cache.stop)
 
@@ -690,7 +691,9 @@ class BuildTests(Files):
         work = self.temp / "work"
         work.mkdir()
         how = godot.run(self.identify(exe), self.runtime, self.temp / "saves", work)
-        self.assertEqual(os.path.realpath(Path(how.argv[0]).with_name("more.pck")), str(self.temp / "g/more.pck"))
+        self.assertEqual(Path(how.argv[0]).with_name("more.pck").read_bytes(), more)
+        for path in work.rglob("*"):  # a game may write there, and the user's files must not change
+            self.assertFalse(path.is_symlink() and work not in path.resolve().parents, path)
 
     def test_everything_else_in_the_game_s_folder(self):
         """A game can read what lies beside its program: OS.get_executable_path()."""
@@ -836,6 +839,14 @@ class BuildTests(Files):
         self.assertRegex(chinese, "^游戏旁边的其他文件不会放进 App：Read me. First.dat, voices。.*“New Game Project”.*。$")
         self.assertNotIn("the game", chinese)
 
+    def test_saves_beside_the_program(self):
+        for name, warned in (("saves/1.sav", 1), ("Save/1.sav", 1), ("save", 0), ("saved/1.sav", 0)):
+            for folder in ("Hero", "Stuff", "Downloads"):
+                self.file(f"{name}/{folder}/{name}", b"")
+                found = self.identify(self.file(f"{name}/{folder}/Hero.exe", embedded(game())))
+                said = [need.status for need in godot.needs(found, {}) if "keeps its saves there" in need.summary]
+                self.assertEqual(said, ["warning"] * warned if folder != "Downloads" else [], (folder, name))
+
     def test_what_is_opened_beside_the_game(self):
         """Not every film on the Desktop: macOS would fetch those that are only in iCloud."""
         hero = self.file("Stuff/Hero.exe", embedded(game()))
@@ -923,9 +934,9 @@ class BuildTests(Files):
             how = godot.run(found, self.runtime, self.temp / "saves", work)
             self.assertEqual(subprocess.run(how.argv, capture_output=True).stdout, b"engine\n")
             data = Path(how.argv[0]).parents[1] / "Resources/a.pck"
-            self.assertEqual(os.path.realpath(data) == str(exe), not signature)  # a link, where the engine can use it
-            with Pack(data) as linked:
-                self.assertEqual(linked.damaged(), [])
+            self.assertFalse(data.is_symlink())  # a game that writes to its own pack doesn't change the user's
+            with Pack(data) as copy:  # the whole .exe, where the engine can use it
+                self.assertEqual((copy.damaged(), copy.embedded), ([], not signature))
 
 
 # ---- a real game ----------------------------------------------------------------------------------------------------

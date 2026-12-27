@@ -17,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 from .. import macapp, macho
+from ..beside import Beside
 from ..detect import generic, some
 from ..godot_pck import FILE_ENCRYPTED, NewerPack, NoPack, Pack, PackError
 from ..model import (Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError, TransferError,
@@ -46,6 +47,7 @@ SHARED = {"desktop", "documents", "downloads", "public", "shared", "桌面", "�
 # What isn't data of the game: programs for any system and their libraries, and texts for people
 PROGRAMS = {".exe", ".dll", ".pdb", ".lnk", ".url", ".bat", ".cmd", ".app", ".dmg", ".sh", ".so", ".x86", ".x86_32",
             ".x86_64", ".arm64", ".apk"}
+SAVES = {"save", "saves"}
 ABOUT = re.compile(r"(read[ _-]?me|licen[cs]es?|copying|credits|change[ _-]?log|说明|desktop\.ini|thumbs\.db|__macosx)"
                    r"[^.]*(\.\w+)?", re.I)
 MOST_BESIDE = 40  # files and folders. A folder that isn't named like the game and has more isn't one game's alone
@@ -409,6 +411,13 @@ def needs(game, config):
                         "nothing to do with it. If the game needs them, make a new folder called "
                         f"“{facts['own_name']}”, put only the game and these files into it, and choose that folder.",
                         files=facts["left_out"]))
+    kept = next((name for name in facts["around"] + facts["left_out"] if name.lower() in SAVES
+                 and (game.folder / name).is_dir()), None)
+    if kept:
+        out.append(Need("saves-beside", "Saves", "package", "warning",
+                        f"There is a folder called {kept} next to the game. If the game keeps its saves there, the Mac app "
+                        "can't keep them: what is in an app must not change. Play the game without converting it then, and "
+                        "its saves stay."))
     if facts["unreadable"]:
         out.append(Need("unreadable", "Other files", "package", "warning",
                         f"Files next to the game that can't be read aren't put into the app: "
@@ -512,7 +521,7 @@ def _unpack(archive, folder, origin, cpu, ctx):
 
 # ---- the app --------------------------------------------------------------------------------------------------------
 def build(game, runtime, app, ctx):
-    pack = _assemble(game, runtime, app, app.copy)
+    pack = _assemble(game, runtime, app)
     ctx.stage("Copying the game's files", 0.1)
     with Pack(game.facts["pack"]) as source:
         if source.embedded:
@@ -531,9 +540,9 @@ def build(game, runtime, app, ctx):
         ctx.log("Files that don't fit their checksum: " + ", ".join(bad[:50]))
 
 
-def _assemble(game, runtime, app, put):
+def _assemble(game, runtime, app):
     """Everything in the app but the pack. Returns where that has to be: the engine looks for a file named like its
-    program, without the last extension. So the program's name has no dots. put(file, place in the app)"""
+    program, without the last extension. So the program's name has no dots."""
     facts = game.facts
     # A plain name (macapp.py), and not the usual "Game": the game may have another pack that is called Game.pck. A
     # folder or a pack beside the game keeps its name, so the program and its pack may not be called like one.
@@ -547,7 +556,7 @@ def _assemble(game, runtime, app, put):
         if name.lower() != app.executable.lower():  # a file: the game's program for Linux
             # The game looks for them beside its program (some versions in Resources). They are only links there:
             # codesign keeps the signature of a data file in MacOS in extended attributes, where it is easily lost.
-            put(game.folder / name, f"Resources/{name}")
+            app.copy(game.folder / name, f"Resources/{name}")
             (app.macos / name).symlink_to(f"../Resources/{name}")
     app.info["NSHighResolutionCapable"] = facts["every_pixel"]
     if facts["microphone"]:
@@ -624,14 +633,15 @@ def _picture_spec(facts, minor):
 
 # ---- playing without converting -------------------------------------------------------------------------------------
 def run(game, runtime, saves_folder, work):
-    """An app in the temporary folder that has a link to the pack, or to the .exe with the pack in it, instead of a
-    copy. The engine finds a pack at the end of any file."""
+    """An app in the temporary folder with clones of the pack, or of the .exe with the pack in it, and of what lies beside
+    it. The engine finds a pack at the end of any file. No links: a game may write to what is beside its program."""
     app = macapp.AppBuilder(work / f"{game.app_name}.app", game.app_name, game.title, macapp.identifier(ID, game.title))
-    pack = _assemble(game, runtime, app, lambda file, place: (app.contents / place).symlink_to(file))
+    pack = _assemble(game, runtime, app)
     if game.facts["linkable"]:
-        pack.symlink_to(game.facts["pack"])
+        app.copy(game.facts["pack"], pack)
     else:
         with Pack(game.facts["pack"]) as source:
             source.write(pack)
     app.finish()
-    return RunSpec([str(macapp.program(app.path))])
+    beside = Beside(app, game, [pack.name, app.executable, "AppIcon.icns"])
+    return RunSpec([str(macapp.program(app.path))], cwd=str(app.macos), after=beside.keep)
