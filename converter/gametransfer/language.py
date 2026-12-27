@@ -27,9 +27,11 @@ _names = set()  # what remember() was given
 
 def remember(*values):
     """Names and paths that messages can have in them. With "Dr. X" or "~/3. Saves" it can't be seen in a text where a
-    sentence ends, so translate() has to know such names."""
+    sentence ends, and with "Quest (Demo)" not where the message's own parentheses begin. So translate() has to know
+    such names."""
     for value in values:
-        _names.update(part for part in str(value or "").split("/") if re.search(r"\w.*[.!?](\s|$)", part))  # not "."
+        _names.update(part for part in str(value or "").split("/")
+                      if re.search(r"\w.*([.!?](\s|$)|\()|\(.*\w", part))  # not ".": every text has it
 
 
 def current():

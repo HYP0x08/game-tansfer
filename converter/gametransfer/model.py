@@ -30,8 +30,9 @@ class ToolError(TransferError):
 
 
 def reason(exc):
-    """What went wrong, for people: "Permission denied", not "[Errno 13] Permission denied: '/x/y'"."""
-    return re.sub(r"^\[Errno \d+\] (.*?)(: '.*)?$", r"\1", str(exc), flags=re.DOTALL)
+    """What went wrong, for people: "Permission denied", not "[Errno 13] Permission denied: '/x/y'". (Python writes a
+    name with an apostrophe in double quotes.)"""
+    return re.sub(r"^\[Errno \d+\] (.*?)(: ['\"].*)?$", r"\1", str(exc), flags=re.DOTALL)
 
 
 def not_allowed(where):

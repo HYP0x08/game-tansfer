@@ -564,6 +564,10 @@ echo "engine ready"; echo "title shown"; exec sleep 30
                           ("[Errno 5] Input/output error", "Input/output error"),
                           (ValueError("The file [Errno 5] is: 'x'"), "The file [Errno 5] is: 'x'")):
             self.assertEqual(reason(exc), said)
+        # Python writes a name with an apostrophe in other quotes, and two names when something is moved
+        for names in (("/Tom's Disk/x",), ("/Tom's Disk/x", None, "/Tom's Disk/y"), ("/a", None, "/Tom's Disk/y")):
+            exc = PermissionError(13, "Permission denied", *names)
+            self.assertEqual([reason(exc), reason(str(exc))], ["Permission denied"] * 2)
 
     def test_nobody_listens_when_everything_is_in_place(self):
         """Then the report must not say that it failed."""

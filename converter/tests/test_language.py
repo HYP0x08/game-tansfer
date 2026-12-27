@@ -151,6 +151,16 @@ class LanguageTests(unittest.TestCase):
             language.remember(".", "../x", "a/./b", None, "?")  # these are no names: every text has them
             self.assertEqual(zh(text.format("/a", "/b")), whole.format("/a", "/b"))
 
+    def test_names_with_parentheses(self):
+        """As every kept copy of saves has them. The sentence around the name has some, too."""
+        for text, whole in (("The game's save folder is {} (1 save file, last saved 2026-01-02 03:04).",
+                             "游戏的存档文件夹是 {}（1 个存档文件，最后一次存档是 2026-01-02 03:04）。"),
+                            ("Kept: {} (2 save files, last saved -).", "保留的副本：{}（2 个存档文件，最后一次存档是 -）。")):
+            for name in ("/x/Quest (Demo)", "/x/Quest (Demo) (kept 2026-01-02 03.04.05)", "/x (1)/星空（体验版） (2)/y"):
+                with mock.patch.object(language, "_names", set()):
+                    language.remember(name)
+                    self.assertEqual(language.translate(text.format(name), "zh-Hans"), whole.format(name))
+
     def test_what_a_game_wrote_is_no_message(self):
         """Many lines take long to compare with every text."""
         started = time.monotonic()
