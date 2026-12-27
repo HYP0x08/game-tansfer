@@ -304,6 +304,10 @@ class RecognisingTests(Case):
                 detect.identify(top)
             self.assertEqual(self.told(top / "nw.exe"), text)
             self.assertEqual(detect.identify(top / two)[0].problems, [])
+        for number in range(6):  # not all of them are named
+            put(top / f"part {number}", {"package.json": {"main": "www/index.html"}, "www/index.html": "",
+                                         "www/js/rpg_core.js": ""})
+        self.assertRegex(self.told(top / "nw.exe"), "game: package, package 2, part 0, .*, part 2 and 3 more. Choose")
 
     def test_other_nwjs_games_that_cant_be_converted(self):
         for name, files in (("page", {"package.json": {"main": "http://example.com"}}), ("only the engine", {})):
