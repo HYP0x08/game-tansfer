@@ -72,6 +72,8 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   summary said so. The script now checks the finished program.
 - **One line of Ruby 1.8 (`when 1:`) stops the whole game** in today's Ruby. Only scripts that don't compile are
   changed, and only in memory.
+- **No `prepend` on anything that a game's script can extend.** Games use `alias`, which leads back to itself after a
+  `prepend` ("stack level too deep"). Nearly all extend `Graphics.update`, so good games failed the test start.
 
 ## RPG Maker 2000 and 2003
 

@@ -612,8 +612,9 @@ end
 '''
 # The files of the game that the checks below are made in, besides its scripts
 FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.txt": b"ready", "System/k.txt": b"keep",
-         "System/note.txt": b"note", "System/a.rb": b"$loaded = ['a']", "System/b.rb": b"$loaded << 'b'",
-         "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old", "Data/Test.rvdata2": dump(5)}
+         "System/note.txt": b"note", "System/cut.txt": b"cut it", "System/a.rb": b"$loaded = ['a']",
+         "System/b.rb": b"$loaded << 'b'", "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old",
+         "Data/Test.rvdata2": dump(5)}
 CHECK = r'''
 def check(name)
   result = begin
@@ -657,6 +658,10 @@ check("changing the game's file") do
   File.read("Texts/r.txt") == "Jeady" && OURS["Texts/r.txt"] == "ready"
 end
 check("changing it at a position") { File.binwrite("System/k.txt", "XX", 1); File.read("System/k.txt") == "kXXp" }
+check("cutting it") do
+  File.truncate("System/cut.txt", 3)
+  File.read("System/cut.txt") == "cut" && OURS["System/cut.txt"] == "cut it"
+end
 check("a number as mode") do
   File.open("n.txt", File::WRONLY | File::CREAT | File::TRUNC) { |f| f.write("n") }
   File.open("n.txt", File::RDONLY) { |f| f.read } == "n" && SAVED["n.txt"]
@@ -669,7 +674,8 @@ check("write") { File.write("Texts/w.txt", "w") == 1 && IO.binwrite("w2.txt", "w
 check("what is there") do
   %w[Texts/hello.txt Game.ini n.txt].all? { |n| File.exist?(n) && FileTest.exist?(n) } && !File.exist?("nope") &&
     File.directory?("Graphics") && Dir.exist?("Graphics") && File.size("Game.ini") > 5 && File.size?("nope").nil? &&
-    File.mtime("Game.ini").is_a?(Time) && File.writable?("Game.ini") && !File.writable?("nope")
+    File.mtime("Game.ini").is_a?(Time) && File.writable?("Game.ini") && !File.writable?("nope") &&
+    File.exists?("Game.ini") && File.readable?("Game.ini") && !File.zero?("Game.ini") && File.stat("Game.ini").size > 5
 end
 check("a missing file") do
   begin
@@ -688,7 +694,8 @@ check("glob in other ways") do
 end
 check("entries of both places") do
   Dir.entries("Texts").sort == %w[. .. hello.txt log.txt r.txt w.txt] && Dir.children("Texts").size == 4 &&
-    Dir.foreach("Texts").to_a.size == 6 && Dir.open("Graphics") { |d| d.children } == ["Pictures"]
+    Dir.foreach("Texts").to_a.size == 6 && Dir.each_child("Texts").to_a.size == 4 &&
+    Dir.open("Graphics") { |d| d.children } == ["Pictures"] && Dir.new("Graphics").entries.size == 3
 end
 check("entries of a missing folder") { fails(Errno::ENOENT) { Dir.entries("nope") } }
 check("mkdir, rmdir") do
@@ -701,7 +708,9 @@ check("a folder in the game's folder") do
   Dir.mkdir("Graphics/New")
   SAVED["Graphics/New"] && !System::FOUND.call(GAME + "/Graphics/New")
 end
-check("deleting") { File.delete("n.txt") == 1 && !File.exist?("n.txt") && fails(Errno::ENOENT) { File.delete("n.txt") } }
+check("deleting") do
+  File.delete("n.txt") == 1 && !File.exist?("n.txt") && fails(Errno::ENOENT) { File.unlink("n.txt") }
+end
 check("deleting the game's file") do
   File.delete("Texts/hello.txt")
   !File.exist?("Texts/hello.txt") && !Dir.entries("Texts").include?("hello.txt") && Dir.glob("Texts/h*").empty? &&
@@ -821,6 +830,64 @@ check("a part of a text") do
   WIDE.call([65001, 0, "abc", 2, wide = "\0" * 4, 2]) == 2 && wide.b == "a\0b\0".b && WIDE.call([0, 0, 0, -1, nil, 0]) == 0
 end
 '''
+# A game that extends every function that our scripts have changed: with alias, as two of its scripts would, with a
+# module in front, and with one that it includes, whose functions stay behind the old ones.
+EXTENDED = r'''
+NAMES, USED = [], {}
+FILE = %w[exist? exists? file? directory? readable? writable? size size? zero? mtime stat]
+ANY = %w[read binread readlines foreach write binwrite copy_stream]
+{ File => %w[initialize], File.singleton_class => FILE + ANY + %w[open new delete unlink rename truncate],
+  FileTest.singleton_class => FILE, IO.singleton_class => ANY, Bitmap => %w[initialize], Dir => %w[initialize],
+  Dir.singleton_class => %w[open new glob [] entries children foreach each_child exist? empty? mkdir chdir rmdir],
+  ENV.singleton_class => %w[[] fetch], Kernel => %w[load_data save_data load require] }.each do |place, names|
+  names = names.select { |name| place.method_defined?(name) || place.private_method_defined?(name) }
+  NAMES.concat(names)
+  names.product(%w[one another]) do |name, script|
+    before = "#{script}_#{name}"
+    place.send(:alias_method, before, name)
+    place.send(:define_method, name) { |*args, &block| USED[name] = true; __send__(before, *args, &block) }
+  end
+  place.send(:prepend, Module.new do
+    names.each do |name|
+      define_method(name) do |*args, **options, &block|
+        options.empty? ? super(*args, &block) : super(*args, **options, &block)
+      end
+    end
+  end)
+  place.send(:include, Module.new { names.each { |name| define_method(name) { |*| raise "#{name}: never" } } })
+end
+'''
+# The screen as rpgmaker_rgss_test.rb needs it, and a game that extends Graphics.update as very many do
+SCREEN = r'''
+$stderr = $stdout
+Colour = Struct.new(:red, :green, :blue)
+class Screen
+  def width; 640 end
+  def height; 480 end
+  def get_pixel(x, y) Colour.new(x, y, 0) end
+  def to_file(name) File.binwrite(name, "a picture") end
+  def dispose; end
+end
+module Graphics
+  class << self
+    attr_accessor :frames
+    def update; self.frames = frames.to_i + 1 end
+    def snap_to_bitmap; Screen.new end
+  end
+end
+'''
+ITS_OWN_UPDATE = r'''
+class << Graphics
+  alias mouse_update update
+  def update; mouse_update; $calls = $calls.to_i + 1 end
+end
+class << Graphics
+  alias full_screen_update update
+  def update; full_screen_update; $calls += 1 end
+end
+3.times { Graphics.update }
+puts "#{Graphics.frames} frames, #{$calls} calls"
+'''
 OLD_RUBY = r'''
 def script(code) [1, "name", "", code] end
 $RGSS_SCRIPTS = [script("case 1\nwhen 1: 'one'\nwhen 2..4 : 'few'\nend\nif x.y(:a): z = {:b => 'c: d'} end"),
@@ -864,6 +931,18 @@ class ScriptTests(Games):
         lines = self.play(CHECKS)
         self.assertEqual(len(lines), CHECKS.count("\ncheck("))  # they all ran
         self.assertEqual([line for line in lines if not line.startswith("ok")], [])
+
+    def test_games_that_extend_the_same_functions(self):
+        lines = self.play(EXTENDED + CHECKS + 'puts "not used: #{NAMES.uniq - USED.keys}"')
+        self.assertEqual([line for line in lines if not line.startswith("ok")], ["not used: []"])
+
+    def test_a_test_start_of_a_game_that_extends_update(self):
+        (self.temp / "game.rb").write_text(ITS_OWN_UPDATE)
+        for test in ("", "1"):
+            lines = self.ruby(self.temp, SCREEN, self.part("test"), self.temp / "game.rb",
+                              **({"GAME_TRANSFER_TEST": test} if test else {}))
+            self.assertEqual(lines, ["[game-transfer] first frame", "[game-transfer] running"] * len(test) + [
+                "3 frames, 6 calls"])
 
     def test_save_folder_that_is_a_link(self):
         place = self.home / "Library/Application Support/Game Transfer/Saves/T"
@@ -913,6 +992,11 @@ def points_of(picture)  # how scripts for Windows find a picture's points
   end
 end
 
+class << Graphics  # as very many games do
+  alias say_update update
+  def update; say_update; $frames = $frames.to_i + 1 end
+end
+
 def play
   save = Dir.glob("Save*").sort[0]
   count = save ? File.open(save, "rb") { |f| Marshal.load(f) } : 0
@@ -934,7 +1018,7 @@ def play
   text.bitmap.draw_text(0, 0, 400, 60, "\u6e38\u620f \u5192\u967a", 1)
   frames = ENV["FRAMES"].to_i
   1.upto(frames > 0 ? frames : 100_000) { Graphics.update }
-  say "the end"
+  say "the end after #{$frames} frames"
 end
 '''
 # Runs before our own scripts: what CHECKS otherwise gets from the stand-ins.
@@ -1021,7 +1105,7 @@ class EngineTests(Games):
                 code, lines, _seconds = run.play(folder, limit=30, saves_to=self.temp / "elsewhere" if count else None)
                 self.assertEqual(code, 0, lines)
                 self.assertIn(f"game: played {count} times before, 女王, own", [line.strip() for line in lines])
-                self.assertIn("game: the end", [line.strip() for line in lines])
+                self.assertIn("game: the end after 30 frames", [line.strip() for line in lines])
         self.assertTrue((self.temp / "elsewhere/女王の塔 😀/Save1.dat").is_file())
         self.assertEqual(self.contents(folder), before)
 
@@ -1032,11 +1116,11 @@ class EngineTests(Games):
         def prepared(*args, known=rgss._scripts):
             (name, data), *rest = known(*args)
             return [(name, IN_THE_ENGINE.encode() + data), *rest]
-        for version, title in ((1, "女王与塔"), (3, "冒险与剑")):
+        for version, title, more in ((1, "女王与塔", ""), (3, "冒险与剑", ""), (3, "冒险与塔", EXTENDED)):
             folder = self.game(version, title, ini(version, title).encode("gbk"), {**FILES, "A font.ttf": font},
                                Main='load ENV["CHECKS"]  # and APPDATA')
             before = self.contents(folder)
-            for code in (FIRST_START + CHECKS, SECOND_START):
+            for code in (FIRST_START + more + CHECKS, SECOND_START):
                 checks.write_text(CHECK + code, encoding="utf-8")
                 with mock.patch.dict(os.environ, CHECKS=str(checks)), mock.patch.object(rgss, "run", self.unseen), \
                         mock.patch.object(rgss, "_scripts", prepared):

@@ -22,6 +22,7 @@ module GameTransfer
   # Ruby's own functions, as they were before this file changed them
   EXIST, FOLDER, WRITABLE = File.method(:exist?), File.method(:directory?), File.method(:writable?)
   MKDIR, GLOB, COPY, TIME = Dir.method(:mkdir), Dir.method(:glob), IO.method(:copy_stream), File.method(:mtime)
+  READ, WRITE = IO.method(:binread), IO.method(:binwrite)
 
   @gone = {}         # files of the game that aren't there any more, as far as the game knows
   @media_written = false
@@ -78,7 +79,7 @@ module GameTransfer
 
     def forget(inner)
       return unless own(inner)
-      File.open(File.join(HERE, DELETED), "ab") { |file| file.write("#{date(inner)} #{inner}\n") }
+      WRITE.call(File.join(HERE, DELETED), "#{date(inner)} #{inner}\n", :mode => "ab")
       @gone[inner.downcase] = true
     end
 
@@ -86,7 +87,7 @@ module GameTransfer
     def remember
       note = File.join(HERE, DELETED)
       return unless EXIST.call(note)
-      File.binread(note).force_encoding(Encoding::UTF_8).each_line do |line|
+      READ.call(note).force_encoding(Encoding::UTF_8).each_line do |line|
         date, inner = line.chomp.split(" ", 2)
         @gone[inner.downcase] = true if inner && own(inner) && date(inner) == date
       end
@@ -141,6 +142,11 @@ module GameTransfer
       mine(inner)
     end
 
+    # Options may also be the last of the other values, as a game's own function hands them on that takes *args.
+    def options(rest, options)
+      options.empty? && Hash === rest.last ? rest.pop : options
+    end
+
     # What is in a folder of both together. nil: neither has it. (Ruby's Dir.entries itself uses Dir.open, which would
     # lead back to here; glob doesn't.)
     def names(given)
@@ -158,6 +164,16 @@ module GameTransfer
         end
       end
       found
+    end
+
+    # The same for any folder, with the usual error when there is none.
+    def entries(given)
+      names(given) || Dir.game_transfer_entries(text(given) || given)
+    end
+
+    def find(patterns, flags, options)
+      patterns = Array === patterns ? patterns : [patterns]
+      patterns.map { |pattern| glob(pattern, flags || 0, options[:base], options.fetch(:sort, true)) }.flatten(1)
     end
 
     def glob(pattern, flags, base, sort)
@@ -191,7 +207,7 @@ module GameTransfer
     def data(given)
       path = text(given)
       inner = path && inner(path)
-      return Marshal.load(File.binread(path || given)) unless inner
+      return Marshal.load(READ.call(path || given)) unless inner
       raise Errno::ENOENT, path if gone?(inner) && !EXIST.call(mine(inner))
       begin
         yield inner
@@ -250,151 +266,168 @@ module System
 end
 
 # ---- Ruby's file functions ------------------------------------------------------------------------------------------
+# Games extend such functions, too, nearly always with alias. After a prepend an alias leads back to itself ("stack
+# level too deep"), so here the old function gets another name, as in the games' own scripts. And none of these calls
+# another one that a game can extend: the game may have made that one from this one.
 class File
-  prepend(Module.new do
-    def initialize(name, *rest, **options)
-      super(GameTransfer.opening(name, rest[0] || options[:mode] || options[:flags]), *rest, **options)
-    end
-  end)
+  alias_method :game_transfer_initialize, :initialize
 
-  singleton_class.prepend(Module.new do
+  def initialize(name, *rest, **options)
+    options = GameTransfer.options(rest, options)
+    mode = rest[0] || options[:mode] || options[:flags]
+    game_transfer_initialize(GameTransfer.opening(name, mode), *rest, **options)
+  end
+
+  class << self
+    %w[delete rename truncate].each { |name| alias_method "game_transfer_#{name}", name }
+
     def delete(*names)
       names.each do |name|
         path = GameTransfer.text(name)
         inner = path && GameTransfer.inner(path)
-        next super(path || name) unless inner
-        original = GameTransfer.own(inner)
-        super(GameTransfer.mine(inner)) if !original || GameTransfer::EXIST.call(GameTransfer.mine(inner))
+        next game_transfer_delete(path || name) unless inner
+        here = GameTransfer.mine(inner)
+        game_transfer_delete(here) if !GameTransfer.own(inner) || GameTransfer::EXIST.call(here)
         GameTransfer.forget(inner)
       end
       names.size
     end
-
-    def unlink(*names)
-      delete(*names)
-    end
+    alias_method :unlink, :delete
 
     def rename(old, new)
       path = GameTransfer.text(old)
       inner = path && GameTransfer.inner(path)
-      super(inner ? GameTransfer.writing(old, true) : path || old, GameTransfer.writing(new))
+      game_transfer_rename(inner ? GameTransfer.writing(old, true) : path || old, GameTransfer.writing(new))
       GameTransfer.forget(inner) if inner
       0
     end
 
     def truncate(name, size)
-      super(GameTransfer.writing(name, true), size)
+      game_transfer_truncate(GameTransfer.writing(name, true), size)
     end
-  end)
+  end
 end
 
 [File, FileTest].each do |place|
-  known = %w[exist? exists? file? directory? readable? size size? zero? empty? mtime atime ctime birthtime stat lstat
-             ftype].select { |name| place.respond_to?(name) }
-  place.singleton_class.prepend(Module.new do
-    known.each { |name| define_method(name) { |path, *rest| super(GameTransfer.reading(path), *rest) } }
+  class << place
+    %w[exist? exists? file? directory? readable? size size? zero? empty? mtime atime ctime birthtime stat lstat
+       ftype].each do |name|
+      next unless method_defined?(name)
+      before = "game_transfer_#{name}"
+      alias_method before, name
+      define_method(name) { |path, *rest| __send__(before, GameTransfer.reading(path), *rest) }
+    end
+    alias_method :game_transfer_writable?, :writable?
 
     def writable?(path)
       found = GameTransfer.reading(path)
-      String === found && found.start_with?(GameTransfer::GAME + "/") ? GameTransfer::EXIST.call(found) : super(found)
+      inside = String === found && found.start_with?(GameTransfer::GAME + "/")
+      inside ? GameTransfer::EXIST.call(found) : game_transfer_writable?(found)
     end
-  end)
+  end
 end
 
-class IO
-  singleton_class.prepend(Module.new do
-    %w[read binread readlines foreach].each do |name|
-      define_method(name) do |path, *rest, **options, &block|
-        path = GameTransfer.reading(path)
-        options.empty? ? super(path, *rest, &block) : super(path, *rest, **options, &block)
-      end
+class << IO
+  %w[read binread readlines foreach].each do |name|
+    before = "game_transfer_#{name}"
+    alias_method before, name
+    define_method(name) do |path, *rest, **options, &block|
+      path, options = GameTransfer.reading(path), GameTransfer.options(rest, options)
+      options.empty? ? __send__(before, path, *rest, &block) : __send__(before, path, *rest, **options, &block)
     end
+  end
 
-    %w[write binwrite].each do |name|
-      define_method(name) do |path, data, *rest, **options|
-        keep = !rest[0].nil? || options[:mode].to_s =~ /a|\+/
-        super(GameTransfer.writing(path, keep), data, *rest, **options)
-      end
+  %w[write binwrite].each do |name|
+    before = "game_transfer_#{name}"
+    alias_method before, name
+    define_method(name) do |path, data, *rest, **options|
+      options = GameTransfer.options(rest, options)
+      keep = !rest[0].nil? || options[:mode].to_s =~ /a|\+/
+      __send__(before, GameTransfer.writing(path, keep), data, *rest, **options)
     end
+  end
+  alias_method :game_transfer_copy_stream, :copy_stream
 
-    def copy_stream(from, to, *rest)
-      super(GameTransfer.reading(from), GameTransfer.writing(to), *rest)
-    end
-  end)
+  def copy_stream(from, to, *rest)
+    game_transfer_copy_stream(GameTransfer.reading(from), GameTransfer.writing(to), *rest)
+  end
 end
 
 class Dir
-  prepend(Module.new do
-    def initialize(name, **options)
-      super(GameTransfer.reading(name), **options)
-    end
-  end)
+  alias_method :game_transfer_initialize, :initialize
 
-  singleton_class.prepend(Module.new do
+  def initialize(name, **options)
+    game_transfer_initialize(GameTransfer.reading(name), **options)
+  end
+
+  class << self
+    %w[open entries empty? mkdir chdir rmdir].each { |name| alias_method "game_transfer_#{name}", name }
+
     def open(name, **options, &block)
-      super(GameTransfer.reading(name), **options, &block)
+      game_transfer_open(GameTransfer.reading(name), **options, &block)
     end
 
-    def glob(patterns, flags = 0, base: nil, sort: true, **options, &block)
-      flags = options[:flags] || flags
-      found = (Array === patterns ? patterns : [patterns]).map { |p| GameTransfer.glob(p, flags, base, sort) }.flatten(1)
+    def glob(patterns, *rest, **options, &block)
+      options = GameTransfer.options(rest, options)
+      found = GameTransfer.find(patterns, options[:flags] || rest[0], options)
       return found unless block
       found.each(&block)
       nil
     end
 
-    def [](*patterns, base: nil, sort: true)
-      glob(patterns.flatten, 0, :base => base, :sort => sort)
+    def [](*patterns, **options)
+      options = GameTransfer.options(patterns, options)
+      GameTransfer.find(patterns.flatten, 0, options)
     end
 
-    def entries(name, **options)
-      GameTransfer.names(name) || super(GameTransfer.text(name) || name, **options)
+    def entries(name, *)
+      GameTransfer.entries(name)
     end
 
-    def children(name, **options)
-      entries(name, **options) - [".", ".."]
+    def children(name, *)
+      GameTransfer.entries(name) - [".", ".."]
     end
 
-    def foreach(name, **options, &block)
-      return to_enum(:foreach, name, **options) unless block
-      entries(name, **options).each(&block)
+    def foreach(name, *, &block)
+      return to_enum(:foreach, name) unless block
+      GameTransfer.entries(name).each(&block)
       nil
     end
 
-    def each_child(name, **options, &block)
-      return to_enum(:each_child, name, **options) unless block
-      children(name, **options).each(&block)
+    def each_child(name, *, &block)
+      return to_enum(:each_child, name) unless block
+      (GameTransfer.entries(name) - [".", ".."]).each(&block)
       nil
     end
 
     %w[exist? exists?].each do |name|
-      define_method(name) { |path| GameTransfer::FOLDER.call(GameTransfer.reading(path)) } if Dir.respond_to?(name)
+      define_method(name) { |path| GameTransfer::FOLDER.call(GameTransfer.reading(path)) } if method_defined?(name)
     end
 
     def empty?(name)
       found = GameTransfer.names(name)
-      found ? (found - [".", ".."]).empty? : super(GameTransfer.text(name) || name)
+      found ? (found - [".", ".."]).empty? : game_transfer_empty?(GameTransfer.text(name) || name)
     end
 
     def mkdir(name, *rest)
-      super(GameTransfer.writing(name), *rest)
+      game_transfer_mkdir(GameTransfer.writing(name), *rest)
     end
 
     def chdir(*args, &block)
-      args.empty? ? super(&block) : super(GameTransfer.folder(args[0]), &block)
+      args.empty? ? game_transfer_chdir(&block) : game_transfer_chdir(GameTransfer.folder(args[0]), &block)
     end
 
-    %w[rmdir delete unlink].each do |name|
-      define_method(name) do |path|
-        inner = GameTransfer.text(path) && GameTransfer.inner(GameTransfer.text(path))
-        next super(path) unless inner
-        original = GameTransfer.own(inner)
-        super(GameTransfer.mine(inner)) if !original || GameTransfer::EXIST.call(GameTransfer.mine(inner))
-        GameTransfer.forget(inner)
-        0
-      end
+    def rmdir(path)
+      inner = GameTransfer.text(path) && GameTransfer.inner(GameTransfer.text(path))
+      return game_transfer_rmdir(path) unless inner
+      here = GameTransfer.mine(inner)
+      game_transfer_rmdir(here) if !GameTransfer.own(inner) || GameTransfer::EXIST.call(here)
+      GameTransfer.forget(inner)
+      0
     end
-  end)
+    alias_method :delete, :rmdir
+    alias_method :unlink, :rmdir
+  end
 end
 
 # ---- RPG Maker's functions, and loading scripts from files -----------------------------------------------------------
@@ -428,27 +461,29 @@ module Kernel
 end
 
 class Bitmap
-  prepend(Module.new do
-    def initialize(*args)
-      args[0] = GameTransfer.picture(args[0]) if args.size == 1
-      super(*args)
-    rescue Errno::ENOENT
-      raise unless GameTransfer.new_media?
-      super(*args)
-    end
-  end)
+  alias_method :game_transfer_initialize, :initialize
+
+  def initialize(*args)
+    args[0] = GameTransfer.picture(args[0]) if args.size == 1
+    game_transfer_initialize(*args)
+  rescue Errno::ENOENT
+    raise unless GameTransfer.new_media?
+    game_transfer_initialize(*args)
+  end
 end
 
 # Windows tells programs where to keep their files. These games join the texts without looking, so without them they
 # would stop with an error; with them such files get into the save folder, too.
-ENV.singleton_class.prepend(Module.new do
+class << ENV
   %w[[] fetch].each do |name|
+    before = "game_transfer_#{name}"
+    alias_method before, name
     define_method(name) do |*args, &block|
-      value = super(*args, &block)
+      value = __send__(before, *args, &block)
       String === value ? GameTransfer.utf8(value) : value
     end
   end
-end)
+end
 if $RGSS_SCRIPTS.to_a.any? { |script| script[3].to_s =~ /APPDATA|USERPROFILE/ }
   home = File.join(GameTransfer::SAVES, "Windows")
   { "USERPROFILE" => home, "APPDATA" => home + "/AppData/Roaming", "LOCALAPPDATA" => home + "/AppData/Local" }

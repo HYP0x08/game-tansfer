@@ -271,6 +271,11 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
   to be there. It wasn't tried yet whether the picture is always right with it.
 - **`Game.ini` has to be tidy**: a byte order mark, spaces around `=` or a last line without its end make the engine
   miss entries. `_ini()` writes it again.
+- **After a `prepend`, an `alias` leads back to itself** ("stack level too deep"). Very many games extend
+  `Graphics.update` with `alias`, some `Bitmap.new` or `File.exist?`: with our changes in front of these functions, the
+  test start failed for the first and the app itself stopped for the others. Now our scripts change functions the way
+  games do (`alias_method`), and none of the changed ones calls another one that a game can extend. In the tests a
+  made-up game extends all of them in three ways, and then everything is checked again (`EXTENDED`).
 - **Errors in our first scripts are only noticed later.** An exception or `exit` there is ignored at that moment, the
   remaining ones still run, and then the engine stops before the game's scripts.
 - **The engine lists all files at the start.** What a game writes and then loads as a picture isn't found:

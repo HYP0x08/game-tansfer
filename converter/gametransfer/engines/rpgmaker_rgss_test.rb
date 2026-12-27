@@ -54,13 +54,15 @@ if ENV["GAME_TRANSFER_TEST"]
     end
   end
 
-  Graphics.singleton_class.prepend(Module.new do
+  class << Graphics  # not with prepend: most games extend this one with alias (see saves.rb)
+    alias_method :game_transfer_update, :update
+
     def update(*args)
-      super
+      game_transfer_update(*args)
     ensure
       GameTransfer::Test.frame
     end
-  end)
+  end
 
   boxes = defined?(RGSS_VERSION) ? { :msgbox => :to_s, :msgbox_p => :inspect } : { :print => :to_s, :p => :inspect }
   boxes.each do |name, as_text|
