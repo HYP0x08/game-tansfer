@@ -56,11 +56,14 @@ MUTE_SWITCHES = ["--mute-audio", "--disable-audio-output"]  # the second one: no
 # itself for visible and in front.
 HEADLESS = ["--headless", "--screen-info={1920x1080}"]
 
-# The Windows files of NW.js 0.12 to 0.123, which are next to the game's own files.
-RUNTIME_FILES = {"credits.html", "debug.log", "icudtl.dat", "locales", "nacl_irt_x86_64.nexe", "natives_blob.bin",
+# The Windows files of NW.js 0.12 to 0.123, which are next to the game's own files. Two more have names that a game may
+# use as well: credits.html, and the folder "locales" with its own language files.
+RUNTIME_FILES = {"debug.log", "icudtl.dat", "nacl_irt_x86_64.nexe", "natives_blob.bin",
                  "nw.pak", "nw_100_percent.pak", "nw_200_percent.pak", "pnacl", "resources.pak", "snapshot_blob.bin",
                  "swiftshader", "v8_context_snapshot.bin", "vk_swiftshader_icd.json"}
 RUNTIME_TYPES = {".exe", ".dll"}
+LANGUAGE_FILES = (".pak", ".pak.info")
+CREDITS = re.compile(r"<title>Credits</title>.*print-link", re.DOTALL)
 RUNTIME_SIGNS = ("nw.dll", "nw.exe", "nw.pak", "nw_100_percent.pak")
 PROGRAM_SIGNS = ("nw_elf.dll", "ffmpegsumo.dll")  # DLLs of its program, whatever that is called: from 0.13 on, before
 HELPERS = {"nwjc", "notification_helper", "chromedriver", "payload", "crashpad_handler"}
@@ -112,14 +115,16 @@ def _has(folder, name):
 
 
 def _json(path):
-    """A JSON file's content, or None. Windows editors leave a byte order mark, people leave a last comma."""
+    """A JSON file's content, or None. Windows editors leave a byte order mark, people comments and a last comma."""
     try:
         text = path.read_bytes().decode("utf-8-sig")
     except (OSError, ValueError):
         return None
-    for attempt in (text, re.sub(r",(\s*[}\]])", r"\1", text)):
+    for unwanted in (None, r"//[^\n]*|/\*.*?\*/", r",(?=\s*[}\]])"):
+        if unwanted:  # but not in the texts
+            text = re.sub(r'("(?:[^"\\]|\\.)*")|' + unwanted, lambda found: found[1] or "", text, flags=re.DOTALL)
         try:
-            return json.loads(attempt)
+            return json.loads(text)
         except ValueError:
             continue
     return None
@@ -383,18 +388,28 @@ def _own_files(game):
     def add(folder, prefix):
         for path in sorted(folder.iterdir()):
             name, low = prefix + path.name, path.name.lower()
-            top = not prefix
             if low in JUNK or low.startswith("._") or low == "save" and path.is_dir():
                 continue
-            if top and (low in ("package.json", OURS) or game.facts["runtime_here"] and (
-                    low in RUNTIME_FILES or path.suffix.lower() in RUNTIME_TYPES)):
+            if not prefix and low in ("package.json", OURS):
                 continue
-            if web == name or web.startswith(name + "/"):
+            if game.facts["runtime_here"] and _is_nwjs_file(path, prefix):
+                continue
+            if web == name or web.startswith(name + "/") or name.lower() == "locales" and path.is_dir():
                 add(path, name + "/")
             else:
                 out.append((path, name))
     add(game.folder, "")
     return out
+
+
+def _is_nwjs_file(path, prefix):
+    """prefix: "" for what lies beside Game.exe, "locales/" for what is in that folder."""
+    low = path.name.lower()
+    if prefix.lower() == "locales/":
+        return low.endswith(LANGUAGE_FILES)
+    if low == "credits.html":
+        return bool(CREDITS.search(_text(path, 1 << 16)))
+    return not prefix and (low in RUNTIME_FILES or path.suffix.lower() in RUNTIME_TYPES)
 
 
 def _scripts():
@@ -417,12 +432,15 @@ def _manifest(game, profile, saves, **more):
     window["title"] = game.title
     window.setdefault("width", 816)
     window.setdefault("height", 624)
+    if not isinstance(window.get("icon"), str) or not (game.folder / window["icon"]).is_file():
+        window.pop("icon", None)  # today's NW.js may not start then
     switches = [s for s in str(out.get("chromium-args") or "").split() if KEPT_SWITCHES.match(s)]
     for key in ("product_string", "single-instance", "crash_report_url", "chromium-args"):
         out.pop(key, None)
     out.update({"name": profile, "main": game.facts["page"] + game.facts["options"], "window": window,
                 "inject_js_start": f"{OURS}/page.js", "chromium-args": " ".join(SWITCHES + switches),
-                OURS: dict(more, engine=game.engine, saves=saves, main=game.facts["page"], lost=translate(LOST))})
+                OURS: dict(more, engine=game.engine, saves=saves, main=game.facts["page"], lost=translate(LOST),
+                           start=out.get("inject_js_start"))})
     return json.dumps(out, ensure_ascii=False, indent=2) + "\n"
 
 

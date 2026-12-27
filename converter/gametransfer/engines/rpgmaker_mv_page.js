@@ -160,8 +160,25 @@
     }, true);
     window.addEventListener('load', prepare);
 
+    // The game may have an "inject_js_start" of its own, whose place in package.json we took. As the content of a
+    // <script> it runs like there: before the page's scripts, and what it declares is there for all of them.
+    function runTheGamesOwn() {
+        if (typeof settings.start !== 'string') {
+            return;
+        }
+        try {
+            var script = document.createElement('script');
+            script.textContent = fs.readFileSync(path.join(nw.__dirname, settings.start), 'utf8');
+            document.documentElement.appendChild(script);
+            script.remove();
+        } catch (e) {
+            report('script error ' + settings.start + ': ' + e);
+        }
+    }
+
     // ---- the test start -------------------------------------------------------------------------------------------
     if (!testing) {
+        runTheGamesOwn();
         return;
     }
 
@@ -254,4 +271,5 @@
             takePictures();
         }
     });
+    runTheGamesOwn();
 })();

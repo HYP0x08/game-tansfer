@@ -38,7 +38,7 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
   [file-names.md](file-names.md).
 - A copy deployed for web browsers has only the page, with `package.json` inside `www/`. It is converted like the
   others.
-- A `package.json` that people edited may have a byte order mark or a comma too many. `_json` accepts both.
+- A `package.json` that people edited may have a byte order mark, comments or a comma too many. `_json` accepts all.
 - The start page may have options (`index.html?test`). They are kept.
 - The user may choose `Game.exe`, the game's folder, or `www`. All lead to the same game (`_roots`).
 - **Other programs in the folder** (a launcher, one for the settings): the app gets its name and icon from NW.js's own
@@ -49,8 +49,9 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
   are searched for it (`_compiled`): in the page, the engine or `main.js` it is a problem, in a plugin that is switched
   on only a warning. What today's NW.js does with such a file wasn't tried.
 
-What is copied: everything but the Windows files of NW.js (`RUNTIME_FILES`, `RUNTIME_TYPES`, only when that runtime lies
-in the game's folder), saves, `package.json`, and leftovers like `.DS_Store` and `.git`.
+What is copied: everything but the Windows files of NW.js (`_is_nwjs_file`, only when that runtime lies in the game's
+folder; a game's own files in `locales/` and its own `credits.html` are kept), saves, `package.json`, and leftovers like
+`.DS_Store` and `.git`.
 
 ## The engine
 
@@ -88,10 +89,10 @@ That test shows no window. But read again how the new version's headless mode hi
 | Entry | Why |
 |---|---|
 | `name` | `Game Transfer/Profiles/<app>`. NW.js takes it as the folder for browser data below `~/Library/Application Support` (and `Caches`), and as the key for "only one at a time": a second start hands over to the running game and ends. MZ games are all called `rmmz-game` and would share both. |
-| `inject_js_start` | our `page.js`, before any script of the game, in every window |
-| `window` | the game's own; the title from `System.json`; 816×624 when there is no size |
+| `inject_js_start` | our `page.js`, before any script of the game, in every window. When the game has a script of its own here, `page.js` runs that at its end. |
+| `window` | the game's own; the title from `System.json`; 816×624 when there is no size; no icon whose file is missing |
 | `chromium-args` | the switches below. Of the game's own only `KEPT_SWITCHES` stay: the others tune old Windows graphics, or name folders. |
-| `game-transfer` | for our scripts: save folder, page, engine, the text for "the saves can't be reached" |
+| `game-transfer` | for our scripts: save folder, page, engine, the game's own start script, the text for "the saves can't be reached" |
 
 | Switch | Why |
 |---|---|

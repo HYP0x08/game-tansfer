@@ -25,8 +25,10 @@ import test_pipeline
 NODE = shutil.which("node") or next((p for p in ("/opt/homebrew/bin/node", "/usr/local/bin/node")
                                      if os.path.exists(p)), None)
 RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
-WINDOWS = ("nw.dll", "node.dll", "ffmpeg.dll", "nw_100_percent.pak", "icudtl.dat", "locales/en-US.pak", "credits.html",
-           "swiftshader/libEGL.dll", "notification_helper.exe")  # NW.js's own files beside a deployed game
+WINDOWS = ("nw.dll", "node.dll", "ffmpeg.dll", "nw_100_percent.pak", "icudtl.dat", "locales/en-US.pak",
+           "locales/ja.pak.info", "swiftshader/libEGL.dll", "notification_helper.exe")
+WINDOWS = {**{name: b"MZ" for name in WINDOWS},  # NW.js's own files beside a deployed game
+           "credits.html": '<html>\n<title>Credits</title>\n<a id="print-link" href="#" hidden>Print</a>'}
 SAVES = "Library/Application Support/Game Transfer/Saves"
 # How rpg_managers.js finds the save folder, in our own words: the first versions of MV by the page's address
 OLD_SAVE_FOLDER = """StorageManager.localFileDirectoryPath = function() {
@@ -50,7 +52,7 @@ def put(folder, files):
 def mv_game(folder, title="さくらの冒険", **more):
     """Laid out as MV's editor does it for Windows: the page and its files in www/."""
     return put(folder, {
-        **{n: b"MZ" for n in WINDOWS}, "Game.exe": fixtures.exe(), "package.json": {
+        **WINDOWS, "Game.exe": fixtures.exe(), "package.json": {
             "name": "KADOKAWA/RMMV", "main": "www/index.html", "js-flags": "--expose-gc",
             "chromium-args": "--ignore-gpu-blacklist --user-data-dir=C:\\x --force-color-profile=srgb",
             "window": {"title": "", "width": 1280, "height": 720, "icon": "www/icon/icon.png"}},
@@ -63,7 +65,7 @@ def mv_game(folder, title="さくらの冒険", **more):
 def mz_game(folder, title="星のかけら", **more):
     """MZ has everything beside Game.exe."""
     return put(folder, {
-        **{n: b"MZ" for n in WINDOWS}, "Game.exe": fixtures.exe(), "index.html": '<script src="js/main.js"></script>',
+        **WINDOWS, "Game.exe": fixtures.exe(), "index.html": '<script src="js/main.js"></script>',
         "package.json": {"name": "rmmz-game", "main": "index.html", "window": {"title": title, "position": "center"}},
         "js/rmmz_core.js": 'Utils.RPGMAKER_NAME = "MZ";\nUtils.RPGMAKER_VERSION = "1.8.0";', "js/main.js": "",
         "data/System.json": {"gameTitle": title}, "save/file2.rmmzsave": "two", **more})
@@ -148,6 +150,13 @@ class RecognisingTests(Case):
             "package.json": b"\xef\xbb\xbf" + b'{"main": "www\\\\index.html", "window": {"width": 640,},}'})
         game = mv.inspect(Source(folder))
         self.assertEqual((game.facts["page"], game.facts["window"][0]), ("www/index.html", 640))
+
+        folder = put(self.tmp / "game", {"package.json": """{ // the start
+            "main": "www/index.html", /* "main": "none.html",
+            */ "window": {"title": "a // b /* c */ \\\" ,}", "width": 800, // "width": 1,
+            }, }"""})
+        self.assertEqual(mv._json(folder / "package.json"), {
+            "main": "www/index.html", "window": {"title": 'a // b /* c */ " ,}', "width": 800}})
 
     def test_other_nwjs_games(self):
         game = self.game(nw_game)
@@ -364,6 +373,29 @@ class AppTests(RuntimeCase):
         self.assertTrue(os.access(app / "Resources/app.nw/movies/a.webm", os.W_OK))
         package = json.loads((app / "Resources/app.nw/package.json").read_text(encoding="utf-8"))
         self.assertEqual((package["window"]["width"], package["window"]["height"]), (816, 624))
+
+    def test_names_that_nwjs_uses_as_well(self):
+        """A game's own texts in "locales", beside those of NW.js, and its own page credits.html."""
+        own = {"locales/ja.json": "ja", "locales/en/ui.json": "en", "locales/en/x.pak": "own", "credits.html": "Thank you!"}
+        for number, make in enumerate((mz_game, nw_game)):
+            game = self.game(make, name=str(number), **{"locales/fr.pak": b"MZ", **own})
+            work = self.tmp / f"work {number}"
+            work.mkdir()
+            app = self.build(game)
+            mv.run(game, self.tmp / "nwjs.app", self.tmp / "my saves", work)
+            for place in (app / "Resources/app.nw", work):
+                self.assertEqual({name: (place / name).read_text() for name in own}, own)
+                self.assertEqual(sorted(os.listdir(place / "locales")), ["en", "ja.json"])
+
+    def test_what_a_game_asks_of_nwjs(self):
+        """A start script of its own, which runs after ours, and an icon that may not be there."""
+        for icon, kept in (("www/icon/icon.png", True), ("icon.png", False), (5, False)):
+            game = self.game(name=str(icon)[:4], **{"package.json": {
+                "main": "www/index.html", "inject_js_start": "www/js/first.js", "window": {"icon": icon}}})
+            package = json.loads(mv._manifest(game, "profile", "~/saves"))
+            self.assertEqual((package["inject_js_start"], package["game-transfer"]["start"]),
+                             ("game-transfer/page.js", "www/js/first.js"))
+            self.assertEqual("icon" in package["window"], kept, icon)
 
     def test_other_nwjs_game(self):
         game = self.game(nw_game, **{"save/settings.json": "{}"})
@@ -689,6 +721,7 @@ class NWWindow { capturePage(f) { f(Buffer.from('picture')); } }  // made as in 
 Object.defineProperty(NWWindow.prototype, 'isKioskMode', {get: () => false, set: does('isKioskMode')});
 const gameWindow = new NWWindow();
 global.window = global;
+const documentElement = {appendChild: script => vm.runInThisContext(script.textContent)};
 Object.assign(global, {
     require, nw: {__dirname: app, App: {manifest, registerGlobalHotKey: key => nw.Shortcut.registerGlobalHotKey(key)},
                   Menu: function () { this.createMacBuiltin = name => { r.menu = name; }; },
@@ -700,6 +733,7 @@ Object.assign(global, {
     setInterval: (f, ms) => timers.push({f, ms, on: true}), clearInterval: id => { timers[id - 1].on = false; },
     requestAnimationFrame: f => frames.push(f), cancelAnimationFrame: id => { frames[id - 1] = null; }
 });
+Object.assign(document, {documentElement, createElement: () => ({remove() {}})});
 Object.defineProperty(global, 'performance', {value: {now: () => now}, configurable: true});
 const originalFrame = requestAnimationFrame;
 const scriptRan = () => fire('document load', {target: {tagName: 'SCRIPT'}});
@@ -800,6 +834,7 @@ const scenarios = {
         global.box = {ErrorPrinter: {innerText: 'Loading Error\n\nFailed to load: img/x.png'}}; tick(100); tick(100);
         fire('error', {message: 'Uncaught x', filename: 'a.js', lineno: 3});
     },
+    own() { r.own = global.seenFirst; },
     window() { fire('load'); tick(100); tick(1000); },  // one without the engine
     noisy() {  // a game that tries everything
         const win = nw.Window.get(), tray = new nw.Tray({title: 'My Game'});
@@ -824,11 +859,11 @@ console.log(JSON.stringify(r));
 class PageScriptTests(Case):
     """rpgmaker_mv_page.js, in a page made of stand-ins."""
 
-    def page(self, scenario, testing="", saves=None, engine="rpgmaker-mv"):
+    def page(self, scenario, testing="", saves=None, engine="rpgmaker-mv", start=None):
         saves = saves or self.tmp / "saves"
         app = put(self.tmp / "app", {"www/index.html": "", "package.json": {
             "window": {"title": "My Game"}, "game-transfer": {"saves": str(saves), "main": "www/index.html",
-                                                              "engine": engine, "lost": "Lost saves."}},
+                                                              "engine": engine, "lost": "Lost saves.", "start": start}},
             **{f"game-transfer/{name}": text for name, text in mv._scripts()}})
         (self.tmp / "test.js").write_text(PAGE_TEST, encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k not in (
@@ -868,6 +903,15 @@ class PageScriptTests(Case):
         for scenario in ("noInput", "noTouchInput"):
             r, _messages = self.page(scenario)
             self.assertEqual((r["normal"], r["limited"]), (True, True), scenario)
+
+    def test_a_start_script_of_the_games_own(self):
+        """It finds what ours has prepared, and in a test start nothing that would show up."""
+        put(self.tmp / "app", {"www/first.js": "var seenFirst = [process.env.APPDATA, confirm('Really?')];"})
+        for testing, answer, said in (("", None, []), ("quiet", True, ["[game-transfer] message: Really?"])):
+            r, messages = self.page("own", testing=testing, start="www/first.js")
+            self.assertEqual((r["own"], messages), ([str(self.tmp / "saves"), answer], said))
+        r, messages = self.page("own", testing="1", start="www/none.js")
+        self.assertRegex(messages[0], "script error www/none.js: Error: ENOENT")
 
     def test_what_the_test_start_reports(self):
         r, messages = self.page("test", testing="1")
@@ -933,13 +977,16 @@ class RealEngineTests(Case):
         """The whole way with the real NW.js: our scripts run first, saves leave the app, the picture isn't empty."""
         put(self.tmp / "data", {}).mkdir()
         (self.tmp / "data/runtimes").symlink_to(RUNTIMES)
-        folder = mz_game(self.tmp / "game", title="ゲームが", **{"js/rmmz_core.js": GAME, "js/main.js": "",
-                                                              "index.html": '<body><script src="js/rmmz_core.js"></script>'})
+        own = "\nrequire('fs').writeFileSync('started.txt', START);"  # by a start script of the game's own
+        folder = mz_game(self.tmp / "game", title="ゲームが", **{
+            "js/rmmz_core.js": GAME + own, "js/main.js": "", "js/start.js": "const START = 'first';",
+            "package.json": {"main": "index.html", "inject_js_start": "js/start.js", "window": {"icon": "none.png"}},
+            "index.html": '<body><script src="js/rmmz_core.js"></script>'})
         report = convert.convert(folder, self.tmp / "out", test="quiet")
         self.assertEqual({k: c["state"] for k, c in report["checks"].items()}, {"boot": "passed", "picture": "passed"},
                          report["checks"])
         self.assertEqual(sorted(p.rsplit("/", 1)[1] for p in report["checks"]["boot"]["saved"]),
-                         ["file1.rmmzsave", "note.txt"])
+                         ["file1.rmmzsave", "note.txt", "started.txt"])
         self.assertNotIn("not replaced: ", Path(report["checks"]["boot"]["console"]).read_text())  # by keepQuiet()
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]], check=True)
 
