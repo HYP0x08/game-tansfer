@@ -939,7 +939,10 @@ class SavesTests(SavesCase):
             with self.assertRaisesRegex(InputError, "outside the game's folder"):
                 self.move(chosen)
         self.assertEqual(self.everything(), before)
+        for name in ("Night.exe", "Night.pck"):
+            (godot / name).rename(downloads / name)
         self.assertEqual(self.move(downloads)["location"], str(downloads / "Game"))
+        self.assertEqual(self.move(downloads / "Saves")["location"], str(downloads / "Saves/Game"))
 
     def test_the_present_folder(self):
         self.play(a="1")

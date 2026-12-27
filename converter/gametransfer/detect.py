@@ -37,6 +37,7 @@ ALIAS = re.compile(rb"book\0\0\0\0mark\0\0\0\0")  # how the file of a Finder ali
 ESCAPED = re.compile(r"\\(\\|[23][0-7][0-7])")  # what Finder writes for a letter that is no text for it
 DEPTH = 3  # how many folders deep a game may be inside the chosen one
 MANY = 400  # how many folders are looked at on each of these levels
+SHARED = {"desktop", "documents", "downloads", "public", "shared", "桌面", "文稿", "下载"}  # everything lies there
 STRAY = {"*.jar", "*.swf", "*.love"}  # files that lie about in Downloads: one belongs to a program with the same name
 
 
@@ -120,11 +121,12 @@ def game_at(folder):
 
 
 def inside_a_game(folder):
-    """Is this folder a Windows game's, or in one (www/save)? One that only has a single .exe, like the folder for
-    downloads, isn't."""
+    """Is this folder a Windows game's, or in one (www/save)? One that only has a single .exe isn't, and neither is the
+    folder for downloads when a Godot game lies there."""
     for place in (folder, *list(folder.parents)[:2]):
         hit = game_at(place)
-        if hit and (hit[0].whole_folder or any(name.lower().endswith(".pck") for name in Source.names(place))):
+        if hit and (hit[0].whole_folder or place.name.lower() not in SHARED and
+                    any(name.lower().endswith(".pck") for name in Source.names(place))):
             return True
     return False
 

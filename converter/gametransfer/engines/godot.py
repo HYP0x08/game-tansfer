@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .. import macapp, macho
 from ..beside import Beside
-from ..detect import generic, some
+from ..detect import SHARED, generic, some
 from ..godot_pck import FILE_ENCRYPTED, MOST_TEXT, NewerPack, NoPack, Pack, PackError
 from ..model import (Action, BootSpec, Game, Need, PictureSpec, RunSpec, SaveSpec, Source, ToolError, TransferError,
                      plain_name, reason)
@@ -44,7 +44,6 @@ BUILD = re.compile(rb"\.(stable|rc\d*|beta\d*|alpha\d*|dev\d*)((?:\.(?:mono|doub
 NUMBER = re.compile(rb"(?<![\d.])([34])\.(\d+)(?:\.(\d+))?\Z")
 BPTC = range(22, 25)  # Image.Format of Godot 3
 SPACES = "".join(map(chr, range(33)))  # what the engine's strip_edges() removes
-SHARED = {"desktop", "documents", "downloads", "public", "shared", "桌面", "文稿", "下载"}  # everything lies there
 # What isn't data of the game: programs for any system and their libraries, and texts for people
 PROGRAMS = {".exe", ".dll", ".pdb", ".lnk", ".url", ".bat", ".cmd", ".app", ".dmg", ".sh", ".so", ".x86", ".x86_32",
             ".x86_64", ".arm64", ".apk"}
