@@ -263,6 +263,20 @@ class RecognisingTests(Case):
         put(self.tmp / "box", {**WINDOWS, "Game.exe": fixtures.exe(sections=[(".enigma1", b"x")])})
         self.assertIn("with Enigma Virtual Box", self.told(self.tmp / "box"))
 
+    def test_pages_that_do_without_the_script(self):
+        """Many games that weren't made with RPG Maker have a js/main.js, too."""
+        for number, (page, files) in enumerate((
+                ('<script>\n// load("js/main.js")\n</script><script src="app.js"></script>', {}),
+                ('<base href="app/"><script src="js/main.js"></script>', {"game/app/js/main.js": ""}),
+                ('<script src="js/main.js"></script>', {"game/js/plugins.js": ""}))):
+            game = self.game(nw_game, name=str(number), **{"game/index.html": page, **files})
+            self.assertEqual(game.problems, [], page)
+        # with the engine's data, or the name that MZ gives every game, it is one of RPG Maker's
+        for name, files in (("data", {"game/data/System.json": {}}),
+                            ("name", {"package.json": {"name": "rmmz-game", "main": "game/index.html"}})):
+            folder = nw_game(self.tmp / name, **{"game/index.html": page, **files})
+            self.assertIn("without its file game/js/main.js, which", self.told(folder))
+
     def test_other_nwjs_games_that_cant_be_converted(self):
         put(self.tmp / "game", {"nw.dll": b"", "Game.exe": fixtures.exe(),
                                 "package.json": {"main": "http://example.com"}})

@@ -59,7 +59,7 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 | `package.nw` as a file (a .zip file with another name) | rename it to `package.zip`, open it in Finder, choose the folder `package` that comes out |
 | the same .zip file behind the program (`copy /b nw.exe+package.nw Game.exe`) | a line for the Terminal app that does it with `unzip`. `ditto` can't read such a program, so Finder may not either (not tried) |
 | `main` in `package.json` names a page that isn't there (often all of `www` is missing) | the name of that file; copy the whole game again |
-| the page or `js/main.js` wants the engine's script and that is missing | the same |
+| a `<script>` of the page, or `js/main.js`, wants a script of the engine and that is missing | the same. `js/main.js` itself counts only in RPG Maker's games (`data/System.json`, or the name `rmmz-game`): others have a file of that name, too. A page with `<base>` isn't checked. |
 | only files of NW.js | the same, without a name |
 
 Any folder with a `package.json` beside NW.js's files counts as an unpacked `package.nw`, whatever it is called, and it

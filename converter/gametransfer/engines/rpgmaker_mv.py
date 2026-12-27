@@ -97,8 +97,7 @@ def inspect(source):
         system = _json(root / web / "data" / "System.json")
         system = system if isinstance(system, dict) else {}
         lost = _lost_script(root, page, web)
-        rpg_maker = core or lost and lost.endswith(("js/rpg_core.js", "js/rmmz_core.js"))
-        if not rpg_maker and not (manifest and _nwjs_folder(root)):
+        if not (core or lost) and not (manifest and _nwjs_folder(root)):
             continue
         game = _game(source, root, manifest, page, web, core, system)
         game.facts["options"] = options
@@ -135,11 +134,17 @@ def _nwjs_folder(root):
 
 
 def _lost_script(root, page, web):
-    """A script of RPG Maker that the page or js/main.js wants and that isn't there, or None."""
+    """A script of RPG Maker that the page or js/main.js wants and that isn't there, or None. Other games have a
+    js/main.js as well, and may do without it."""
     html = re.sub(r"<!--.*?-->", "", _text(root / page, 1 << 18), flags=re.DOTALL)
-    wanted = [posixpath.join(folder, name)
-              for folder, code in ((posixpath.dirname(page), html), (web, _text(root / web / "js/main.js", 1 << 18)))
-              for name in re.findall(r"""["'](js/(?:rpg_core|rmmz_core|main)\.js)["']""", code)]
+    wanted = re.findall(r"""<script\b[^>]*\ssrc\s*=\s*["']?(js/(?:rpg_core|rmmz_core|main)\.js)\b""", html, re.I)
+    if re.search(r"<base\b", html, re.I):  # its scripts are somewhere else
+        wanted = []
+    if not (_has(root / web, "data/System.json") or _package(root).get("name") == "rmmz-game"):
+        wanted = [name for name in wanted if name != "js/main.js"]
+    wanted = [posixpath.join(posixpath.dirname(page), name) for name in wanted]
+    code = _text(root / web / "js/main.js", 1 << 18)
+    wanted += [posixpath.join(web, name) for name in re.findall(r"""["'](js/rmmz_core\.js)["']""", code)]
     return next((name for name in wanted if not _has(root, name)), None)
 
 
