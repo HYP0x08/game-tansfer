@@ -329,8 +329,10 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   at once and pass alone. `test_preflight` has one assertion that is out of date upstream.
 - `engines/unity` holds a **commit** of game-porter (`engines/unity.commit`). Uncommitted work there isn't included:
   commit it there, then run `scripts/update_unity.sh`.
-- **After an import, run `tests/run.py unity unity_texts`.** They name what is new for people: sentences of game-porter's
-  report without a Chinese text, and warnings that only its log has.
+- **After an import, run `tests/run.py unity`.** It names what is new for people: sentences of game-porter without a
+  Chinese text, and warnings that only its log has. A sentence that nobody sees goes into `tests/unity-not-shown.txt`.
+- **Test translations with the real texts.** Made-up reasons in a test hid that the real ones had no translation. Copy
+  them from the source, or let the source say them.
 - **Never let a Mac thread wait in a signal handler.** That breaks off what it was waiting for in the kernel. CoreAudio's
   thread never recovers from it: the sound was gone until the game was restarted. Stop threads with `thread_suspend`.
 - **Unity 6 has other names for the engine functions of objects**: `Camera::get_targetTexture_Injected(System.IntPtr)`

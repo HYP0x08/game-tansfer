@@ -1,0 +1,48 @@
+# Texts in engines/unity/converter/gameport that have no translation of their own (test_unity_texts.py).
+# Each of the forms they can have is translated:
+Steam library version mismatch: game needs {} symbol{} not in the local Mac Steam library ({} skipped).
+This game uses Unity {}, which stores its files in {} format that the converter can't read yet.
+Unity {}'s Mac player will be downloaded from Unity when you convert ({}, {}once for this Unity version). No Unity Editor needed.
+The Mac Steam library on this Mac ({}) is from another Steam version: it lacks {} function{} this game uses.
+This game's sound uses FMOD{}, and there is no Mac FMOD library on this Mac yet.
+Download FMOD for Unity{}, the .unitypackage, from fmod.com (free account needed), then add it here or put it in {}.
+{}.x (best {} or newer; the first two numbers must match)
+Download Steamworks.NET_{}.unitypackage (listed under release {}, Assets)
+Steamworks.NET .unitypackage (under a release's Assets; the game needs one from about when it was made)
+{} Or install Unity {} with Mac Build Support ({}) in Unity Hub.
+{} (about a minute)
+{} ({} of {} parts)
+# Names, and what is only in the log, in report.json or in the report's technical details:
+Mac Build Support ({})
+{} (player-only; layouts {})
+{} (before that: {})
+{}: {} {} ({})
+Unity Player version {} ({}).
+The game doesn't use graphics jobs.
+Kept on ("graphics_jobs": "keep" in local.json).
+Kept on: no hang is known for Unity {}. If the game hangs, convert again with "graphics_jobs": "off" in local.json.
+Turned off ("graphics_jobs": "off" in local.json); multithreaded rendering stays on.
+Turned off: with graphics jobs, Unity {}'s Mac player can hang (Metal deadlock); multithreaded rendering stays on.
+The game has no sound files.
+The loop finder isn't built (run converter/helpers/build_soundloops.sh once).
+Turned off ("sound_loops": false in local.json).
+All {} translated graphics effects ({} distinct programs), compiled with this Mac's Metal compiler the way the game compiles them when it runs.
+The graphics effects the converter translated, compiled with this Mac's Metal compiler.
+Unity's own Mac effects (not translated)
+One start of the game in test mode (its own home folder, no internet, no access to other files or the real saves), until its first scene loaded, then {} more seconds.
+Initializing Metal device caps:
+Lines that explain it:
+Last lines of the log:
+# Game Transfer doesn't use this:
+Unity wasn't run to make it (--no-unity).
+Check what a Windows Unity game needs before converting it.
+Action needed (download or set up)
+Not ready to convert: do the steps above first.
+Not ready to convert. To convert without the parts above anyway, use gameport.convert with --allow-missing-packages.
+# Mistakes of the converter's own, for bug reports:
+Packing patch changed the assembly size.
+Expected {} changed byte(s), found {}.
+ClassLayout table row count changed after packing patch.
+{} Steamworks struct(s) still have PackingSize == 8 after patching.
+{}: damaged metadata ({})
+Non-Steamworks ClassLayout row changed: {}.{}.

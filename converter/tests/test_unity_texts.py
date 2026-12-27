@@ -1,13 +1,16 @@
-"""What the imported game-porter tells people at the end of a conversion is translated, whatever the game needs."""
+"""What the imported game-porter tells people is translated, whatever the game needs."""
 import json
 import re
 import subprocess
 import unittest
+from pathlib import Path
 
 from gametransfer import paths, python
 from gametransfer.language import translate
+from test_language import texts
 
 NEWER_PYTHON = python.find((3, 10))
+HOME = paths.ROOT / "engines/unity/converter"
 # Runs in game-porter's own Python: its report about made-up conversions with one and with twelve of everything
 REPORTS = '''
 import ast, json, sys
@@ -54,7 +57,8 @@ def reports():
                             steam={"status": "installed", "bundles": ["a.bundle"], "patched_structs": n, "app_id": 480})
         yield built({"saves": {"at_risk": ["~/Library/ACME"], "separate": False}, "test_mode": {"command": "/A/B/Play"},
                      "boot_test": {"state": "failed", "message": "It didn't start.", "log": "/A/B/player.log",
-                                   "real_saves_changed": ["~/Library/ACME"], "video_errors_total": n}, "shader_check": {"state": "failed", "message": "It can draw."}},
+                                   "real_saves_changed": ["~/Library/ACME"], "video_errors_total": n},
+                     "shader_check": {"state": "failed", "message": "It can draw."}},
                     None, {"native_plugins": ["steam_api64.dll", "fmodstudio.dll"]}, launcher={},
                     steam={"status": "version_mismatch", "missing_symbols": n}, mac_video_shader={"file": "x"},
                     fmod={"status": "version_mismatch", "missing_symbols": n, "game_version": "2.02.07"})
@@ -71,8 +75,11 @@ def reports():
     for status in "incompatible_arch", "unreadable_bindings", "no_interop_source":
         yield built(None, None, {"native_plugins": ["steam_api64.dll"]}, steam={"status": status})
     for status in report.FMOD_LEFT_OUT:
-        for game, mac, reason in (("2.02.07", "2.02.01", "the game uses FMOD 2.02.07 and the Mac library is FMOD 2.02.01"),
-                                  ("2.01.05", "2.02.35", "the game uses FMOD 2.01.05"), (None, None, None)):
+        for game, mac, reason in (  # fmod.py's
+                ("2.02.07", "2.02.01", "the game needs 3 FMOD functions the Mac library (FMOD 2.02.01) doesn't have"),
+                ("2.02.07", "2.02.01", "the game needs 1 FMOD function the Mac library (FMOD 2.02.01) doesn't have"),
+                ("2.01.05", "2.02.35", "the game uses FMOD 2.01.05 and the Mac library is FMOD 2.02.35; the first two "
+                                       "numbers must match"), (None, None, None)):
             yield built(None, None, {"native_plugins": ["fmodstudio.dll"]},
                         fmod={"status": status, "game_version": game, "mac_version": mac, "reason": reason})
 
@@ -96,7 +103,7 @@ print(json.dumps({"texts": sorted(filter(None, texts)), "never": never}))
 class UnityReportTests(unittest.TestCase):
     @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
     def test_everything_it_says_is_translated(self):
-        done = subprocess.run([str(NEWER_PYTHON), "-c", REPORTS], cwd=paths.ROOT / "engines/unity/converter",
+        done = subprocess.run([str(NEWER_PYTHON), "-c", REPORTS], cwd=HOME,
                               env={"PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         found = json.loads(done.stdout)
@@ -105,6 +112,22 @@ class UnityReportTests(unittest.TestCase):
         english = {text: translate(text, "zh-Hans") for text in found["texts"]}
         english = [text for text, said in english.items() if re.search(r"([A-Za-z']+[ ,;:]+){4}[A-Za-z']", said)]
         self.assertEqual(english, [], "Without a translation in languages/zh-Hans.unity.json.")
+
+    def test_what_the_other_modules_say(self):
+        """Reasons that the report passes on, steps, and errors: whole sentences in the source."""
+        listed = Path(__file__).with_name("unity-not-shown.txt").read_text(encoding="utf-8").splitlines()
+        not_shown = {line for line in listed if not line.startswith("#")}
+        english = {}
+        for path in sorted((HOME / "gameport").glob("*.py")):
+            for _, text in texts(path) if path.name != "report.py" else ():
+                text = re.sub(r"\{\w+\}", "{}", text.strip())
+                example = text.replace("{}", "x") + " x" * text.endswith(":")
+                if re.fullmatch(r"[A-Z{].*[.:)!?]", text) and text.count(" ") > 2 and \
+                        translate(example, "zh-Hans") == example:
+                    english[text] = path.name
+        self.assertEqual({text: name for text, name in english.items() if text not in not_shown}, {},
+                         "Without a translation in languages/zh-Hans.unity.json, or a line in unity-not-shown.txt.")
+        self.assertEqual(not_shown - set(english), set(), "Not needed in unity-not-shown.txt any more.")
 
 
 if __name__ == "__main__":

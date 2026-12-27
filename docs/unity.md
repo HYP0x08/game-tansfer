@@ -66,8 +66,10 @@ game-porter's own table of tested games is in `engines/unity/README.md`. In this
 
 - the import passes game-porter's test suite (docs/testing.md names the known exceptions);
 - the bridge is tested with a stand-in process: events, exit codes, cancelling, save folders (`tests/test_unity.py`);
-- every sentence that game-porter's report can have is there in Chinese: `tests/test_unity_texts.py` lets the imported
-  `report.py` describe made-up conversions, and fails when a part of it was never reached;
+- what game-porter tells people is there in Chinese. `tests/test_unity_texts.py` lets the imported `report.py` describe
+  made-up conversions and fails when a part of it was never reached. In the other modules it looks for whole sentences
+  without a translation; those that nobody sees are in `tests/unity-not-shown.txt`, with the reason. It can't find a
+  reason that isn't a whole sentence ("truncated blocks info"), and what Unity or macOS say themselves stays English;
 - `check` was run on a real Windows game (Unity 6000.3.10f1, Mono, an MIT-licensed one from GitHub): ready to convert;
 - a game of Unity 2019.3 is refused with the reason, as it should be.
 
