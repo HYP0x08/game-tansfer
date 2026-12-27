@@ -118,7 +118,9 @@ source with `_config()` and `OWN_SETTINGS`; run the tests with the real engine; 
   Resources/mkxp-z license.txt
 ```
 
-Not copied: programs beside `Game.ini`, `RGSS*.dll`, saves beside the program, `Thumbs.db` and the like.
+Not copied: programs beside `Game.ini`, `RGSS*.dll`, saves beside the program, `Thumbs.db` and the like. Every folder of
+the game is there (all but `__MACOSX`), also one that held only such files: games save in folders of their own, and one
+that is missing stops them. VX Ace's own `System\` often holds nothing but the library.
 
 `mkxp.json` (`_config()`; the engine accepts comments, we write plain JSON):
 

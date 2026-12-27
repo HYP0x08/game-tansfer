@@ -72,6 +72,8 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   summary said so. The script now checks the finished program.
 - **One line of Ruby 1.8 (`when 1:`) stops the whole game** in today's Ruby. Only scripts that don't compile are
   changed, and only in memory.
+- **An empty folder can be part of a game.** Games save into `Save\` or `System\` and stop when it is missing. Both were
+  left out of the app when they held only Finder's notes or RPG Maker's library.
 - **No `prepend` on anything that a game's script can extend.** Games use `alias`, which leads back to itself after a
   `prepend` ("stack level too deep"). Nearly all extend `Graphics.update`, so good games failed the test start.
 

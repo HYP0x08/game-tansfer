@@ -9,6 +9,7 @@ reports to the test start. docs/rpgmaker-xp-vx-ace.md has the details, the evide
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import zlib
@@ -38,8 +39,8 @@ SHIPPED = ("ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb")  # mkxp-z's 
 SCRIPTS = ("compat.rb", "saves.rb", "test.rb")
 INSTRUMENTS = "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls"
 
-JUNK = {".ds_store", "thumbs.db", "desktop.ini", "__macosx", "mkxp.json"}
-RGSS_DLL = re.compile(r"rgss\d+\w*\.dll", re.I)
+# Not needed in an app: notes of Finder and Windows, and RPG Maker's library
+USELESS = re.compile(r"\.ds_store|thumbs\.db|desktop\.ini|\._.*|rgss\d+\w*\.dll", re.I)
 FONTS = (".ttf", ".otf", ".ttc")
 SAVE_NAME = re.compile(r".*(save|セーブ|存档|存檔).*\.(rxdata|rvdata2?|sav|save|dat)", re.I)
 
@@ -447,6 +448,7 @@ def build(game, runtime, app, ctx):
     for i, (src, name) in enumerate(files):
         ctx.stage("Copying the game", i / len(files))
         app.copy(src, f"Game/{name}")
+    _tidy(app.contents / "Game")
     for font in _fonts(game):
         app.copy(font, f"Game/Fonts/{font.name}")
     filenames.put_right(app.contents / "Game", game.facts)
@@ -471,24 +473,23 @@ def build(game, runtime, app, ctx):
 
 
 def _own_files(game):
-    """[(path, path relative to the game's folder)] of the game's own files and folders: everything but the Windows
-    program and library, the saves, and the two files we write ourselves."""
+    """[(path, its name)] of the game's own files and folders beside the program: all but Windows programs, the saves,
+    and the two files that we write ourselves."""
     seeds = set(_saves_here(game))
-    out = []
+    return [(path, path.name) for path in _listing(game.folder) if path.is_dir() or not (
+        path in seeds or path.name == game.facts["ini"] or path.name.lower() == "mkxp.json"
+        or path.suffix.lower() == ".exe")]
 
-    def add(folder, prefix):
-        for path in _listing(folder):
-            low = path.name.lower()
-            if low in JUNK or low.startswith("._") or RGSS_DLL.fullmatch(low) or path in seeds:
-                continue
-            if not prefix and (low.endswith(".exe") or path.name == game.facts["ini"]):
-                continue
-            if path.is_dir() and any(RGSS_DLL.fullmatch(p.name) or p.name.lower() in JUNK for p in _listing(path)):
-                add(path, f"{prefix}{path.name}/")
-            else:
-                out.append((path, prefix + path.name))
-    add(game.folder, "")
-    return out
+
+def _tidy(folder):
+    """Take useless files out of the app's copy of the game. Their folders stay, also when nothing else was in them:
+    games save in folders of their own and stop when one is missing."""
+    for top, folders, names in os.walk(folder):
+        for name in filter(USELESS.fullmatch, names):
+            os.unlink(os.path.join(top, name))
+        for name in [name for name in folders if name.lower() == "__macosx"]:  # what a zip file from a Mac brings
+            shutil.rmtree(os.path.join(top, name))
+            folders.remove(name)
 
 
 def _fonts(game):

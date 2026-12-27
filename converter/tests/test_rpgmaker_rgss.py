@@ -422,6 +422,18 @@ class BuildTests(Games):
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)], check=True)
         self.assertEqual(self.contents(folder), before)
 
+    def test_every_folder_gets_into_the_app(self):
+        """Games save in folders of their own and stop when one is missing."""
+        folder = self.game(3, files={
+            "System/RGSS301.dll": b"no", "Save/.DS_Store": b"", "Save/Deep/Thumbs.db": b"", "Notes/desktop.ini": b"",
+            "Audio/BGM/._a.ogg": b"", "Tools.exe/readme.txt": b"a folder", "Data/__MACOSX/._x": b"", "__MACOSX/x": b""})
+        (folder / "Empty/Deep").mkdir(parents=True)
+        inside = self.convert(folder) / "Contents/Game"
+        self.assertEqual(sorted(str(p.relative_to(inside)) for p in inside.rglob("*") if p.is_dir()), [
+            "Audio", "Audio/BGM", "Data", "Empty", "Empty/Deep", "Notes", "Save", "Save/Deep", "System", "Tools.exe"])
+        self.assertEqual(sorted(self.contents(inside)), [
+            "Data/Scripts.rvdata2", "Game.ini", "Tools.exe/readme.txt", "mkxp.json"])
+
     def test_settings(self):
         (self.data / "rtp/RPGVXAce/Graphics").mkdir(parents=True)
         folder = self.game(3, settings=ini(3, "É 試験 😀", RTP="RPGVXAce"), Main="Win32API.new('KGL2.klib', 'x', '', '')")
@@ -1073,6 +1085,7 @@ def play
   count = save ? File.open(save, "rb") { |f| Marshal.load(f) } : 0
   File.open("Save1.dat", "wb") { |f| Marshal.dump(count + 1, f) }
   save_data("\u5973\u738b", "Other.dat")
+  File.open("Backup/Save1.dat", "wb") { |f| f.write("1") }
   say "folder #{Dir.pwd}"
   say "played #{count} times before, #{load_data("Other.dat")}, #{load_data("Data/Own.dat")}"
   Audio.bgm_play("Audio/BGM/theme", 1, 100)
@@ -1161,9 +1174,12 @@ class EngineTests(Games):
             self.skipTest(f"that cache has no mkxp-z {rgss.VERSION}")
 
     def real_game(self, version, title, packed=False):
-        return self.game(version, f"{title} {version}", ini(version, title), packed=packed, Game=GAME, Main=MAIN[version],
-                         files={"Data/Own.dat": dump("own"), "Graphics/Pictures/Back.png": png(64),
-                                "Audio/BGM/theme.mid": MIDI})
+        folder = self.game(version, f"{title} {version}", ini(version, title), packed=packed, Game=GAME,
+                           Main=MAIN[version], files={"Data/Own.dat": dump("own"), "Audio/BGM/theme.mid": MIDI,
+                                                      "Graphics/Pictures/Back.png": png(64)})
+        (folder / "Backup").mkdir()  # the game saves there, too
+        (folder / "Backup/.DS_Store").write_bytes(b"")
+        return folder
 
     def test_converted_games(self):
         for version, title, packed in ((1, "冒険の書", False), (2, "Émile 😀", True), (3, "勇者の試験", True)):
