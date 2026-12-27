@@ -187,7 +187,8 @@ SIGNS = [
     ("air", "Adobe AIR", ["META-INF/AIR/application.xml"], None),
     ("dxlib", "DX Library", ["*.dxa", "DxLib*.dll"], None),
     ("electron", "Electron", ["resources/app.asar", "resources/app/package.json"], None),
-    ("nwjs", "NW.js", ["nw.dll", "package.nw"], None),
+    ("nwjs", "NW.js", ["nw.dll", "package.nw"],
+     "Only those can be converted whose package.json names a page in the game's own folder."),
     ("flash", "Flash", ["*.swf"], None),
     ("java", "Java", ["*.jar"], None),
 ]

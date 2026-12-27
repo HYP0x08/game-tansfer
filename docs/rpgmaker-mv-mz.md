@@ -49,6 +49,20 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
   are searched for it (`_compiled`): in the page, the engine or `main.js` it is a problem, in a plugin that is switched
   on only a warning. What today's NW.js does with such a file wasn't tried.
 
+**Packed or incomplete.** `inspect` returns these games with a problem that says what to do:
+
+| What is there | What the user is told |
+|---|---|
+| `package.nw` as a file (a .zip file with another name) | rename it to `package.zip`, open it in Finder, choose the folder `package` that comes out |
+| the same .zip file behind the program (`copy /b nw.exe+package.nw Game.exe`) | a line for the Terminal app that does it with `unzip`. `ditto` can't read such a program, so Finder may not either (not tried) |
+| `main` in `package.json` names a page that isn't there (often all of `www` is missing) | the name of that file; copy the whole game again |
+| the page or `js/main.js` wants the engine's script and that is missing | the same |
+| only files of NW.js | the same, without a name |
+
+Any folder with a `package.json` beside NW.js's files counts as an unpacked `package.nw`, whatever it is called, and it
+can be chosen itself: its program and NW.js's files are then around it (`_nwjs_folder`). We don't unpack by ourselves
+yet.
+
 What is copied: everything but the Windows files of NW.js (`_is_nwjs_file`, only when that runtime lies in the game's
 folder; a game's own files in `locales/` and its own `credits.html` are kept), saves, `package.json`, and leftovers like
 `.DS_Store` and `.git`.

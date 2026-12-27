@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import convert, detect, language, macapp, saves
+from gametransfer import convert, detect, language, macapp, preflight, saves
 from gametransfer.engines import rpgmaker_mv as mv
 from gametransfer.model import Source, ToolError
 
@@ -174,9 +174,83 @@ class RecognisingTests(Case):
                             "Node.js, no window": {"package.json": {"main": "index.js"}, "index.js": ""},
                             "Electron": {"package.json": {"main": "index.html"}, "index.html": "", "ffmpeg.dll": b""},
                             "outside": {"nw.dll": b"", "package.json": {"main": "../index.html"}},
+                            "a page elsewhere": {"nw.dll": b"", "package.json": {"main": "https://example.com/a.html"}},
                             "damaged": {"nw.dll": b"", "package.json": "[1, 2", "index.html": ""}, "empty": {}}.items():
             (self.tmp / name).mkdir()
             self.assertIsNone(mv.inspect(Source(put(self.tmp / name, files))), name)
+
+    def told(self, path):
+        """The problem with a game that can't be converted; everything that is asked about any game gets an answer."""
+        out = preflight.preflight(path)
+        game, backend = detect.identify(path)
+        backend.saves(game), backend.needs(game, {})
+        self.assertEqual((backend, out["ok"], out["blockers"]), (mv, False, game.problems))
+        for text in game.problems:
+            self.assertNotRegex(language.translate(text, "zh-Hans"), " (the|is|are) ")
+        return " ".join(game.problems)
+
+    def test_a_game_in_one_file(self):
+        """Doing what the text says leads to the game, whether the new folder is chosen or the one around it."""
+        own = {"mv": put(self.tmp / "own", {"package.json": {"main": "www/index.html"}, "www/index.html": "<html>",
+                                            "www/js/rpg_core.js": "", "www/data/System.json": {"gameTitle": "夜の庭"},
+                                            "www/img/霧が.png": "fog"}),
+               "other": put(self.tmp / "other", {"package.json": {"main": "index.html"}, "index.html": "<html>"})}
+        for name, folder in own.items():
+            shutil.make_archive(str(self.tmp / name), "zip", folder)
+            packed, title = (self.tmp / f"{name}.zip").read_bytes(), "夜の庭" if name == "mv" else f"Dr. Fog's {name}"
+            game = put(self.tmp / "1" / f"Dr. Fog's {name}", {
+                **WINDOWS, "Game.exe": fixtures.exe(), "package.nw": packed})
+            for chosen in (game, game / "Game.exe", game / "package.nw"):
+                self.assertIn("change its name to package.zip", self.told(chosen))
+            (game / "package.nw").rename(game / "package.zip")  # what Finder does then
+            subprocess.run(["/usr/bin/ditto", "-x", "-k", game / "package.zip", game / "package"], check=True)
+            self.check_unpacked(game, title)
+            inside = put(self.tmp / "2" / f"Dr. Fog's {name}", {**WINDOWS, "Game.exe": fixtures.exe(appended=packed)})
+            line = self.told(inside).partition("The line: ")[2]
+            subprocess.run(["/bin/sh", "-c", line], capture_output=True)  # it has a warning about the program before it
+            self.check_unpacked(inside, title)
+        (game / "package.zip").rename(game / "package.nw")
+        self.check_unpacked(game, title)  # also with the packed file still there
+        shutil.rmtree(game / "package")
+        put(game, {"package.nw": packed[:-30]})
+        self.assertIn("this file is damaged", self.told(game))
+
+    def check_unpacked(self, folder, title):
+        for chosen in (folder, folder / "package"):
+            game, backend = detect.identify(chosen)
+            self.assertEqual((backend, game.problems, game.folder, game.title, game.app_name, game.exe),
+                             (mv, [], folder / "package", title, title, folder / "Game.exe"))
+            self.assertEqual({name.split("/")[0] for _path, name in mv._own_files(game)},
+                             {"www"} if title == "夜の庭" else {"index.html"})
+
+    def test_incomplete_copies(self):
+        mv_page = '<!-- <script src="js/main.js"> --><script src="js/rpg_core.js">'
+        mz_page = "<script src='js/main.js'>"
+        engine = {"js/main.js": 'const scriptUrls = ["js/rmmz_core.js"];'}
+        for number, (make, files, gone, name) in enumerate((
+                (mv_game, {}, "www", "www/index.html"), (mz_game, {}, "index.html", "index.html"),
+                (nw_game, {}, "game", "game/index.html"),
+                (mv_game, {"www/index.html": mv_page}, "www/js", "www/js/rpg_core.js"),
+                (mz_game, {"index.html": mz_page}, "js", "js/main.js"),
+                (mz_game, {"index.html": mz_page, **engine}, "js/rmmz_core.js", "js/rmmz_core.js"))):
+            folder = make(self.tmp / str(number), **files)
+            self.assertEqual(detect.identify(folder)[0].problems, [])
+            shutil.rmtree(folder / gone) if (folder / gone).is_dir() else (folder / gone).unlink()
+            for chosen in (folder, next(folder.glob("*[er].exe"))):
+                self.assertIn(f"can't start without its file {name}, which", self.told(chosen))
+        put(self.tmp / "web", {"index.html": mv_page})  # a copy without NW.js
+        self.assertIn("js/rpg_core.js", self.told(self.tmp / "web"))
+        put(self.tmp / "engine", {**WINDOWS, "Game.exe": fixtures.exe()})
+        self.assertIn("only the engine, NW.js", self.told(self.tmp / "engine"))
+        put(self.tmp / "box", {**WINDOWS, "Game.exe": fixtures.exe(sections=[(".enigma1", b"x")])})
+        self.assertIn("with Enigma Virtual Box", self.told(self.tmp / "box"))
+
+    def test_other_nwjs_games_that_cant_be_converted(self):
+        put(self.tmp / "game", {"nw.dll": b"", "Game.exe": fixtures.exe(), "package.json": {"main": "http://example.com"}})
+        game, backend = detect.identify(self.tmp / "game")
+        self.assertIsNone(backend)
+        self.assertRegex(game.problems[0], "can't convert those yet. Only those can be converted whose package.json")
+        self.assertNotRegex(language.translate(game.problems[0], "zh-Hans"), "Only|yet")
 
     def test_compiled_code(self):
         """Without the engine's own scripts there is no game; without one plugin there may be."""

@@ -9,7 +9,7 @@ an RPG Maker game and is a Godot game.
 |---|---|
 | Unity | `<Name>_Data/` with `globalgamemanagers` or `data.unity3d` |
 | RPG Maker MV / MZ | `js/rpg_core.js` / `js/rmmz_core.js`, in `www/` (MV) or beside the .exe (MZ) |
-| Other NW.js games | `package.json` whose `main` is a page, and files of NW.js (`nw.dll`, `nw.pak`, ...) |
+| Other NW.js games | `package.json` whose `main` is a page, and files of NW.js (`nw.dll`, `nw.pak`, ...) in the same folder or around it |
 | RPG Maker XP / VX / VX Ace | `Game.ini` naming `RGSS1xx` / `RGSS2xx` / `RGSS3xx.dll`; `Game.rgssad`, `.rgss2a`, `.rgss3a` |
 | RPG Maker 2000 / 2003 | `RPG_RT.ldb` and `RPG_RT.lmt`; the database says which of the two |
 | Godot | a pack that starts with `GDPC`: a `.pck` file, or appended to the .exe (which then ends with `GDPC`) |
@@ -46,9 +46,12 @@ found out: [file-names.md](file-names.md).
 ## Recognised, but there is no backend yet
 
 `detect.SIGNS`: GameMaker, Ren'Py, KiriKiri, Wolf RPG Editor, SRPG Studio, NScripter, Unreal, LÖVE, XNA/MonoGame/FNA,
-Cocos2d-x, Clickteam Fusion, Adobe AIR, DX Library, Electron, NW.js games in one packed file, Flash, Java. The user gets
-the engine's name and a plain "can't convert those yet". A new backend goes into `engines/`, its name into
+Cocos2d-x, Clickteam Fusion, Adobe AIR, DX Library, Electron, NW.js without a page that could be started, Flash, Java.
+The user gets the engine's name and a plain "can't convert those yet". A new backend goes into `engines/`, its name into
 `engines.MODULES`, and its line out of `SIGNS`.
+
+NW.js games that are packed or incomplete aren't among them: they can be converted once their files are there, and the
+user is told how to get there ([rpgmaker-mv-mz.md](rpgmaker-mv-mz.md), "Packed or incomplete").
 
 ## Not a game folder
 

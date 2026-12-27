@@ -11,12 +11,13 @@ import platform
 import plistlib
 import posixpath
 import re
+import shlex
 import subprocess
 import tempfile
 from dataclasses import replace
 from pathlib import Path
 
-from .. import filenames
+from .. import detect, filenames
 from .. import saves as save_folders
 from ..language import translate
 from ..macapp import clone
@@ -93,25 +94,88 @@ def inspect(source):
         core = next((c for c in CORES if (root / web / c[0]).is_file()), None)
         system = _json(root / web / "data" / "System.json")
         system = system if isinstance(system, dict) else {}
-        if core is None and not (manifest and any(_has(source.folder, name) for name in RUNTIME_SIGNS)):
+        lost = _lost_script(root, page, web)
+        if not (core or lost in [file for file, *_names in CORES] or manifest and _nwjs_folder(root)):
             continue
         game = _game(source, root, manifest, page, core, system)
         game.facts["options"] = options
+        if lost:
+            game.problems.append(_incomplete(posixpath.join(web, lost)))
         return game
-    return None
+    return _without_a_page(source)
 
 
 def _roots(folder):
-    """Folders that may be the game's: the one above when someone chose "www", the chosen one, package.nw in it."""
+    """Folders that may be the game's: the one above when someone chose "www", the chosen one, package.nw in it. That
+    one has another name when it was a file that somebody has unpacked."""
     if folder.name.lower() == "www" and (folder.parent / "package.json").is_file():
         yield folder.parent
     yield folder
     if (folder / "package.nw").is_dir():
         yield folder / "package.nw"
+    if _sign(folder):
+        yield from (folder / name for name in Source.names(folder) if _has(folder / name, "package.json"))
 
 
 def _has(folder, name):
     return (folder / name).is_file()
+
+
+def _sign(folder):
+    """A file by which NW.js itself is recognised in this folder, or None."""
+    return next((name for name in RUNTIME_SIGNS if _has(folder, name)), None)
+
+
+def _nwjs_folder(root):
+    """Where the Windows version of NW.js is, and so the game's program: among its files or around them, or None."""
+    return next((folder for folder in (root, root.parent) if _sign(folder)), None)
+
+
+def _lost_script(root, page, web):
+    """A script of RPG Maker that the page or js/main.js wants and that isn't there, or None."""
+    code = re.sub(r"<!--.*?-->", "", _text(root / page, 1 << 18), flags=re.DOTALL)
+    code += _text(root / web / "js/main.js", 1 << 18)
+    wanted = re.findall(r"""["'](js/(?:rpg_core|rmmz_core|main)\.js)["']""", code)
+    return next((name for name in wanted if not _has(root / web, name)), None)
+
+
+def _incomplete(name):
+    return f"The game can't start without its file {name}, which is missing. This copy is incomplete: copy or unpack " \
+           "the whole game again."
+
+
+def _without_a_page(source):
+    """NW.js without the game's first page: a Game whose problem says where that is, or None."""
+    folder, manifest = source.folder, _package(source.folder)
+    sign, page = _sign(folder), _main(manifest)[0]
+    if not sign:
+        return None
+    game = _game(source, folder, manifest, page or "www/index.html", None, {})
+    game.facts["options"], game.evidence = "", [f"it has {sign}"]
+    closed = game.exe and detect._closed(game.exe, detect._program(game.exe))
+    packed = folder / "package.nw"
+    if packed.is_file() and "package.json" in detect._zipped(packed):
+        problem = "The game's files are packed in package.nw, which is a .zip file with another name. In Finder, " \
+                  "change its name to package.zip and confirm the change. Then open it with a double click. That " \
+                  "makes a folder called package. Choose that folder here."
+    elif packed.is_file():
+        problem = "The game's files are in package.nw, and this file is damaged. Copy or download the game again."
+    elif game.exe and "package.json" in detect._zipped(game.exe):
+        line = " ".join(map(shlex.quote, ("/usr/bin/unzip", "-q", str(game.exe), "-d", str(folder / "package"))))
+        problem = f"The game's files are packed inside {game.exe.name}. The Mac's Terminal app can take them out: " \
+                  "open it, paste the line that follows and press Return. That makes a folder called package. Choose " \
+                  f"that folder here. The line: {line}"
+    elif closed:
+        problem = closed[2]
+    elif page and not page.startswith(".."):
+        problem = _incomplete(page)
+    elif not _has(folder, "package.json"):
+        problem = "Here is only the engine, NW.js. The game's own files are missing: package.json and usually a " \
+                  "folder called www. Copy or unpack the whole game again."
+    else:
+        return None
+    game.problems = [problem]
+    return game
 
 
 def _json(path):
@@ -141,14 +205,19 @@ def _package(root):
 
 def _page(root, manifest):
     """(the game's first page relative to root, what the game puts behind it): ("www/index.html", "?mode=1")."""
-    main, names = manifest.get("main"), []
-    if isinstance(main, str) and main and "://" not in main:
-        path, options = re.match(r"([^?#]*)(.*)", main, re.DOTALL).groups()
-        names.append((posixpath.normpath(path.replace("\\", "/").lstrip("/")), options))
-    for name, options in names + [("www/index.html", ""), ("index.html", "")]:
-        if not name.startswith("..") and (root / name).is_file():
+    for name, options in (_main(manifest), ("www/index.html", ""), ("index.html", "")):
+        if name and not name.startswith("..") and (root / name).is_file():
             return name, options
     return None, ""
+
+
+def _main(manifest):
+    """What package.json names as the first page, in two parts as above; (None, "") for none or one on the internet."""
+    main = manifest.get("main")
+    if not isinstance(main, str) or not main or "://" in main:
+        return None, ""
+    path, options = re.match(r"([^?#]*)(.*)", main, re.DOTALL).groups()
+    return posixpath.normpath(path.replace("\\", "/").lstrip("/")), options
 
 
 def _game(source, root, manifest, page, core, system):
@@ -163,12 +232,14 @@ def _game(source, root, manifest, page, core, system):
         code = _text(root / web / file, 1 << 22)
         found = re.search(r"RPGMAKER_VERSION\s*=\s*[\"']([\d.]+)", code)
         version = found.group(1) if found else None
-    game = Game(engine=engine, engine_name=name, title=title or (exe.stem if exe else root.name), folder=root,
+    if not title:  # the folder with everything, not "package"
+        title = exe.stem if exe and not detect.generic(exe.stem) else (_nwjs_folder(root) or root).name
+    game = Game(engine=engine, engine_name=name, title=title, folder=root,
                 engine_version=version, exe=exe, support="supported" if engine in PLAYED else "experimental",
                 evidence=[f"it has {posixpath.join(web, file)}" if file else f"package.json starts {page} with NW.js"])
     game.facts = {"page": page, "window": [window.get("width"), window.get("height")],
                   "encrypted": bool(system.get("hasEncryptedImages") or system.get("hasEncryptedAudio")),
-                  "runtime_here": any(_has(root, name) for name in RUNTIME_SIGNS),
+                  "runtime_here": bool(_sign(root)),
                   "windows_switches": manifest.get("chromium-args"),
                   **filenames.look(root, lambda: _texts(root / web))}
     whole, game.facts["compiled"] = _compiled(root, page, web)
@@ -220,7 +291,7 @@ def _program(source, root):
     may lie beside it, and may be the chosen one."""
     def order(exe):
         return not _is_nwjs(exe), not os.path.samefile(exe, source.path), exe.name.lower() != "game.exe"
-    programs = Source(root if root == source.folder.parent else source.folder).programs()
+    programs = Source(_nwjs_folder(root) or (root if root == source.folder.parent else source.folder)).programs()
     return min((p for p in programs if p.stem.lower() not in HELPERS), key=order, default=None)
 
 
