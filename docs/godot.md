@@ -215,7 +215,8 @@ the game, in `MacOS` (which is also the working folder at the start) and in `Res
   for a save folder, without the version). Each file gets there in one step, and only those that this start has changed:
   the game can be open twice. What it has deleted is noted in `.game-transfer-deleted`.
 - The next start puts it back and leaves out what was deleted (an empty folder stays). These files win over the game's
-  own, also over those of a newer version of the game. Whoever deletes that folder starts afresh.
+  own, also over those of a newer version of the game, and also when one is a file and the other a folder. Whoever
+  deletes that folder starts afresh.
 - One warning names the files and the folder. A game that writes nothing there has no such folder and no warning.
 - A cancel stops the game and then does the same. After a crash of Game Transfer itself or a power cut the changes are
   lost.

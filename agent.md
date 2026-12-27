@@ -56,6 +56,8 @@ things work is in `docs/`.
 - **A link to the user's file is no protection: a game writes through it.** Games that keep settings or levels beside
   their program changed the user's own folder when they were played without converting. Give them clones, and keep what
   they have written, or their progress is gone with the temporary app.
+- **A copy put over a folder meets the other kind.** A game can delete a folder and write a file with its name, and its
+  next version can bring one where the old one had the other. `os.replace` then fails at every start: make room first.
 - **`--headless` needs neither the screen nor the sound system** in all versions from 4.0 on, so games can be
   test-started without disturbing anyone. Godot 3's Mac programs can't do that.
 

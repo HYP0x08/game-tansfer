@@ -46,11 +46,11 @@ class PlayTests(test_godot.Files):
         self.file("data/runtimes/godot/4.6.1-stable/runtime.json", json.dumps(
             {"size": len(script), "sha256": hashlib.sha256(script).hexdigest()}).encode())
 
-    def play(self, body):
+    def play(self, body, folder=None):
         """What the game writes, and the warnings."""
         self.engine(body)
         self.events.clear()
-        code, lines, _seconds = run.play(self.game, config={}, emit=self.events.append, limit=20)
+        code, lines, _seconds = run.play(folder or self.game, config={}, emit=self.events.append, limit=20)
         self.assertEqual(code, 0, lines)
         return " ".join(" ".join(lines).split()), [event["message"] for event in self.events if event["event"] == "warning"]
 
@@ -102,6 +102,33 @@ class PlayTests(test_godot.Files):
         self.assertEqual(self.contents(self.place), before)
         self.play('echo back > "$here/saves/1.sav"')  # deleted once, and now there again
         self.assertEqual(self.play('cat "$here/saves/1.sav"'), ("back", []))
+
+    def test_a_file_where_a_folder_was(self):
+        """And the other way round: by the game itself, or because its next version brings the other one. The game's own
+        files give way, and it can be played."""
+        both = '"$here/data" "$here/../Resources/data"'
+        for what, first, then, brings, wanted in (
+                ("a file for a folder of the game", f'rm -rf {both}; echo x > "$here/data"', "", None, "x"),
+                ("a folder for a file of the game", f'rm -f {both}; mkdir "$here/data"; echo x > "$here/data/1"', "",
+                 None, "x"),
+                ("a file for a folder it has made", 'mkdir -p "$here/data/a"; echo 1 > "$here/data/a/1"',
+                 f'rm -rf {both}; echo x > "$here/data"', None, "x"),
+                ("a folder for a file it has made", 'echo 1 > "$here/data"',
+                 f'rm -f {both}; mkdir -p "$here/data/a"; echo x > "$here/data/a/1"', None, "x"),
+                ("a folder in the next version", 'echo x > "$here/data"', "", "data/a.txt", "x"),
+                ("a file in the next version", 'mkdir -p "$here/data/a"; echo x > "$here/data/a/1"', "", "data", "x")):
+            shutil.rmtree(self.place, ignore_errors=True)
+            folder = self.temp / what / "Hero"
+            self.file(f"{what}/Hero/Hero.exe", embedded(game()))
+            if "of the game" in what:
+                self.file(f"{what}/Hero/" + ("data/b/a.txt" if "for a folder" in what else "data"), b"old")
+            with self.subTest(what):
+                self.assertEqual(len(self.play(first, folder)[1]), 1)
+                if brings:
+                    self.file(f"{what}/Hero/{brings}", b"new")
+                self.play(then, folder)
+                for _start in range(2):
+                    self.assertEqual(self.play('cat $(find "$here/../Resources/data" -type f)', folder), (wanted, []))
 
     def test_playing_twice_at_the_same_time(self):
         """Each window of the game only keeps what it has changed itself."""

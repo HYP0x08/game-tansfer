@@ -59,6 +59,7 @@ class Beside:
         for file in folders.files(copy):
             path = file.relative_to(copy)
             if path.parts[0].lower() not in self.own:
+                _make_room(self.resources, path)
                 (self.resources / path).parent.mkdir(parents=True, exist_ok=True)
                 os.replace(file, self.resources / path)
                 if not os.path.lexists(self.macos / path.parts[0]):
@@ -81,6 +82,7 @@ class Beside:
                 for path in gone:
                     folders.remove(self.place / path)
                 for path in new:
+                    _make_room(self.place, Path(path))
                     _move(now[path][2], self.place / path)
                 if deleted != _deleted(self.place):
                     _move(self._list(deleted), self.place / folders.DELETED)
@@ -104,11 +106,19 @@ def _deleted(place):
         return set()
 
 
+def _make_room(top, path):
+    """Before a file gets to this place: a folder with its name goes, and so does a file with the name of one of its
+    folders. The game has made one of the other, or its next version has."""
+    for folder in reversed(path.parents):
+        if not (top / folder).is_dir():
+            folders.remove(top / folder)
+    if (top / path).is_dir():
+        folders.remove(top / path)
+
+
 def _move(file, target):
     """In one step, also when the user's home is on another disk than the temporary folder."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.is_dir():  # the game has made a file of a folder
-        folders.remove(target)
     try:
         os.replace(file, target)
     except OSError as exc:
