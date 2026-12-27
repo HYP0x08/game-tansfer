@@ -211,6 +211,8 @@ its own quests or settings with `split("\n")`. `lines()` in `saves.rb` does the 
 - for files without a zero byte and without a `\r` that stands alone. Ruby's `:textmode` turns that one into `\n` as well.
   So a text in UTF-16 keeps its `\r\n`.
 
+One thing is stricter in such a text than in others: `read` with a number after `ungetc` ends with an `IOError`.
+
 `WritePrivateProfileString` writes `\n`, so that a game that also reads its settings file with `File` finds the same lines
 as on Windows.
 
@@ -298,6 +300,9 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 
 - **Ruby's `:textmode` isn't what Windows does**: it makes `\n` of a single `\r`, too. `Marshal` writes the number 8 as
   that byte, so a volume of 8 that a game kept in an `.ini` came back as 5. See "Lines of texts".
+- **Bytes above 127 can't be written with `"w"`** (`f.write(Marshal.dump(200))`): `Encoding::UndefinedConversionError`,
+  because the engine's Ruby wants to turn them into UTF-8. `"wb"` and `Marshal.dump(200, f)` work. Ruby 1.8 didn't mind,
+  so an XP or VX game may do it and would stop there. Nothing is done about it yet.
 - **Texts from `ENV` have no encoding in the engine's Ruby.** Joined with others they stop the game
   (`Encoding::CompatibilityError`) as soon as both have letters outside ASCII: so every game with a Japanese or Chinese
   title that keeps its files in `%APPDATA%`. Our tests with ordinary Ruby had passed. The same tests in the engine found
@@ -349,7 +354,7 @@ draw text in several scripts, play MIDI, save in several ways and count how ofte
 | A window, a Dock icon | the same | none: the list of windows was looked at all the time |
 | The pictures, looked at | XP open, VX encrypted, VX Ace encrypted | size, colours, Latin, Japanese and Chinese text right |
 | Saving and loading while it runs; points of a picture through `RtlMoveMemory` | all nine; the three of `EngineTests` | right |
-| 76 checks: files, folders, names, settings, functions and folders of Windows, texts, pictures, fonts. 4 more at the next start: what was deleted, renamed and written, the player's `mkxp.json` | XP open and VX Ace open, titles in GBK | right |
+| 80 checks: files, folders, names, settings, functions and folders of Windows, texts, pictures, fonts. 4 more at the next start: what was deleted, renamed and written, the player's `mkxp.json` | XP open and VX Ace open, titles in GBK | right |
 | The same in a game that extends all the functions that our scripts change, with `alias` (twice) and with modules | XP, VX and VX Ace, open | right |
 | `when 1:` in a script, and in a script inside an event | three XP samples; XP and VX | repaired, the game runs |
 | Patches and a sound font of a game made for mkxp-z | XP and VX Ace open, converted and played | found (macOS's instruments under another name, not listened to) |
