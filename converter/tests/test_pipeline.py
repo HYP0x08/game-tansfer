@@ -816,7 +816,7 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.assertEqual((self.done()["message"], self.done()["summary"]["next_steps"]),
                          ("The package X isn't here.", steps))
         code, said = self.typed(run, self.game)  # it may do without
-        self.assertEqual((code, said[:3]), (0, ["The package X isn't here.", *steps]))
+        self.assertEqual((code, said[1:4]), (0, ["The package X isn't here.", *steps]))
         report = self.convert(allow_missing=True, test="off")
         self.assertEqual(report["summary"]["next_steps"][1:3], steps)
 
@@ -840,7 +840,8 @@ echo "engine ready"; echo "title shown"; exec sleep 30
         self.convert()
         self.assertEqual((self.done()["message"], self.done()["summary"]["next_steps"]),
                          (" ".join(texts), ["Run x.sh.", "Copy it."]))
-        self.assertEqual(self.typed(run, self.game), (1, ["It has to be built.", "- Run x.sh."]))
+        self.assertEqual(self.typed(run, self.game), (1, ["[inspect] Looking at the game", "It has to be built.",
+                                                          "- Run x.sh."]))
 
     def test_how_far_it_is(self):
         """That is one line below the messages, only in Terminal, and gone at the end. A download says nothing else."""
@@ -855,16 +856,22 @@ echo "engine ready"; echo "title shown"; exec sleep 30
             self.assertIn(["[tools] Getting it", number], [lines[-2:] for lines in screen.seen])
 
     def test_what_is_said_in_chinese(self):
-        """The log, line by line: the command line and the app's details show it while something is going on."""
+        """Line by line on the command line. The app's details have the same, from the events and from the log."""
         (self.game / "saved").write_text("1")
         self.before = self.contents(self.game)
         self.engine.seed, self.engine.note = [self.game / "saved"], "The game was closed."
         _code, said = self.typed(convert, self.game, self.out, "--test", "off", language="zh-Hans")
         self.assertEqual(said[:-3], [
-            "[inspect] Fake Game: Fake Engine 1.0 (里面有 fake.dat)", "[tools] 正在准备 Fake Engine 的 Mac 版引擎",
-            "[tools] 正在获取", "[assemble] 正在组装 Mac App", "[assemble] 正在为这台 Mac 签名", "[boot_test] 跳过试运行",
-            "[boot_test] 试运行 (已跳过): 已关闭试运行。", "[boot_test] 已复制 Windows 版游戏自带的存档。",
-            "[boot_test] 注意：游戏已关闭。"])
+            "[inspect] 正在识别游戏", "[inspect] Fake Game: Fake Engine 1.0 (里面有 fake.dat)",
+            "[tools] 正在准备 Fake Engine 的 Mac 版引擎", "[tools] 正在获取", "[assemble] 正在组装 Mac App",
+            "[assemble] 正在为这台 Mac 签名", "[boot_test] 跳过试运行", "[boot_test] 试运行 (已跳过): 已关闭试运行。",
+            "[boot_test] 已复制 Windows 版游戏自带的存档。", "[boot_test] 注意：游戏已关闭。", "[report] 正在写报告"])
+        shutil.rmtree(self.out)
+        with redirect_stderr(io.StringIO()) as log, mock.patch.object(convert, "json_events", lambda: self.events.append), \
+                mock.patch.object(cancel, "on_signals"), mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "zh-Hans"}):
+            convert.main([str(self.game), str(self.out), "--test", "off", "--progress-json"])
+        self.assertEqual(log.getvalue().splitlines(), [  # nothing that the events say
+            "[inspect] Fake Game: Fake Engine 1.0 (里面有 fake.dat)", "[boot_test] 注意：游戏已关闭。"])
 
     def test_which_engine_a_package_is_for(self):
         self.engine.PACKAGES = ("fake-sounds",)

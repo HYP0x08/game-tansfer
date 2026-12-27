@@ -121,8 +121,6 @@ class Context:
         text, last = self._last
         if self._message == text and progress - last < 0.004:
             return
-        if self._message != text:
-            self.log(translate(self._message))
         self._last = (self._message, progress)
         self._emit({"event": "stage", "stage": self._step, "message": self._message, "progress": round(progress, 3)})
 

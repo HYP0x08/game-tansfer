@@ -24,6 +24,7 @@ Wolf RPG Editor
 SRPG Studio
 Enigma Virtual Box
 {}: {}
+{} ({}):
 The engine {} was made with wasn't recognised, so it can't be converted.{}
 Recognised the game: {}
 It has only been built so far, not started.

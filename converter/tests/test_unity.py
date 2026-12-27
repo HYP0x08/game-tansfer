@@ -1,4 +1,5 @@
 """The bridge to the Unity backend, with a stand-in for game-porter that sends the same events."""
+import io
 import json
 import os
 import signal
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -209,12 +211,15 @@ class UnityTests(unittest.TestCase):
 
     def test_every_step_is_said_on_the_command_line(self):
         """As for the other engines: above all, that a window is going to open. Once, not for each part."""
-        said = []
-        self.convert("steps", log=said.append)
-        self.assertEqual([line for line in said if line.startswith(("[code]", "[boot_test]"))],
-                         ["[code] Translating", "[boot_test] Starting it (a window opens)"])
+        with redirect_stderr(io.StringIO()) as screen, mock.patch.dict(os.environ, {"GAMETRANSFER_LANG": "en"}):
+            emit, log = convert.on_screen()
+            self.convert("steps", log=log)
+            for event in self.events:
+                emit(event)
         self.assertEqual([event["message"] for event in self.events[1:5]], [
             "Translating", "Translating (2 of 3 parts)", "Starting it (a window opens)", "It has started"])
+        self.assertEqual([line for line in screen.getvalue().splitlines() if line.startswith(("[code]", "[boot_test]"))],
+                         ["[code] Translating", "[boot_test] Starting it (a window opens)", "[boot_test] It has started"])
 
     def test_saves_elsewhere(self):
         disk = self.tmp / "disk"

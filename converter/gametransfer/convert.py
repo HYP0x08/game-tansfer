@@ -13,6 +13,7 @@ import atexit
 import errno
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -28,6 +29,7 @@ from .paths import alive, expand, inside, load_config, shown
 from .pipeline import Context
 
 WORK = ".game-transfer-work-"
+COUNTED = re.compile(r" \([\d,]+ of .*\)|\d")  # what changes in a message while a step goes on: "(2 of 3 parts)"
 # The test start: without a window where the engine can do that, and with one only if that found a problem; never with
 # a window; with a window, for a look at the first screen; not at all
 TESTS = ("auto", "quiet", "window", "off")
@@ -140,7 +142,6 @@ def _checks(report, app, test_dir, plan, spec, ctx, emit, test):
     the problem too, unless the engine is sure of it or no window may be shown."""
     def note(name, done):
         report["checks"][name] = done
-        ctx.log(f"{translate(reports.NAMES[name])} ({translate(done['state'])}): {translate(done['message'])}")
         emit({"event": "check", "name": name, "state": done["state"], "message": done["message"]})
     starts = {"auto": [plan.quiet, plan], "quiet": [plan.quiet], "window": [plan], "off": []}[test]
     starts, tried = [start for start in starts if start], []
@@ -218,15 +219,7 @@ def _moved(folder, saves_to, game, name, warn, last=False):
 def _delegated(game, backend, output, emit, log, test, allow_missing, saves_to):
     """A backend that does the whole conversion itself (Unity): pass its events on and add the save folder. Its test
     start always shows a window."""
-    step = None
-
-    def tell(event):  # each new step is said on the command line, too, as pipeline.Context does it for the others
-        nonlocal step
-        if event.get("event") == "stage" and event.get("stage") != step:
-            step = event.get("stage")
-            log(f"[{step}] {translate(event.get('message'))}")
-        emit(event)
-    done = dict(backend.convert(game, output, tell, log, test in ("auto", "window"), allow_missing))
+    done = dict(backend.convert(game, output, emit, log, test in ("auto", "window"), allow_missing))
     cancel.no_more()
     emit = _whoever_listens(emit)
     start, _, more = (done.get("headline") or "").partition(": ")
@@ -414,19 +407,33 @@ def json_events():
 
 
 def on_screen():
-    """(emit, log) for somebody who reads along: the messages, and in Terminal one line below them that says how far it
-    is. A download of some hundred MB says nothing else until it is finished."""
-    live, shown = bool(sys.stderr) and sys.stderr.isatty(), ""
+    """(emit, log) for somebody who reads along: each step, what the checks have shown, what the log has beyond that, and
+    in Terminal one line below it all that says how far it is. A download of some hundred MB says nothing else until it
+    is finished."""
+    live, shown, said = bool(sys.stderr) and sys.stderr.isatty(), "", (None, "")
 
     def log(text, end="\n"):  # as one piece: Unity's messages come from threads
         print(("\r    \r" if live else "") + text + end + shown, end="", file=sys.stderr, flush=True)
 
+    def words(event):
+        nonlocal said
+        text, before = event.get("message") or "", said
+        if event["event"] == "stage":
+            said = event["stage"], COUNTED.sub("", text)
+            return "" if said == before else f"[{said[0]}] {translate(text)}"
+        if event["event"] == "check":
+            name = reports.NAMES.get(event["name"])
+            about = f"{translate(name)} ({translate(event['state'])}): " if name else ""
+            return f"[{said[0]}] {about}{translate(text)}"
+        return ""  # the others are said at the end
+
     def emit(event):
         nonlocal shown
-        before, shown = shown, f"{event['progress']:.0%}" if live and event.get("event") == "stage" else ""
-        if shown != before:
+        line, before = words(event), shown
+        shown = f"{event['progress']:.0%}" if live and event["event"] == "stage" else ""
+        if line or shown != before:
             with suppress(OSError):  # the window was closed: that comes as a signal, too
-                log("", end="")
+                log(line, end="\n" if line else "")
     return emit, log
 
 
