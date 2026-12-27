@@ -126,6 +126,31 @@ class UnityTests(unittest.TestCase):
         (other / "globalgamemanagers").write_bytes(bytes(60))
         (self.data.parent / "Other.exe").write_bytes(b"MZ")
         self.assertEqual(unity.inspect(Source(self.data.parent / "Other.exe")).title, "Other")
+        for chosen in (self.data, self.data.parent / "My Game.exe", self.data.parent / "Other.exe"):
+            self.assertEqual(unity.inspect(Source(chosen)).problems, [], chosen)
+
+    def test_two_games_in_one_folder(self):
+        shutil.copytree(self.data, self.data.parent / "Demo_Data")
+        game = unity.inspect(Source(self.data.parent))
+        self.assertEqual((game.folder / "My Game_Data", game.problems), (self.data, []))  # Demo has no program
+        (self.data.parent / "Demo.exe").write_bytes(b"MZ")
+        problem = "This folder has more than one game: Demo, My Game. Choose one of them."
+        self.assertEqual(preflight.preflight(self.data.parent)["blockers"], [problem])
+        self.assertEqual((self.convert()["result"], self.events[-1]["message"]), ("unsupported", problem))
+        self.assertFalse((self.out / "MyGame.app").exists())
+        for program in ("Demo.exe", "My Game.exe"):
+            (self.data.parent / program).unlink()
+        self.assertEqual(unity.inspect(Source(self.data.parent)).problems, [problem])
+
+    def test_unitys_chinese_edition(self):
+        for version in ("2022.3.2f1c1", "2022.3.2f1"):
+            (self.data / "globalgamemanagers").write_bytes(bytes(48) + version.encode() + bytes(9))
+            self.assertEqual(unity.inspect(Source(self.data)).engine_version, version)
+
+    def test_a_packed_version_over_a_loose_one(self):
+        for pack, version in (b"UnityFS\0\0\0\0\b5.x.x\x002022.3.10f1\0", "2022.3.10f1"), (b"else", "2021.3.5f1"):
+            (self.data / "data.unity3d").write_bytes(pack)
+            self.assertEqual(unity.inspect(Source(self.data)).engine_version, version)
 
     def test_what_unitys_folder_looks_like(self):
         """Other engines have a ..._Data folder, too, and other folders may have one of Unity's files."""
@@ -297,7 +322,8 @@ class UnityTests(unittest.TestCase):
 
     @unittest.skipUnless(NEWER_PYTHON, "needs Python 3.10")
     def test_the_names_that_game_porter_gives(self):
-        names = [["ACME", "Star"], ["ACME Inc.", "My Game!"], ["会社", "夏の庭"], ["", " "], ["Ünï", "B: C-1"]]
+        names = [["ACME", "Star"], ["ACME Inc.", "My Game!"], ["会社", "夏の庭"], ["", " "], ["Ünï", "B: C-1"], ["A", ".x/y"],
+                 ["A", "..."]]
         code = "import json, sys; from gameport.assemble import app_identity as name; " \
                "print(json.dumps([name(*pair) for pair in json.loads(sys.argv[1])]))"
         done = subprocess.run([str(NEWER_PYTHON), "-c", code, json.dumps(names)], capture_output=True, text=True,

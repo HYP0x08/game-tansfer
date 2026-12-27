@@ -15,13 +15,14 @@ import threading
 from pathlib import Path
 
 from .. import boot, paths, python
+from ..detect import some
 from ..language import remember, translate
 from ..model import Action, Game, InputError, Need, SaveSpec, ToolError
 
 ID, NAME = "unity", "Unity"
 PACKAGES = ("steam", "fmod", "unity_player")  # what install_package() takes
 HELPERS = ("hlslcc", "il2cpp_toolchain")  # the programs of game-porter's own in its checklist; setup.sh makes them
-VERSION = re.compile(rb"\d{1,4}\.\d+\.\d+[abcfpx]\d+")
+VERSION = re.compile(rb"\d{1,4}\.\d+\.\d+[abcfpx]\d+(c\d+)?")  # 2022.3.2f1c1 is one of Unity's Chinese edition
 OF_UNITY = re.compile(r"UnityCrashHandler(32|64)?\.exe|UnityPlayer\.dll|GameAssembly\.dll", re.I)  # beside every game
 SUPPORT = "~/Library/Application Support"
 IDENTIFIER = "local.gameporting."  # what game-porter's bundle identifiers begin with
@@ -35,22 +36,28 @@ NO_PYTHON = ("Unity games need Python 3.10 or newer (3.11 for IL2CPP games). Ins
 
 
 # ---- recognising ---------------------------------------------------------------------------------------------------
-def _data_folder(source):
+def _data_folders(source):
     """The game's <Name>_Data folder: the chosen folder itself, or in it. A chosen program has one with its own name;
-    others next to it belong to other games."""
+    others next to it belong to other games. More than one when that leaves it open."""
     def is_data(path):
         return path.name.lower().endswith("_data") and \
             any(os.path.isfile(path / name) for name in ("globalgamemanagers", "data.unity3d"))
     if is_data(source.folder):
-        return source.folder
+        return [source.folder]
     if source.is_file and not OF_UNITY.fullmatch(source.path.name):
         own = source.find(f"{source.path.stem}_Data")
-        return own if own and is_data(own) else None
-    return next(filter(is_data, map(source.folder.joinpath, source.names(source.folder))), None)
+        return [own] if own and is_data(own) else []
+    found = sorted(filter(is_data, map(source.folder.joinpath, source.names(source.folder))))
+    # Beside a program that has its data, a folder without one is no second game: nothing could start it on Windows.
+    return [data for data in found if _program(data).is_file()] or found
+
+
+def _program(data):
+    return data.parent / f"{data.name[:-5]}.exe"
 
 
 def _version(data):
-    for name in ("globalgamemanagers", "data.unity3d"):
+    for name in ("data.unity3d", "globalgamemanagers"):  # as Unity: loose files beside a pack are an older version's
         try:
             with open(data / name, "rb") as f:
                 found = VERSION.search(f.read(4096))
@@ -62,26 +69,31 @@ def _version(data):
 
 
 def inspect(source):
-    data = _data_folder(source)
-    if not data:
+    found = _data_folders(source)
+    if not found:
         return None
+    data = found[0]
     try:
         lines = (data / "app.info").read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         lines = []
     company, product = (lines + ["", ""])[:2]
-    exe = data.parent / f"{data.name[:-5]}.exe"
+    exe = _program(data)
     il2cpp = (data.parent / "GameAssembly.dll").is_file() or (data / "il2cpp_data").is_dir()
+    problems = []
+    if len(found) > 1:
+        names = some([path.name[:-5] for path in found], 5)
+        problems = [f"This folder has more than one game: {names}. Choose one of them."]
     return Game(engine=ID, engine_name=NAME, engine_version=_version(data), title=product or data.name[:-5],
                 company=company or None, folder=data.parent, exe=exe if exe.is_file() else None,
-                app_name=_app_name(product or data.name[:-5]), support="experimental",
+                app_name=_app_name(product or data.name[:-5]), support="experimental", problems=problems,
                 evidence=[f"it has a {data.name} folder with Unity's data"],
                 facts={"data": str(data), "backend": "il2cpp" if il2cpp else "mono", "product": product})
 
 
 def _app_name(product):
     """The name game-porter gives the app (assemble.app_identity)."""
-    return "".join(c for c in product if c.isalnum() or c in "-_.") or "Game"
+    return "".join(c for c in product if c.isalnum() or c in "-_.").lstrip(".") or "Game"
 
 
 def _identifier(company, product):
