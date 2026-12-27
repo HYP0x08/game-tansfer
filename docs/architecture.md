@@ -104,10 +104,10 @@ The rules are in [saves.md](saves.md). Whatever copies or replaces files that be
 
 ## Languages
 
-The code speaks English. `language.py` translates on the way out with `languages/zh-Hans.json` (and `zh-Hans.unity.json`
-for what game-porter says). Write a new message as one plain English sentence, add its translation, and run
-`tests/run.py language`: it collects the texts from the source and names those without an entry. The JSON report stays
-English, for bug reports.
+The code speaks English. `language.py` translates on the way out with `languages/zh-Hans.json` (`zh-Hans.engines.json` for
+what the backends say, `zh-Hans.unity.json` for game-porter). Write a new message as one plain English sentence, add its
+translation, and run `tests/run.py language`: it collects the texts from the source and names those without an entry
+(`languages/not-shown.txt` lists the texts that people never see). The JSON report stays English, for bug reports.
 
 ## The command line
 

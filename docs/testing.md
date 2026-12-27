@@ -40,7 +40,8 @@ Tests that need a real runtime or a real game are skipped unless the environment
 
 The Unity backend has its own suite: `cd engines/unity && PYTHONPATH=converter python3.11 -m unittest discover -s
 converter/tests` (several minutes; run modules side by side). `test_preflight` has one assertion that is out of date
-upstream ("steam or fmod" vs. "steam, fmod or unity_player").
+upstream ("steam or fmod" vs. "steam, fmod or unity_player"), and `test_cancel_...` can fail when many modules run at
+once; they pass alone.
 
 ## Before saying that a kind of game works
 

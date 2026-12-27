@@ -24,7 +24,8 @@ the latter follows links and would remove the notes of the user's own files.
 
 - **Name**: the .exe's name, unless it says nothing (`Game.exe`, `RPG_RT.exe`, `nw.exe`); then the title. The title in
   its own script is `CFBundleDisplayName`.
-- **Program**: named like the app when that name is plain ASCII, else `Game`: `codesign` crashes on some letters.
+- **Program**: named like the app when that name is plain ASCII, else `Game` (Godot games: `Godot`): `codesign` crashes
+  on some letters. In RPG Maker 2000 and 2003 games it is always a script called `start`.
 - **Identifier**: `local.gametransfer.<engine>.<title>`, ASCII letters and digits only. A Japanese or Chinese title
   becomes a short hash. Any other character breaks Metal's shader compiler while the game runs: its cache folder is
   named after the identifier.
