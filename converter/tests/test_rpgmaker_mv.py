@@ -2,6 +2,7 @@
 into the app (run by Node.js when this Mac has it). Everything is made up here. RealEngineTests starts the real NW.js and
 is skipped unless $GAMETRANSFER_TEST_RUNTIMES names a runtimes cache: run it after changing NW.js's version."""
 import hashlib
+import io
 import json
 import os
 import plistlib
@@ -15,7 +16,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from gametransfer import convert, detect, language, macapp, preflight, saves
+from gametransfer import convert, detect, filenames, language, macapp, preflight, saves
 from gametransfer.engines import rpgmaker_mv as mv
 from gametransfer.model import InputError, Source, ToolError
 
@@ -224,14 +225,43 @@ class RecognisingTests(Case):
             self.check_unpacked(game, title)
             inside = put(self.tmp / "2" / f"Dr. Fog's {name}", {**WINDOWS, "Game.exe": fixtures.exe(appended=packed)})
             line = self.told(inside).partition("The line: ")[2]
-            subprocess.run(["/bin/sh", "-c", line], capture_output=True)  # it has a warning about the program before it
+            done = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, cwd=self.tmp)
+            self.assertEqual((done.returncode, done.stdout + done.stderr), (0, ""))
             self.check_unpacked(inside, title)
+            for file in filter(Path.is_file, folder.rglob("*")):  # every one, also those with other letters than a to z
+                self.assertEqual((inside / "package" / file.relative_to(folder)).read_bytes(), file.read_bytes())
         (game / "package.zip").rename(game / "package.nw")
         self.check_unpacked(game, title)  # also with the packed file still there
         shutil.rmtree(game / "package")
         put(game, {"package.nw": packed[:-30], "package.json": {"main": "../other/index.html"}})
         self.assertIn("this file is damaged", self.told(game))
         self.assertEqual(detect.identify(game)[0].facts["web"], "www")  # nothing outside of it is looked through
+
+    def test_names_in_a_game_in_one_file(self):
+        """The line has to bring out every file, however the names are written: in UTF-8 without saying so, with the
+        backslashes of some Windows programs, or in the code page of a country (the conversion puts those right)."""
+        class Entry(zipfile.ZipInfo):
+            def _encodeFilenameFlags(self):
+                return self.filename.encode(self.comment.decode()), 0
+
+        for number, (code_page, slash, name) in enumerate((("utf-8", "/", "主角の家"), ("ascii", "\\", "home"),
+                                                           ("gbk", "/", "战斗开始"), ("cp932", "/", "表紙の絵"))):
+            files = {"package.json": {"main": "www/index.html"}, "www/index.html": "", "www/js/rpg_core.js": "",
+                     "www/data/System.json": {"gameTitle": "A", "title1Name": name}, f"www/img/titles1/{name}.png": "x"}
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w") as z:
+                for path, content in files.items():
+                    entry = Entry(path.replace("/", slash))
+                    entry.comment = code_page.encode()
+                    z.writestr(entry, content if isinstance(content, str) else json.dumps(content, ensure_ascii=False))
+            folder = put(self.tmp / f"{number} it's", {**WINDOWS, "Game.exe": fixtures.exe(appended=packed.getvalue())})
+            line = self.told(folder).partition("The line: ")[2]
+            done = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True, cwd=self.tmp)
+            self.assertEqual((done.returncode, done.stdout + done.stderr), (0, ""))
+            game = detect.identify(folder)[0]
+            found = {filenames.right_name(str(file.relative_to(game.folder)), game.facts)
+                     for file in game.folder.rglob("*") if file.is_file()}
+            self.assertEqual(found, set(files))
 
     def check_unpacked(self, folder, title):
         for chosen in (folder, folder / "package"):

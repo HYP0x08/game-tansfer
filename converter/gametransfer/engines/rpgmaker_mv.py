@@ -13,6 +13,7 @@ import posixpath
 import re
 import shlex
 import subprocess
+import sys
 import tempfile
 import unicodedata
 from dataclasses import replace
@@ -183,7 +184,7 @@ def _without_a_page(source):
     elif packed.is_file():
         problem = "The game's files are in package.nw, and this file is damaged. Copy or download the game again."
     elif game.exe and "package.json" in detect._zipped(game.exe):
-        line = " ".join(map(shlex.quote, ("/usr/bin/unzip", "-q", str(game.exe), "-d", str(folder / "package"))))
+        line = _unpacking(game.exe, folder / "package")
         problem = f"The game's files are packed inside {game.exe.name}. The Mac's Terminal app can take them out: " \
                   "open it, paste the line that follows and press Return. That makes a folder called package. Choose " \
                   f"that folder here. The line: {line}"
@@ -195,6 +196,23 @@ def _without_a_page(source):
         return None  # NW.js alone is no game: it may lie beside one. detect.SIGNS has a text for it
     game.problems = [problem]
     return game
+
+
+def _unpacking(program, folder):
+    """A line for Terminal that unpacks the .zip file behind a program. ditto can't read such a file, and unzip stops at
+    the first name with a letter like 主 or é. tar can do it, unless names are in the code page of a country. Python
+    makes other letters of those, which filenames.py puts right."""
+    def in_a_code_page(name):
+        try:
+            name.encode("cp437").decode("utf-8")  # zipfile takes every name for cp437 that isn't marked as UTF-8
+        except ValueError as exc:
+            return isinstance(exc, UnicodeDecodeError)
+    program, folder = str(program), str(folder)
+    if any(map(in_a_code_page, detect._zipped(program))):
+        commands = [[sys.executable or "/usr/bin/python3", "-I", "-m", "zipfile", "-e", program, folder]]
+    else:
+        commands = [["mkdir", "-p", folder], ["/usr/bin/tar", "-xf", program, "-C", folder]]
+    return " && ".join(map(shlex.join, commands))
 
 
 def _json(path):
