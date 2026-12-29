@@ -42,13 +42,22 @@ with macOS's own decoder. Thai and Hindi have tables that Python lacks, and in F
 **Three things that bytes need on the way back** (`as_bytes()`):
 
 - **Never NFC.** Korea's code page has 268 Chinese characters twice, for different readings (U+F900 to U+FAFF). A disk
-  keeps the two apart, `unicodedata.normalize("NFC", …)` doesn't, and then their bytes are gone. `composed()` leaves
-  them alone, and only puts ガ together.
+  keeps each as it was written, `unicodedata.normalize("NFC", …)` doesn't, and then their bytes are gone. `composed()`
+  leaves them alone, and only puts ガ together. (NFC also changes U+2F800 to U+2FA1D, but no code page here has those.)
 - **Private characters are bytes.** U+E000 and up stand for the user's own characters, counted through from the first row
   of that area. Bytes that have no character at all become the control character with their number (0x81 is U+0081).
   Without these two points 23 to 28 % of the names that a Korean Mac had read were lost.
 - **Japan's code page has some characters twice** (`TWICE`): 﨤 can be FB B3 or EE 97. Both are tried, and the one that
   makes a word is taken.
+
+**ガ, é and 각 are one character on Windows, and one or several on a Mac.** The disk (APFS) keeps what a program writes
+and finds the file either way; HFS+ always takes them apart. Unpacking the same .zip file, `ditto` and `unzip` left them in
+one piece and `tar` didn't (macOS 26.2). So whoever compares names has to put them together first: `composed()` here,
+`files.js` for MV and MZ, `saves.rb` and, since `gt3`, mkxp-z itself for XP, VX and VX Ace. EasyRPG Player always did
+(tried with Japanese, Korean and Western names in both forms). APFS itself takes many more for the same name: É and é,
+Σ and ς, ß and ss, U+F914 and U+6A02 (樂). But it lists each name as it was written, and a character that can't be seen
+(U+200C, U+200D, U+202A) counts, also in the name of a folder: see
+[RPG Maker XP, VX and VX Ace](rpgmaker-xp-vx-ace.md#pitfalls).
 
 **A name is put right with two code pages**: the one of the PC that packed the game, and the one in which the program
 read the names. `look()` finds this pair for games whose data is in Unicode (RPG Maker XP and newer; 2000 and 2003 have

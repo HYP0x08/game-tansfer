@@ -84,8 +84,10 @@ More in `docs/rpgmaker-mv-mz.md`, "Pitfalls".
   its page would, make a `<script>` of its content (`runTheGamesOwn` in `page.js`).
 - **`locales` and `credits.html` lie beside NW.js, but a game may use these names as well.** Look into a file before
   leaving it out because of its name.
-- **`ditto` can't read a .zip file with a program in front of it**, `/usr/bin/unzip` can. NW.js games are published that
-  way.
+- **`ditto` can't read a .zip file with a program in front of it**, and NW.js games are published that way. `tar` can.
+  `/usr/bin/unzip` can, too, but stops at the first name like `主角.png` and has only a part of the files out by then.
+  Nobody noticed as long as the test's packages had English names. Which program copes with which names:
+  `docs/rpgmaker-mv-mz.md`, "Packed or incomplete".
 
 ## RPG Maker XP, VX, VX Ace
 
@@ -95,8 +97,34 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   at the start of every game, because its libiconv doesn't know `utf-8-mac`. We build a pinned commit.
 - **Build options can vanish without an error.** ANGLE was missing from a build that had "succeeded"; one line of the
   summary said so. The script now checks the finished program.
-- **One line of Ruby 1.8 (`when 1:`) stops the whole game** in today's Ruby. Only scripts that don't compile are
-  changed, and only in memory.
+- **One line of Ruby 1.8 (`when 1:`) stops the whole game** in today's Ruby. The scripts are changed for that, only in
+  memory.
+- **A script that Ruby can read may still mean something else.** `x = f (1) + 2` was `f(1) + 2` and is `f(3)`; `return` in
+  a `proc` ended the proc and ends the function; a Chinese character counted as three, and scripts make widths of a
+  text's size, compare `name[0, 3]` with one character, or ask whether `text[i]` is below 128. No error says so. The
+  list: `docs/rpgmaker-xp-vx-ace.md`, "Old Ruby".
+- **Don't remember what an old Ruby did, ask it.** 1.8.1 and 1.9.2 can still be built on this Mac in a minute
+  (`docs/testing.md`, "Asking an old Ruby"). They corrected rules that we had from their source code, among them where a
+  statement begins: not behind `else`, `do` or `def name(a)`, not even in the next line. And they showed that most of
+  what we repaired in VX Ace's scripts can't be in them: its own Ruby couldn't read it either.
+- **Behind an error Ripper isn't to be trusted**: it takes a text for code, or a new line for one that doesn't count. And
+  its `token` can read past the end of a line, which crashes the engine. Correct one error at a time, from the top.
+- **A syntax tree leaves things out**: the last `return x` in a function is just `x` there, brackets are gone, and the
+  place of a list begins at its bracket. Look at the text at that place, too.
+- **`node.children` makes new objects each time.** Whether two parts are the same one, only their places say; and going
+  through a tree twice takes twice as long. Collect everything in one go.
+- **The engine has a small stack.** A function that calls itself for every part in a syntax tree ended with "stack level
+  too deep" in long scripts of `a + b + c + ...`. Use a list of what is still to do.
+- **F12 runs all scripts of the game again, in the same Ruby**, but not our own. Whatever is prepared once has to stand a
+  second run.
+- **`[game-transfer] error` in the log means one thing for the test start: the save folder can't be used.** Other
+  messages need other words.
+- **mkxp-z waits for ever for the first picture of a video that isn't Ogg Theora.** Our report said that such videos are
+  left out. Nobody had tried it, and every WMV stopped the game. What a report promises needs a test.
+- **A game's `rescue` misses the engine's `SDLError`**, e.g. for a damaged picture: it isn't a `StandardError`. RPG Maker's
+  own `RGSSError` is one.
+- **mkxp-z crashes when Ruby frees a viewport before a sprite in it.** Scripts forget both at the same time, and the
+  crash comes some scenes later. Keep what others need for as long as they need it (`VIEWPORTS` in `compat.rb`).
 - **Ruby raises an error when it searches a text with one wrong byte in it.** A single character in another encoding, in
   a comment of any script, kept the whole game from starting: our own search had failed. Search in the bytes (`text.b`).
 - **An empty folder can be part of a game.** Games save into `Save\` or `System\` and stop when it is missing. Both were
@@ -109,6 +137,8 @@ More in `docs/rpgmaker-xp-vx-ace.md`, "Pitfalls".
   written with `Marshal`: volume 8 became 5. Try such a change with every byte from 0 to 255, written and read again.
 - **The engine's Ruby has other settings than Ruby in Terminal.** It sets `Encoding.default_internal`, so data that a
   game writes without `b` ended with an error, but only in the engine. Tests of our scripts have to set the same.
+- **mkxp-z blames the script in the first line of the backtrace.** When a game opened a file that isn't there, that was
+  our `saves.rb`, as if the converter were at fault. `Exception#backtrace` puts our lines behind the game's now.
 
 ## RPG Maker 2000 and 2003
 
@@ -140,8 +170,18 @@ More in `docs/file-names.md`.
   `__CF_USER_TEXT_ENCODING` for the game's own country, not only for others.
 - **When several explanations fit, the one that changes least has to win.** Names of numbers fit every pair of code
   pages. The first one in the list was taken, and seven right names of the same game became nonsense.
+- **ガ, é and 각 can also be written as several characters**, and macOS's functions for paths (`NSURL`,
+  `fileSystemRepresentation`) always do that. The disk finds the file either way, but every comparison of names fails:
+  mkxp-z didn't find a single picture with such a letter in its name, and a game stops at the first one. No test had
+  noticed, because the names in ours (霧, カモメ) have no marks. **Use ガ, é and 각 in made-up names, in both forms**, and
+  𠮷 or an emoji: with one character of four bytes in any file name, no game started, because `iconv` stopped there.
+- **Windows doesn't tell É from é either, or Г from г**, not only A from a. `tolower` in C only knows a to z.
+- **Ruby on a Mac drops characters from paths that can't be seen**, such as U+200C in `بازی‌ها` and U+200D in 👩‍💻, in
+  `File.expand_path`, `absolute_path` and `require`. The disk doesn't, so nothing in such a folder was found, and no game
+  started there. Our build of mkxp-z has a Ruby that keeps them; `/usr/bin/ruby`, which runs some tests, doesn't. Run
+  the tests with the real engines once with such a name in `$TMPDIR`.
 - **`unicodedata.normalize("NFC", name)` destroys names.** Korea's code page has 268 Chinese characters twice, and NFC
-  makes one of the two. macOS keeps them apart. Use `filenames.composed()`.
+  makes one of the two. macOS lists each as it was written. Use `filenames.composed()`.
 - **Python's code pages aren't Windows' either**: no private characters (U+E000 and up) in cp932 beyond F9 and none in
   cp949, an error where Windows has a control character, and one of two for the characters that cp932 has twice.
 - **Signs say nothing about a language**: ① Ⅱ ♥ ² and emoji are in names everywhere. Counted as "no word", they made
@@ -261,6 +301,17 @@ More in `docs/file-names.md`.
   too, whatever a stand-in answers.
 - **A game may open another app** (its web page, a second program) through macOS, and that one runs without our
   protection. The profile denies `lsopen`.
+- **A game doesn't hear a key at every moment.** When a script plays a game (docs/testing.md), a key that comes while a
+  scene still opens is lost, and one that is held for some pictures counts twice. Wait for the scene, and take the key
+  away after the game has looked once (`Input.update`).
+- **Tests that pass may look at nothing.** Change one line of the code at a time, by a script, and see which changes no
+  test notices (`docs/testing.md`, "Do the tests notice anything?"). It was about one in ten, in code with many tests.
+- **A checker has to fail once, too.** Before believing that 16,000 pictures are the same, give it one that is wrong on
+  purpose, and look whether the thing in question occurs in what it reads at all: one of the faults could only show in 1
+  of 14 games. Inputs drawn by lot can be wrong themselves: a number that points outside of an array looked like a
+  fault of the translation.
+- **Output that was cut off misleads.** A traceback stood behind the 6,000 characters that a script of ours had kept,
+  so a rare fault stayed unexplained for hours. Write all of it into a file, and errors as well.
 - **A cancel can come between any two lines.** Between starting a program and noting its number it left a game running
   for good; during the clean-up it left folders behind; after the last step it reported "cancelled" for a finished app.
   See `boot.Output` and `cancel.py`.
@@ -331,6 +382,9 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
   isn't there. Put both into one `try`, and on `BaseException` move the old one back if its place is empty.
 - **`shutil.rmtree` loses against a program that still writes there.** Rename the folder first: whatever uses its old name
   fails from then on.
+- **`shutil.rmtree(ignore_errors=True)` can raise an error all the same** (`FileNotFoundError`, Python 3.10 and 3.11)
+  when several programs remove the same folder at that moment. In a thread that was to end a process, the process
+  stayed. Seen in 2 of 3,300 tries.
 - **In Python 3.10 `Path.rename` doesn't call `os.rename`.** A test that replaced the latter did nothing there. Run the
   tests on every Python that is supported, not only on the one at hand.
 
@@ -359,6 +413,12 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 - **Equal Direct3D code isn't an equal program.** Unity stores such code once for all passes that use it, and game-porter
   wrote each pass's Metal program over that place. The last one won: an outline in the fill's color, a pass that takes the
   nearest pixel but smooths. Comparing with Unity's own shaders didn't show it, because none of them has such passes.
+- **HLSLcc believes what it is told.** It crashes, or writes wrong code without a word, when a program writes into a
+  texture or reads whole numbers from one and the description of the program doesn't say so. Unity leaves that
+  description out, so game-porter has to find it in the Direct3D code: every such kind of texture needs a test.
+- **A guess about Unity's format needs a game that Unity itself built for Windows and for the Mac.** Both have the same
+  shaders, so what we make from the one must be what the other has. The first form of a new record looked right, passed
+  its tests, and was wrong. Find the passes by name: their numbers differ (docs/unity.md).
 - **Unity changes such things within a version.** 2021.3.9 and 2021.3.10 write shader objects differently, and the
   players of 2022.3.22 and 2022.3.45 want different headers. Read it from the files at hand, not from a table of versions.
 - **Code for one Unity version that no test runs can be broken from the start.** The part for 2020.3 had a wrong name in
@@ -417,6 +477,8 @@ The full list is in `docs/app.md`, "Pitfalls". Those that cost the most time:
 
 - `https://dl.nwjs.io/versions.json` is gone (404); the list is `https://nwjs.io/versions.json`.
 - mkxp-z publishes no releases, and its automatic builds are deleted after 90 days: never point a download at them.
+- **macOS's `unzip` stops at the first name like `主角.png`** ("disk full?") when the archive says that it comes from
+  DOS: that is every archive of GitHub, and many from Windows. `ditto -x -k`, `tar -xf` and Python's `zipfile` don't.
 - GitHub redirects release files to signed links that expire. Resolve the link again before each retry.
 - **Go on with a broken download only when it is certain to be the same file**: its checksum is known, or the rest comes
   with the same ETag. And read `Content-Range`: not every server sends the part that was asked for.

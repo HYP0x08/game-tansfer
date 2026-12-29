@@ -66,6 +66,28 @@ for one flag of the programs for VR headsets, and all 4,922 programs compile. It
 game of 2020.2 to 2023.2 was converted in this project. It doesn't show either what Unity's own shaders don't have, such as
 passes that share their code. For that the tests in `test_shader_layouts` and `test_translate` make up shaders.
 
+**A stricter check: games that Unity itself built for Windows and for the Mac.** Many open-source games offer both on
+GitHub. Their shaders come from the same source, so the Mac version is the right answer to every question about the
+format, and again nothing has to be started. On 2026-12-27 this was done with 14 games from 2020.3.15 to 6000.3.26 (only
+their data files were read):
+
+1. Convert the shaders of the Windows version. Match them with those of the Mac version by shader, name of the pass and
+   keywords. Unity leaves some passes out of one of the two, so the number of a pass is no use.
+2. Compare the records of parameters, the headers and the input maps of all 23,499 programs.
+3. Draw with both: the same made-up numbers go into both versions of 16,163 pairs of a vertex and a fragment program, in
+   memory, and the pictures are compared. The same for 773 programs of compute shaders and everything they write.
+
+Two things made good programs look bad. Numbers that are too large lead beyond the end of an array, where anything may
+stand. And the header says which parts of a color the player writes; whoever draws has to do the same.
+
+Results with the repairs of the next section: the headers are the same in all but 2 programs. 15,965 pairs draw the same
+picture bit for bit and 169 nearly the same (a thousandth). 19 differ: in 16 Unity uses another source on the Mac, and 3
+read arrays of multisampled textures, see below. 10 couldn't be drawn by the checking program. Of the compute programs 745
+write the same bit for bit and 28 nearly the same. Programs broken on purpose were noticed.
+
+**Known limit**: HLSLcc, as published, can't read arrays of multisampled textures (`Texture2DMSArray`): such a program
+always gets the same sample. Only VR, Unity's Frame Debugger and HDRP with MSAA have them.
+
 **One place in the file, several programs.** Unity stores the same Direct3D code once, however many passes use it. What a
 pass calls its properties, its inline samplers and the members of its constant buffers aren't in that code, but a Metal
 program has them. So `shaders.py` gives each pass its own Metal program where they differ.
@@ -74,6 +96,20 @@ program has them. So `shaders.py` gives each pass its own Metal program where th
 shader model 6 have another format (DXIL): a pass with one is left out, and the report names it.
 
 From 6000.5.0 on Unity writes a newer file format (23), which the converter can't read yet. It says so.
+
+## Faults found on 2026-12-27, not imported yet
+
+Most of them came up in the comparison above, the last one in a test that ends the converter by force. They are repaired
+and tested in a copy of game-porter, but neither committed there nor imported here, because that needs the user's word:
+
+| Fault | What it does |
+|---|---|
+| The header says that a program writes all four parts of a color, also when it writes only some | the others get 0, and alpha 1, instead of keeping what was there |
+| An array of constants in front of a program's declarations: everything behind it was overlooked (its code is 53, not 35) | HLSLcc crashes, for example with `Histogram` of Unity's Post Processing package; that compute shader is left out |
+| Textures of whole numbers (`Texture2D<uint>`) are declared as `float` | wrong values |
+| A fragment program that writes into a texture at any place (`RWTexture2D`) | HLSLcc crashes, and the pass is left out: `HDRDebugView`, a debug view of URP since 2022.3 |
+| Two flags in the header of vertex programs are missing | a line in the log for every drawing with points; the layer in VR |
+| After a crash or "Force Quit" of the converter, its worker programs remove their folder all at once, and Python 3.10 and 3.11 stop with an error then, in spite of `ignore_errors` | rarely, a worker stays for ever without doing anything (after 2 of 3,314 crashes in a test) |
 
 ## Games with damaged files
 
@@ -106,7 +142,8 @@ game's own code (`gameport/inspect_game.py`). What people are told depends on wh
   None of more than 2,000 cancels at random moments and lines hung or got lost.
 - The bridge (`engines/unity.py`) passes a cancel on as one SIGINT and gives game-porter a minute to clean up, also when
   a downloaded package is being added. Once game-porter has said that the app is built, a cancel comes too late.
-- The programs that translate shaders end with the converter, also after a crash or "Force Quit".
+- The programs that translate shaders end with the converter, also after a crash or "Force Quit". The last of the
+  [faults found on 2026-12-27](#faults-found-on-2026-12-27-not-imported-yet) is a rare exception.
 - HLSLcc can run for ever on a damaged shader. It has a minute for each; then that one is left out.
 - A full disk is named as such, whichever program ran into it.
 - Unity's Mac player comes into `tools/unity-players` in one piece, after everything else of its package. So one that is
@@ -172,7 +209,10 @@ game-porter's own table of tested games is in `engines/unity/README.md`. In this
   made-up conversions and fails when a part of it was never reached. In the other modules it looks for whole sentences
   without a translation; those that nobody sees are in `tests/unity-not-shown.txt`, with the reason. It can't find a
   reason that isn't a whole sentence ("truncated blocks info"), and what Unity or macOS say themselves stays English;
-- `check` was run on a real Windows game (Unity 6000.3.10f1, Mono, an MIT-licensed one from GitHub): ready to convert;
+- a real Windows game was converted from start to end: "Simple Shooting Game" (Unity 6000.3.10f1, URP, Mono, MIT-licensed,
+  from GitHub), with Unity's Mac player as downloaded. Every program of its shaders compiles, and Metal makes a pipeline of
+  all of the about 900 pairs. UnityPy, a program by others, reads the same objects from the files of the game and of the
+  app. The signature is valid. It wasn't started, because Unity can't run without a window;
 - a game of Unity 2019.3 is refused with the reason, as it should be.
 
-**No Unity game was converted from start to end through this project yet.** Do that before calling it "supported" here.
+**No Unity game was started through this project yet.** Do that before calling it "supported" here.

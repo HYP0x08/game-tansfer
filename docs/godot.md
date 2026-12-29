@@ -314,12 +314,16 @@ a data folder with the name of the app's program, which the game then found besi
 The real 4.6.1 did it without a window (`RealEngineTests`: files that a game makes, changes and deletes,
 found again at the next start). With a window it wasn't tried.
 
-**Only recognised, not converted**: open-source games from GitHub. ROTA (3.6.1, `.exe` and `.pck`, custom save folder,
-Steam add-on), GDTLancer (3.5, embedded, own build), AMSG (4.0, embedded), HexChess (3.5.3, C#: refused). All their
-files fit the checksums.
+**A real Godot 3 game, converted but not started**: ROTA from GitHub (3.6.1, `.exe` and `.pck`, custom save folder, Steam
+add-on). Its author offers a Mac version made by Godot: the pack in our app is the same, byte for byte (SHA-256). The
+Mac version also brings the library of the Steam add-on; the Windows download lacks its own, and the report says so. Our
+app wasn't started, because Godot 3 can't run without a window.
+
+**Only recognised, not converted**: other open-source games from GitHub. GDTLancer (3.5, embedded, own build), AMSG (4.0,
+embedded), HexChess (3.5.3, C#: refused). All their files fit the checksums.
 
 **Not tested**: playing, saving and loading by a person (step 3 in [testing.md](testing.md); until then the backend
-calls every Godot game "experimental"); a real Godot 3 game from start to end; games with native add-ons or GodotSteam;
+calls every Godot game "experimental"); starting a real Godot 3 game; games with native add-ons or GodotSteam;
 rc and beta versions; a C# game of Godot 3 whose assemblies lie outside the pack (it is refused because of its `.cs`
 files; no real export was looked at); a game on another disk, whose clones are real copies; an .exe that was really signed after the export (only made up); sparse bundles, delta files;
 macOS versions before 26; Intel Macs.

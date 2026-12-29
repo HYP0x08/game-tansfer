@@ -11,12 +11,12 @@
 | 引擎 | 转换成 App | 直接玩 | 验证到哪一步 |
 |---|---|---|---|
 | RPG Maker MV | ✓ | ✓ | 一个开源的 MV 1.6.1 工程：转换、启动、进到第一张地图。自制示例：由脚本按键，走路、对话、战斗、存档、读档、视频都正常；还没有真人玩过 |
-| RPG Maker MZ | ✓ | ✓ | 只用自制的仿制页面试过；**MZ 自己的引擎还没有启动过** |
-| RPG Maker XP、VX、VX Ace | ✓ | ✓ | 自制小游戏（加密和不加密的）：启动、画面、存档、读档 |
+| RPG Maker MZ | ✓ | ✓ | 一个开源的 MZ 1.8.0 演示工程：转换、启动、画面；由脚本按键，走路、菜单、存档、退出、读档都正常。还没有真人玩过 |
+| RPG Maker XP、VX、VX Ace | ✓ | ✓ | 一个开源的 VX Ace 游戏（Spring End）：转换、启动；由脚本按键，新游戏、26 张地图、对话、战斗、存档、退出、读档都正常，作者在 Windows 上的存档也能读。**XP 和 VX 只用自制小游戏试过**。还没有真人玩过 |
 | RPG Maker 2000、2003 | ✓ | ✓ | EasyRPG 的两个官方测试游戏：新游戏、存档、退出、读档 |
-| Godot 3.0 到 4.8 | ✓ | ✓ | 真实游戏 `Natsumajo.exe`（Godot 4.6.1）：转换、启动、标题画面。另外 16 个版本用自制小游戏启动过。C# 游戏还不行 |
+| Godot 3.0 到 4.8 | ✓ | ✓ | 真实游戏 `Natsumajo.exe`（Godot 4.6.1）：转换、启动、标题画面。开源游戏 ROTA（Godot 3.6.1）：转换后的数据和作者自己的 Mac 版完全相同，但还没有启动过。另外 16 个版本用自制小游戏启动过。C# 游戏还不行 |
 | 其他用 NW.js 做的网页游戏 | ✓ | ✓ | 自制示例：启动、存档 |
-| Unity 2020.2 到 6000.4（64 位；6000.5 起还不行） | ✓ | — | 原项目 game-porter 转换过 5 个游戏（[列表](engines/unity/README.md#tested-games)）；**在本项目里只跑过检查，还没有完整转换过** |
+| Unity 2020.2 到 6000.4（64 位；6000.5 起还不行） | ✓ | — | 原项目 game-porter 转换过 5 个游戏（[列表](engines/unity/README.md#tested-games)）；在本项目里完整转换过一个开源游戏（Unity 6000.3.10f1），**但还没有启动过** |
 
 **目前全部属于“实验性”**。我们只在一种情况下写“支持”：真人用真实游戏玩过，存档、退出、再读档都没问题。上表写的是现在有什么证据，没写的就是没试过。每种引擎的细节和“还没测过什么”在 [docs/](docs/) 里。
 
@@ -62,7 +62,7 @@ open app/build/GameTransfer.app
 
 有两种游戏要先在自己的 Mac 上准备一次，之后就不用管了（缺什么，`check` 会提醒）：
 
-- **RPG Maker XP、VX、VX Ace**：运行时（mkxp-z）没有能用的官方成品，要自己编译：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，后两个可以用 Homebrew 安装；约 6 分钟，结果放进 `tools/`）。不少游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）；游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
+- **RPG Maker XP、VX、VX Ace**：运行时（mkxp-z）没有能用的官方成品，要自己编译：`bash scripts/build_mkxpz.sh`（需要 Xcode、cmake 和 ninja，后两个可以用 Homebrew 安装；要下载源码，按网速大约 6 到 15 分钟，结果放进 `tools/`）。不少游戏还要用到 RPG Maker 的标准素材包（RTP，图片和音乐）；游戏文件夹里没有时，`check` 会告诉你去哪里找、放到哪里。
 - **Unity**：先安装 Python 3.10 或更新的版本，用 IL2CPP 做的游戏要 3.11 或更新（macOS 自带的太旧，可以从 python.org 或用 Homebrew 安装）；再运行 `zsh engines/unity/setup.sh`（需要网络）。
 
 ## 原理

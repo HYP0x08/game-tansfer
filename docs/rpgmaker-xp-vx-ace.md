@@ -1,12 +1,14 @@
 # RPG Maker XP, VX and VX Ace
 
-Code: `converter/gametransfer/engines/rpgmaker_rgss.py` (the backend) and three small Ruby files beside it,
-`rpgmaker_rgss_compat.rb`, `rpgmaker_rgss_saves.rb`, `rpgmaker_rgss_test.rb`; `scripts/build_mkxpz.sh` (the runtime);
-`converter/tests/test_rpgmaker_rgss.py`. Everything below was seen on an Apple M4 with macOS 26.2 on 2026-12-26, or read
-in the engine's source code; the last sections say what was tried on which sample, and what wasn't.
+Code: `converter/gametransfer/engines/rpgmaker_rgss.py` (the backend) and four small Ruby files beside it,
+`rpgmaker_rgss_compat.rb`, `rpgmaker_rgss_oldruby.rb`, `rpgmaker_rgss_saves.rb`, `rpgmaker_rgss_test.rb`;
+`scripts/build_mkxpz.sh` (the runtime); `converter/tests/test_rpgmaker_rgss.py` and `test_rpgmaker_rgss_oldruby.py`.
+Everything below was seen on an Apple M4 with macOS 26.2 between 2026-12-26 and 2026-12-28, or read in the source code
+of the engine and of Ruby; the last sections say what was tried on which sample, and what wasn't.
 
-**Status: experimental.** No real game was converted yet: all samples are small games made for the tests. The next step
-is under "To call it supported".
+**Status: experimental.** One real game, for VX Ace, was converted, and a script played it without a window and without
+sound. For XP and VX all samples are small games made for the tests. Nobody has played one by hand. The next step is
+under "To call it supported".
 
 ## The idea
 
@@ -16,8 +18,8 @@ is a free rebuild of that library for other systems, with a Ruby of its own (3.1
 1. a clone of `mkxp-z.app`;
 2. the game's own files, unchanged, in `Contents/Game/`;
 3. `mkxp.json`, the engine's settings, and a readable copy of `Game.ini`;
-4. small Ruby scripts that run before the game's: they send everything the game writes to the save folder and stand in
-   for Windows functions and old Ruby.
+4. small Ruby scripts that run before the game's: they send everything the game writes to the save folder, stand in for
+   Windows functions, and change what was written for an old Ruby.
 
 ## What a game looks like
 
@@ -46,7 +48,7 @@ is a free rebuild of that library for other systems, with a Ruby of its own (3.1
 ## The runtime
 
 mkxp-z, branch `dev`, commit `a8f9d9ee331034b7778d0f6c3a5603de8b87388f` of 2026-11-22, built by
-`scripts/build_mkxpz.sh`. Our name for it is `2.4.2-a8f9d9e-gt2`; the last number counts our own changes. (The newest
+`scripts/build_mkxpz.sh`. Our name for it is `2.4.2-a8f9d9e-gt3`; the last number counts our own changes. (The newest
 tag, v2.4.2, is from May 2023 and 1,102 commits older.) License: GPL 2.0 or later; for a program that contains OpenSSL,
 as ours does, GPL 3.0 or later.
 
@@ -74,7 +76,9 @@ There is no ready-made build that works and lasts:
   fetched with checksums and stay in the work folder. All sources are pinned: mkxp-z by commit, its libraries by the
   checksums in its own `subprojects/*.wrap`, SDL_image by commit.
 - 150 MB of downloads, then about 6 minutes with 6 jobs; 2 GB in the work folder. A second run with the same work folder
-  goes on where the first one stopped.
+  goes on where the first one stopped. In a fresh clone of this repository, with an empty work folder and slow
+  downloads, it took a quarter of an hour (2026-12-27). Two builds aren't the same byte for byte, so a check sum only
+  tells which one was tried.
 - Result, 37 MB: `mkxp-z.app`, `stdlib/` (Ruby's standard library), `scripts/preload/` (mkxp-z's scripts for old games),
   `LICENSE.txt` (mkxp-z's license and those of the libraries in it), `BUILD.txt` (sources, options, all changes),
   `build_mkxpz.sh` (the script that made it; the GPL wants it to go along with the program). The standalone app takes
@@ -101,6 +105,8 @@ Changes to the source, each checked by the script (`change`):
 | `src/filesystem/filesystemImplApple.mm` | `mkxp.json` is read as UTF-8 | the Mac's old default encoding was used: `冒険` in the title or the save folder came out garbled |
 | `src/config.cpp` | no second conversion | it guessed an encoding for a text that is right already |
 | `src/filesystem/filesystemImplApple.mm` | `/private` | below `/private` no file was found, because one side of a comparison lacked it. macOS has its temporary folders there |
+| `src/filesystem/composed.h` (new), used by `filesystem.cpp` and `filesystemImplApple.mm` | names are compared with every letter in one piece, and small and capital letters of all scripts are the same | no picture and no sound with a letter like ダ, é or 한 in its name was found, nor `école` for `École`; one name with an emoji stopped the start. See "Pitfalls" |
+| Ruby's `file.c` | a path keeps all of its characters | a game or an app in a folder like `بازی‌ها` didn't start, see "Pitfalls" |
 | `binding/binding-mri.cpp` | errors are printed, too: `Message: ...` | they were only shown in a window, where a test start doesn't see them |
 | `src/offscreen.h` (new), used by `src/main.cpp` and `src/eventthread.cpp` | with `SDL_VIDEODRIVER=offscreen` no message boxes, no Touch Bar, no window for the keys, no question about the screen; a crash ends the program by itself | a test start that shows nothing at all. For a program that crashes, macOS opens a window |
 | SDL's `src/video/offscreen/SDL_offscreenopengles.c` | the default display instead of one from a list | that list (`eglQueryDevicesEXT`) is missing in ANGLE |
@@ -130,7 +136,7 @@ that is missing stops them. VX Ace's own `System\` often holds nothing but the l
 | `execName` | the name of the `.ini` file and of the encrypted archive |
 | `rgssVersion`, `windowTitle` | |
 | `dataPathOrg`, `dataPathApp` | the engine's folder below `~/Library/Application Support` for the player's keys. It is the save folder, so everything of a game is in one place |
-| `preloadScript` | the order matters: mkxp-z's, `compat.rb`, `saves.rb`, the game's own, `test.rb` |
+| `preloadScript` | the order matters: mkxp-z's, `compat.rb`, `oldruby.rb`, `saves.rb`, the game's own, `test.rb` |
 | `rubyLoadpath` | the standard library, for games that `require` something. Its `openssl` isn't usable |
 | `RTP` | standard packages, as further places to look for files |
 | `midiSoundFont` | `gs_instruments.dls` of macOS, unless the game names one it brings. The engine looks for that one in the current folder and reads it late in VX Ace games, so `saves.rb` has it read before it changes the folder |
@@ -170,7 +176,7 @@ app. **Saves in a folder of their own** (`Saves/Save01.rvdata2`, not rare) are n
 one folder. They get into the app with the game's files and are found there; saving over them or deleting them works as
 described above.
 
-## Windows functions, and old Ruby
+## Windows functions
 
 Games call Windows through `Win32API.new(library, function, ...)`. What answers is in the module `Win32API_Impl`: the
 functions of mkxp-z's `win32_wrap.rb` and those that `rpgmaker_rgss_compat.rb` adds. `Win32API_Impl.answer` looks the
@@ -180,6 +186,7 @@ names up as Windows and Ruby do there: the library may be in a folder and in any
 | | Answer |
 |---|---|
 | Mouse, `GetKeyboardState`, `FindWindow` (`RGSS Player`), `GetClientRect`, Alt+Return by `keybd_event` | mkxp-z's |
+| `FindWindowEx` | the game's window as well, and none behind it: scripts look for one after the other |
 | `GetKeyState`, `GetAsyncKeyState`, `ShowCursor` | ours, because mkxp-z's differ from Windows: the first gives 1 for a key that is down (Windows: the highest bit), the second never says that a key went down since the last question (the lowest bit), the third gives no number |
 | `GetActiveWindow`, `GetForegroundWindow`, `GetFocus` | the same number as `FindWindow` (42). Mouse scripts compare them |
 | `GetPrivateProfileString`, `...Int`, `WritePrivateProfileString` | settings files, in the two folders above |
@@ -219,14 +226,112 @@ such files with `:internal_encoding => nil`.
 `WritePrivateProfileString` writes `\n`, so that a game that also reads its settings file with `File` finds the same lines
 as on Windows.
 
-**Old Ruby.** XP and VX had Ruby 1.8, which allowed `when 1: ...` and `if x: ...`. Today that is a syntax error, and one
-such line stops the whole game. Scripts that don't compile get `then` instead, if they compile with it
-(`GameTransfer::OldRuby`). Nor did Ruby 1.8 mind a character in another encoding in a text, which other tools than RPG
-Maker's editor can leave there; it is replaced in the same step. Scripts in events are changed the same way when
-`load_data` reads a map, the common events or the battles: Ruby sees them only when the event happens, and an error
-there would end the game in the middle. This is for the command "Script" (355, and 655 for each further line), not for
-the single lines in a condition or a move route, nor for a map that an old save of XP brings. mkxp-z's
-`ruby_classic_wrap.rb` brings back `Hash#index`, `TRUE`, `Object#type` and others.
+## What mkxp-z does differently
+
+`compat.rb` and `saves.rb` also stand in where mkxp-z isn't like RPG Maker's own library:
+
+| In RPG Maker | In mkxp-z | Now |
+|---|---|---|
+| What a script has forgotten (a sprite without `dispose`, that nothing knows any more) disappears within a second or so, because the old Ruby cleaned up all the time | It stays for minutes: a menu's picture over the map | `Graphics.transition`, which shows a new scene, has Ruby clean up, at most once in a second |
+| VX, VX Ace: a viewport can be disposed of before the sprites in it. They only aren't shown any more | The next picture ends with "disposed viewport" | The viewport is hidden, and only disposed of when nothing is in it any more |
+| A viewport and its sprites can be forgotten together | Ruby frees them in any order, and a sprite without its viewport crashes the program, some scenes later | Viewports are kept as long as something is in them (`VIEWPORTS`) |
+| Scripts for the whole keyboard have an `Input.update` of their own and ask Windows for the keys | It looks at the keys only in its own `Input.update`: no key is ever down | When that one hasn't run for some pictures, `GetKeyState` and the others call it |
+| Anything but `nil` and `false` is yes: `font.shadow = 1` | `TypeError` | yes |
+| `Audio.se_play("")`, `Bitmap.new("")`: an error that a script can catch | The whole program ends | That error (`Errno::ENOENT`) |
+| `Audio.bgm_play(name, 80, 100, nil)` begins at the beginning | `TypeError` | 0 |
+| VX Ace has `DL`. Scripts for the keyboard use it for a place of 256 bytes | There is no `DL` | Such a place (`DL.malloc`, `DL::CPtr`) and nothing else of it |
+| VX Ace: a new `RPG::Map` has `""` as the names of its pictures for battles | `nil` | `""` |
+| `Font.exist?` is true for the fonts that come with the Japanese RPG Maker, and some games end without them | false: it only knows the fonts in the game's folder, but it takes another one for those that are missing | true for the fonts without which a script ends the game |
+
+## Old Ruby
+
+XP and VX had Ruby 1.8.1 and VX Ace had 1.9.2; mkxp-z has 3.1.3. `rpgmaker_rgss_oldruby.rb` changes the game's scripts
+in memory (`$RGSS_SCRIPTS`), before mkxp-z runs them, and brings back some functions. (mkxp-z's own
+`ruby_classic_wrap.rb` has others: `Hash#index`, `TRUE`, `Object#type`.)
+
+- **Only where it is needed, and only if Ruby can read the result.** The log names every script that was changed, and
+  every one that stays unreadable. What is put in gets no line of its own, so messages name the right one.
+- **Ruby itself says where**: its list of the words (`Ripper`) in scripts that it can't read, its syntax tree
+  (`RubyVM::AbstractSyntaxTree`) in the others. So texts and comments stay as they are.
+- **What needs the whole game** (`settle`: a class and its parent with the same `@@a`, classes that read numbers from a
+  text) is done in front of the script that starts it (`$scene.main`, `rgss_main`), and of the last one.
+- **A game for a newer Ruby** keeps its meaning: one that brings an `mkxp.json`, or has a script with something that its
+  RPG Maker couldn't read (`a&.b`, in XP and VX also `->`). Only what can't be read is repaired there.
+- **Scripts in events** are changed as well, in XP and VX, when `load_data` reads a map, the common events or the
+  battles: Ruby sees them only when the event happens, and an error there ends the game in the middle. That is the
+  command "Script" (355, and 655 for each further line), a script as a condition (111 with 12) and in a route (45 in a
+  209 or in the route of an event). Not for a map that an old save of XP brings.
+
+**Scripts that Ruby can't read any more.** One of them stops the whole game. What VX Ace's own Ruby couldn't read either
+isn't in its games, so nothing is changed there for that.
+
+| | What it was | Now | For |
+|---|---|---|---|
+| `when 1: a`, `if a: b`, also `elsif`, `unless`, `while`, `until`, `for`, `rescue` | `then` or `do` | that word | XP, VX |
+| `place (3, 4)`, `x = [size ()]`, `draw (*list)` | the same without the space | without it, also in a text for `eval` | XP, VX |
+| `next`, `break`, `redo` or `retry` outside of a loop | an error only when the game got there | the same | XP, VX |
+| `callcc { \|$back\| }` | a place to come back to, for F12 | `nil`: mkxp-z has its own F12 | XP, VX |
+| `/[\x80-\xff]/`, `/[\200-\377]/`, `/[\x00-\x1f\x7f-\x9f]/` | bytes | the characters that begin with them | XP, VX |
+| A character in another encoding | Ruby 1.8 didn't mind | replaced, if something else has to be changed, too | XP, VX |
+| `else` in a function without a `rescue` | it did nothing | `;` | all |
+| `draw 1, 2,` and then `end`, `else` or `}` | the last comma did nothing | without it | VX Ace |
+
+**Scripts that mean something else now.** There is no error, or one at a place where nothing is wrong.
+
+| | What it was | For |
+|---|---|---|
+| `a, a.b = c, d` | `a.b` was looked up when `a` had its new value | all |
+| `x.y -= z rescue nil` | `rescue` was for all of it, now it is for `z` | all |
+| `@@a` outside of every class, or in a class and later in its parent | allowed | all |
+| `@a` outside of every class | allowed | XP |
+| `RUBY_VERSION == "1.8.1"`, in XP also `defined?(Hangup)` | how scripts find out their RPG Maker. Those that ask for mkxp-z get the true answer | all |
+| `x = f (1) + 2` | `f(1) + 2`, now `f((1) + 2)`. Only at the beginning of a statement it has always been that: behind a new line, `;` or `(`. But not behind `else`, `do`, `{ \|x\|` or `def name(a)`, and not in the next line either | XP, VX |
+| `x = f (1), 2` and `x = f ()` | `[f(1), 2]` and nothing in the brackets, now `f(1, 2)` and `f(nil)` | XP, VX |
+| `a = *b`, `return *b` | the only thing in `b`, now always a list | XP, VX |
+| `return` in a `proc` | it ended the proc, now the function around it | XP, VX |
+| `class A < C`, when there is an `A` with another parent | a new class. mkxp-z goes on with the old one | XP, VX |
+| `text.size * 12`, `name.size / 3` | the size was the number of bytes, three for a Chinese or Japanese character. Now a width that is made of it is only a third. Repaired in products and in `/ 3` | XP, VX |
+| `name[3, 3] == "木"`, `text[i] < 128`, `text.size <= 66` beside `text[0, 66]`, `letter.size == 1` | pieces were counted in bytes, too. A function that does one of these counts on it, so in it all pieces and sizes of the same text are in bytes again, and after the second one `text[i]` is a number. Whether it is a text is only decided when the game gets there: lists stay as they are | XP, VX |
+| `/<(\w+)>/` | `\w` was every character that isn't ASCII, too. Only in patterns that are written as such | XP, VX |
+| `"\x83[5]"`, a mark that message scripts put into a text and look for with `when "\x83"` | a byte that is no character. Now it breaks the text; `"\u{f0083}"`, a character that nobody writes, doesn't | XP, VX |
+| `text[0]` | a number. Only `text[0] - 97`, `"abc".include?(text[0])` and classes that read a text for `Marshal.load` | XP, VX |
+| `eval(Zlib::Inflate.inflate($RGSS_SCRIPTS[n][2]))`: a first script that starts the others | they get the changed texts | XP, VX |
+| `Graphics.snap_to_bitmap` with a library of Windows | mkxp-z's own, when that library gives nothing | XP |
+
+**Functions.** All: `nil.to_s` gives a text that can be changed (VX Ace's own `Window_Base` does that);
+`sprintf("%d%", 50)` is `50%`; `window.select(1)` reaches the window's `method_missing`; `"#{5.class}"` is `Fixnum` in
+games that have the word. XP and VX: `["a", 1].to_s` is `a1`; `(1.1 * 3).to_s` is `3.3`, with 15 digits at most;
+`rect.to_a` is `[rect]`; `text.each { |line| }`, `text.to_a` and the like, because a text was a list of its lines;
+`Array#nitems`, `Thread.critical`; a function `using` of the game. VX Ace: `nil.id` is an error again.
+
+**Known, and not repaired.** Each was asked of the old Rubys. They are rare in the scripts that we have, or nothing in a
+script shows whether it counts on it.
+
+- Texts: `text[0] == 97` and the like in other places; sizes, positions and pieces in bytes in other places, among them
+  `index`, `slice!`, `text[0, 3] = "a"`, and a piece that gets a name before it is compared (`a = name[0, 3]`,
+  `case name[0, 3]`); `Regexp.new("\\w")` and `\W`; `"a" == 1`, which was `nil`; bytes that are joined with letters
+  outside ASCII (`[255].pack("C") + "é"`), and a search in a text with such bytes; `"abc" =~ "b"`; `"abc"[2..0]`, which
+  was `nil`; `File#getc`, a number then; `Hash#to_s`, `Time#to_s`.
+- Forms that Ruby can't read any more, so that the whole game stops: `{ |@x| }`, `{ |$x| }`, `{ |a.b| }`, `{ |a[0]| }`
+  and `def a(b = b)`. None of the published scripts has one.
+- Names: `{ |x| }` changed an `x` outside of the block; `@@a` in a class and later in its parent were two things (both
+  have the parent's now); `methods.include?("a")`, a symbol now.
+- Blocks: `yield 1, 2` gave both to `{ |x| }`, as a list, and so did `each_with_index`; `proc` and `Proc.new` without a
+  block took that of the function; a `lambda` could be called with too much or with nothing; `break` in a `proc`; going
+  back to a `callcc`.
+- Lists: `a[1, 2] = nil` took two things out; `[1, 2, 3][2..0]` was `nil`; `hash.select { |a| }` had the name and the
+  value in `a`, and gave a list; `[nil, 1].max` was `1`; `a = 1, *[]` was `1`; `[*nil]` was `[nil]`; the order of a
+  hash, and in all three of equal things after `sort`; something new in a hash while going through it; `indexes`.
+- Errors: `x = name a rescue 5`, also in VX Ace, and `x ||= a rescue 5` left `x` as it was; `Integer(nil)` and
+  `sprintf("%d", nil)` were 0.
+- Numbers: `2 ** -1` was `0.5` and `6.quo(4)` `1.5`, now fractions; `rand(100)` gives others after `srand(5)`.
+- Rare forms: `f (g (1), 2).x` at the beginning of a statement, in a script that can't be read anyway; `if a.b Name:`
+  with the rest in the next lines, which is a call with an option today; a first line with an encoding that Ruby
+  doesn't know; in VX Ace `f g (1) { } do |x|`, two blocks without brackets around the first call, which today's Ruby
+  can't read.
+
+**How to find out what an old Ruby did**: ask it, see [testing.md](testing.md), "Asking an old Ruby". Remembering it,
+and even reading its source code, was wrong several times here.
 
 ## Fonts, music, videos
 
@@ -235,7 +340,11 @@ the single lines in a condition or a move route, nor for a map that an old save 
   into `Fonts`. For all others there is WenQuanYi Micro Hei.
 - **MIDI** is played with macOS's instruments. FluidSynth first tries the file as a SoundFont and prints
   `fluidsynth: error: Not a SoundFont file`: harmless.
-- **WMA** is silent. **Videos** play only as Ogg Theora. The checklist says both.
+- **WMA** is silent. The checklist says so.
+- **Videos** play only as Ogg Theora. For any other the engine would wait for its first picture for ever, so
+  `GameTransfer.video` looks at the beginning of the file and leaves it out. The log and the checklist say so. What it
+  doesn't notice, and the engine waits for as well: a Theora video that is damaged right behind its beginning, or one of
+  a few kilobytes, which it has read to the end before the first picture.
 
 ## The standard packages (RTP)
 
@@ -317,6 +426,29 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 - **With Apple's OpenGL the picture is wrong after the window's size has changed**: sometimes only an enlarged corner of
   the game is shown, until the next change. The driver changes the viewport behind mkxp-z's back. That is why ANGLE has
   to be there. It wasn't tried yet whether the picture is always right with it.
+- **Until `gt3` no picture and no sound with a letter like ダ, é or 한 in its name was found**, neither in a folder nor
+  in an archive (`No such file or directory`): every Korean name, and many in every Japanese game. Such a letter can also
+  be written as several characters (タ and ゛). macOS's functions for paths (`NSURL`, `fileSystemRepresentation`) always
+  make that of it, and mkxp-z compared the result with the names as they are. In the other form, which `tar` and others
+  write when they unpack a game, the file was found and then not opened. No test had noticed: the names in ours were 霧
+  and カモメ, which have no marks, and the one real game is Chinese. `test_letters_with_marks` has ガ, É, 각 and 𠮷, in
+  both forms and in archives.
+- **One name with a character of four bytes (an emoji, a rare character like 𠮷) and the game didn't start at all**, also
+  until `gt3`. mkxp-z put letters together with `iconv` and didn't look whether that worked. Apple's stops at such a
+  character: `Graphics/𠮷.png` became `Graphics/`, whose files the engine then listed again and again, until it crashed
+  after "Loading path cache...".
+- **For Windows `École.png` and `éCOLE.PNG` are one file**, and so are `Герой` and `герой`, or `ＡＢ` and `ａｂ`. mkxp-z only
+  knew that for a to z. Since `gt3` it holds for all letters, for pictures, sounds and `load_data`, also in archives.
+- **On a Mac, Ruby leaves characters out of a path that can't be seen** (`File.expand_path`, `absolute_path` and
+  `require`): U+200C to U+200F, U+202A to U+202E and some more, which old disks of a Mac (HFS+) ignored. APFS doesn't.
+  U+200C is in many Persian words, for example in the one for "games", U+200D joins the parts of emojis like 👩‍💻, and
+  U+202A comes along when a path is copied from a window of Windows. A game or a converted app in a folder with such a
+  name didn't start at all, until `gt3`.
+- **In lists of files a name may have that other form, too.** For macOS it is the same file, but for a script
+  `Dir.entries("Save").include?("データ1")` was false. `names()` and `glob()` give every letter in one piece
+  (`composed`), and a pattern is tried in both forms. What is left, all of it rare: `?` and `[ア-ン]` in a pattern still
+  count characters as the disk has them; `Dir.glob("é*")` finds `é1` but not `É1` (for A to Z both are found); and a
+  script that itself writes a letter as several characters doesn't find such a name in a list.
 - **`Game.ini` has to be tidy**: a byte order mark, spaces around `=` or a last line without its end make the engine
   miss entries. `_ini()` writes it again.
 - **After a `prepend`, an `alias` leads back to itself** ("stack level too deep"). Very many games extend
@@ -337,6 +469,10 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 - **macOS's Ruby (2.6), which runs `ScriptTests`, isn't the engine's (3.1).** Only in the old one a Hash at the end of
   the arguments counts as options, and only there `Dir.open` calls `Dir#initialize`. A change that passes `ScriptTests`
   has to pass `EngineTests`, too.
+- **A video that can't be played stopped the game for ever** (WMV, AVI, MPG), while our checklist said that it is left
+  out. Nobody had tried it. What a report promises needs a test like everything else. See "Fonts, music, videos".
+- **`rescue` doesn't catch every error of the engine.** `SDLError`, which `Bitmap.new` raises for a damaged picture, has
+  another parent than RPG Maker's `RGSSError`. Our `Bitmap.new` raises the latter.
 - **The engine lists all files at the start.** What a game writes and then loads as a picture isn't found:
   `System.reload_cache`, which `Bitmap.new` does when it is needed.
 - **In encrypted archives `a` and `A` differ** for `load_data`. `System.desensitize` gives the right spelling.
@@ -350,20 +486,75 @@ from the sound system isn't enough: without any output mkxp-z shows an error and
 Samples: small games made for the tests, for XP, VX and VX Ace, open and encrypted, laid out like a Windows game. They
 draw text in several scripts, play MIDI, save in several ways and count how often they were played.
 
-**With the present runtime** (`gt2`, program SHA-256 `e7bc6194...`), all of it without a window and without sound:
+**With the present runtime** (`gt3`, program SHA-256 `80c2b295...`), on 2026-12-28, all of it without a window and without
+sound:
 
 | | Sample | Result |
 |---|---|---|
 | Conversion, protected test start, picture check | nine: XP, VX and VX Ace, each open and encrypted, and the three of `EngineTests`: XP open (冒険の書), VX encrypted (Émile 😀), VX Ace encrypted (勇者の試験) | passed, signature valid, the Windows game unchanged. The engine draws with `ANGLE Metal Renderer` |
-| A window, a Dock icon | the same | none: the list of windows was looked at all the time |
-| The pictures, looked at | XP open, VX encrypted, VX Ace encrypted | size, colours, Latin, Japanese and Chinese text right |
+| A window, a Dock icon | the same, with `gt2` | none: the list of windows was looked at all the time |
+| The pictures, looked at | XP open, VX encrypted, VX Ace encrypted | size, colours, Japanese and Chinese text right |
 | Saving and loading while it runs; points of a picture through `RtlMoveMemory` | all nine; the three of `EngineTests` | right |
-| 82 checks: files, folders, names, settings, functions and folders of Windows, texts, pictures, fonts. 4 more at the next start: what was deleted, renamed and written, the player's `mkxp.json` | XP open and VX Ace open, titles in GBK | right |
+| 98 checks: files, folders, names, settings, functions and folders of Windows, texts, pictures, fonts, sprites in viewports, videos that can't be played, keys. 4 more at the next start: what was deleted, renamed and written, the player's `mkxp.json` | XP, VX and VX Ace, open, titles in GBK | right |
 | The same in a game that extends all the functions that our scripts change, with `alias` (twice) and with modules | XP, VX and VX Ace, open | right |
+| Pictures, sounds and data whose names have letters like ガ, É, 각, 𠮷 and U+200C, in one piece on the disk and in several, asked for in small and in capital letters | XP and VX Ace, open and encrypted; the forms on the disk also with VX, and on a disk with HFS+ | all found |
+| 96 odd names of pictures: signs like `#`, `%` and `;`, spaces, emojis, letters of many scripts | XP and VX Ace, open | all found |
+| A game, or an app, in a folder with characters that can't be seen, five kinds | XP converted, VX Ace converted and played as it is | right |
 | `when 1:` in a script, and in a script inside an event | three XP samples; XP and VX | repaired, the game runs |
 | Patches and a sound font of a game made for mkxp-z | XP and VX Ace open, converted and played | found (macOS's instruments under another name, not listened to) |
 | Played twice without converting, the second time with another save folder | VX Ace open (女王の塔 😀) | the saves went along to the new folder, the second start loaded them |
 | A script with an error | VX Ace open | recognised by the test start |
+
+**A real game: Spring End** (`RWLinno/Spring-End` on GitHub, VX Ace, MIT license), on 2026-12-27, and again with the
+present scripts and the present runtime on 2026-12-28, without a window and without sound:
+
+- `convert --test quiet`: the test start passed after 11 seconds, and so did the picture check. The author's 18 saves
+  from Windows were found and copied.
+- A script of ours pressed the keys and looked into the engine after each step. New game, the beginning, walking, the
+  menu, save, quit; start again, load: place, gold, party, switches and playing time were the same. The saves were in
+  the save folder, and the app's signature was valid afterwards.
+- The same with `play`: new game, save, quit, the saves moved to another folder, start again, load.
+- Each of the 18 saves, loaded through the game's own menu: in 17 the player can walk on at once. The last one is in the
+  middle of the story's end, which goes on over three more maps until the player can walk again.
+- A tour in a copy: all 26 maps, 13 scenes (menus, shop, cooking, the end of the game), a battle, and the five windows
+  for messages, choices, numbers, items and moving text. No error came from the engine or from our scripts. Three scenes
+  stop with errors that are in the game's own scripts: they use things that the author has taken out.
+- The standalone app, moved into a folder with a Chinese and a Persian name and started without its window
+  (`--headless`), with an empty home folder: it converted the game with the engine that it brings along, and the test
+  start passed.
+- One fault of ours was found that way: `nil.to_s` can't be changed in today's Ruby, and VX Ace's own `Window_Base` does
+  that (`FrozenError`). `rpgmaker_rgss_oldruby.rb` gives it a copy now.
+- What this doesn't show: how it looks in a window, and how it sounds. The copy on GitHub lacks a picture and much of
+  the music. Where the game asks for such a file it stops and says so (`No such file or directory - Audio/BGM/...`),
+  with nine of the 18 saves as soon as they are loaded. So in the tour, and for the saves, a script of ours went on
+  without the file.
+
+**Three real games for XP and VX were only read**, not converted: `RMXP-Hero` (XP), `XP-MBBS-7.0` (XP) and `Ulesia`
+(VX), all from GitHub and with free licenses. They are recognised, `check` says that they can be converted, and the
+engine's Ruby can read all of their 635 scripts. 29 of those, all in the two XP games, are changed because they would
+mean something else today: nine of them for the size of a Chinese text.
+
+**The scripts for an old Ruby**, on 2026-12-28. Ruby 1.8.1 and 1.9.2 themselves were the measure
+([testing.md](testing.md)):
+
+| | Sample | Result |
+|---|---|---|
+| 35 checks for XP, 33 for VX, 17 for VX Ace, each once more after F12, which runs all scripts again | `OldGameTests`, made up | right in the engine, and what the old Rubys say to the same scripts |
+| Can Ruby read them? | scripts published on GitHub: 4,013 texts for XP and VX, 2,633 for VX Ace | all that the old Rubys can read (3,460 and 2,582). 29 of these couldn't be read before |
+| Do they mean the same after our changes? The syntax tree of the old Ruby was compared with today's | the same | 3,409 and 2,564 are equal. The other 69 were looked at: they differ where they are meant to, or in nothing that counts; three were too deep for the old Ruby to print |
+| Programs made up by lot, run by the old Ruby and in the engine (`gt2`; `gt3` differs from it only in names of files) | 64,278 that the old Rubys could read, with a little of everything | the same results, but for 22. What those have is under "Known, and not repaired" |
+| The same for scripts that count a text in bytes | 60,000 for XP and VX, in the ways of the table under "Old Ruby" | all the same |
+| Ruby's own functions, called with many values | 190,000 calls for 1.8.1, 280,000 for 1.9.2 | VX Ace: no difference that a game could notice. XP, VX: what is under "Functions" and "Known, and not repaired" |
+| How much longer the start takes | the scripts of six whole games, 95 to 432 of them | 0.04 to 0.23 seconds, 0.8 for one that needs many changes |
+
+**Sprites and viewports that scripts forget or dispose of in any order** (`compat.rb`), on 2026-12-28, made up, in the
+engine (`gt2`):
+
+| | Result |
+|---|---|
+| 50,000 steps by lot (sprites, planes, windows, maps, viewports: made, changed, forgotten, disposed of), 30 times for XP, VX and VX Ace | no crash, no error. Without our changes VX and VX Ace stop with "disposed viewport" |
+| 1,200 scenes, one after the other | the memory doesn't grow: 75 to 43 MB for XP, 95 to 50 MB for VX and VX Ace |
+| The time that it takes at a new scene | 1 to 5 thousandths of a second, 4 to 12 in Spring End |
 
 **With a window and sound**, before the user asked for tests without them. `gt1` is the same without the start that
 shows nothing; the build before it still drew with Apple's OpenGL:
@@ -382,26 +573,24 @@ engine's functions (`ScriptTests`; nearly the same checks as above); titles in s
 
 ## Not tested
 
-- **A real game.** `RWLinno/Spring-End` and `RonaldoBento/dragonshadow` on GitHub are complete VX Ace games with an MIT
-  license. Of the first, files and scripts were read: that is where `Saves/`, the font beside the program, `CopyFile`
-  and the script with pictures in memory come from. It was never converted or started.
+- **A real game for XP or VX**, and a second one for VX Ace: `RonaldoBento/dragonshadow` on GitHub was only read.
+- **A real game played by a person**, from beginning to end.
 - **The window, since ANGLE is in**: how it looks, changing its size, full screen, sharpness on a Retina screen. `gt2`
-  was never started with a window at all. Its changes do nothing then, as far as its source shows.
-- Sound by ear, videos, controllers, the window for keys (F1), a real standard package.
-- The runtime that lies in the standalone app, with a game. (Looking for it there was checked with a stand-in.)
+  and `gt3` were never started with a window at all. What `gt2` changed does nothing then, as far as its source shows.
+- Sound by ear, controllers, the window for keys (F1), a real standard package, a real game's video. (The engine played
+  a made-up one in Ogg Theora to its end, without a window.)
 - Other Macs, older versions of macOS, Gatekeeper on another Mac. Intel Macs: there is no build for them.
-- The build script from an empty folder in its final form. It was run that way once before ANGLE; the final form ran
-  with the sources already there.
 
 ## To call it supported
 
 These steps show windows and play music, so they are the user's, or need their word:
 
-1. Convert a real XP game and a real VX Ace game, better in Japanese or Chinese, and read the reports.
+1. Convert a real XP game and a real VX Ace game, better in Japanese or Chinese, and read the reports. (Spring End is a
+   VX Ace game in Chinese.)
 2. Look at the title screen: text, window design, music. Make the window larger and smaller; go to full screen and back.
 3. Play: a map, a conversation, a battle, save, quit, open again, load, delete a save.
 4. Move the saves to another folder and load once more.
 
-The tests with the real engine need no game, show nothing and play nothing. They take half a minute. Run them after
+The tests with the real engine need no game, show nothing and play nothing. They take a good minute. Run them after
 every change of the engine or of the Ruby files:
 `GAMETRANSFER_TEST_RUNTIMES=tools/runtimes /usr/bin/python3 converter/tests/run.py rgss.Engine`.

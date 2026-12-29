@@ -26,4 +26,6 @@ What follows from this:
   and the script that built it. That script fetches the exact sources and makes our changes, but from other people's
   servers, which may be gone one day. Before you publish such an app, keep copies of these sources and offer them at
   the same place, for as long as the app is offered (GPL 3, section 6). Nothing was published so far.
+- Our changes to mkxp-z are listed in `BUILD.txt`. Two of them are in libraries that it contains: SDL's driver without
+  windows and, since `gt3`, one line of Ruby. Both licenses allow that; their texts are in `LICENSE.txt`.
 - Nothing here removes or gets around copy protection, and none of it may be used that way.

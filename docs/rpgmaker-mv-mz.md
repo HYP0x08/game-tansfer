@@ -4,8 +4,8 @@ Code: `converter/gametransfer/engines/rpgmaker_mv.py` (the backend), `rpgmaker_m
 (two scripts that are put next to the game), `converter/tests/test_rpgmaker_mv.py`. Everything below was seen on an
 Apple M4 with macOS 26.2 on 2026-12-26; "What was proven, and how" says on which sample.
 
-**Status: experimental.** One real MV project was converted and started, no MZ game yet, and nobody has played one. What
-is missing is under "To call it supported".
+**Status: experimental.** One real MV project and one real MZ project were converted and started, and a script played the
+MZ one: it saved, quit and loaded. Nobody has played one by hand. What is missing is under "To call it supported".
 
 ## The idea
 
@@ -57,9 +57,23 @@ Nothing in the game's code is edited. Encrypted pictures and sounds stay encrypt
 | What is there | What the user is told |
 |---|---|
 | `package.nw` as a file (a .zip file with another name) | rename it to `package.zip`, open it in Finder, choose the folder `package` that comes out |
-| the same .zip file behind the program (`copy /b nw.exe+package.nw Game.exe`) | a line for the Terminal app that does it with `unzip`. `ditto` can't read such a program, so Finder may not either (not tried) |
+| the same .zip file behind the program (`copy /b nw.exe+package.nw Game.exe`) | a line for the Terminal app that takes the files out (`_unpacking`, next table). `ditto` can't read such a program, so Finder may not either (not tried) |
 | `main` in `package.json` names a page that isn't there (often all of `www` is missing) | the name of that file; copy the whole game again |
 | a `<script>` of the page, or `js/main.js`, wants a script of the engine and that is missing | the same. `js/main.js` itself counts only in RPG Maker's games (`data/System.json`, or the name `rmmz-game`): others have a file of that name, too. A page with `<base>` isn't checked. |
+
+No single program of the Mac unpacks every package behind a program. Tried with made-up ones on macOS 26.2:
+
+| The names in the package | `/usr/bin/unzip` | `/usr/bin/tar` | Python's `zipfile` |
+|---|---|---|---|
+| only ASCII | right, with a warning and exit code 1 | right | right |
+| UTF-8, and the package says that it comes from a Mac, Linux or NTFS | right, with that warning | right | right when marked as UTF-8, otherwise garbled |
+| UTF-8, and it says that it comes from DOS, as those of many Windows programs do (GitHub's archives, too) | **stops at the first such name** (exit code 50, "disk full?"), also when marked as UTF-8 | right | the same |
+| the code page of a country (GBK, Shift-JIS) | **stops there, too** | leaves these files out | garbled |
+| folders with backslashes | right | right | **one file with the whole path as its name** |
+
+So the line uses `tar`, and Python only for names in the code page of a country: `filenames.py` puts right what comes out.
+Of 23 kinds of made-up packages this unpacks 21. The other two have such names together with backslashes: none of the
+three programs reads those, and the user is then told that the game's files aren't in their folders.
 
 **NW.js's files may also lie beside or above another game**, as its launcher. So these problems are only named when no
 other backend knows the folder and none below it has a game (`_around_the_game`). NW.js alone isn't a game: the text for
@@ -312,6 +326,13 @@ a deployed Windows game. The Mac app's live test (`app/`) converted it: the test
 first map with its Chinese message window. It also ran without converting for 10 seconds, and its two saves were moved
 to another folder and back. Nobody played it.
 
+**An MZ project by someone else**: `unacro/rpgmaker-mz-demo` from GitHub (MZ 1.8.0), on 2026-12-27, all of it without a
+window and without sound. `convert --test quiet`: the test start passed, and the picture shows the game's first screen. So
+MZ's own engine runs. Then a script of ours pressed the keys and looked into the engine after each step: new game,
+walking, menu, save, quit; start again, load, save over it, load once more. Place, gold, steps, volume and a text with
+Chinese and Japanese letters came back the same. The save files were in the save folder, and the app's signature was
+valid afterwards.
+
 The other samples were made for these tests, with code, pictures and sounds of our own:
 
 **MV sample**: the real engine, from the MIT-licensed core script (`github.com/rpgtkoolmv/corescript`, "community-1.3b",
@@ -331,8 +352,7 @@ use a file. Laid out like a deployed Windows game, encrypted and not. Converted,
 **MZ stand-in**: MZ's core isn't freely licensed. This is a page of our own with MZ's layout, file names and function
 names. It proves: recognised, starts (also below `/private/var`), window size, saves with MZ's backup and rename, test
 start, and that what MZ 1.8.0's code asks of a browser works in the app, tried one by one: streamed `fetch`,
-WebAssembly, `FontFace`, IndexedDB, pictures and videos from Blobs, workers, WebGL, `new Function`. It does **not**
-prove that MZ's engine runs.
+WebAssembly, `FontFace`, IndexedDB, pictures and videos from Blobs, workers, WebGL, `new Function`.
 
 **Other NW.js games**: a sample of our own: `localStorage`, IndexedDB and files survive a restart and a move of the
 saves.
@@ -350,14 +370,13 @@ log was read afterwards. Nothing was shown, nothing was played, and macOS checke
 - the test with the real engine (`RealEngineTests`), whose game has a start script and an icon that doesn't exist;
 - a page beside `www` that leads to the one in it, in MV's layout: passed, and the save was in the save folder.
 
-**Only recognised, not started**: `ShrLeeKNsword/strange_sea_before` (MZ 1.0.0, encrypted) and `unacro/rpgmaker-mz-demo`
-(MZ 1.8.0), both from GitHub. Of all three projects only `package.json` and the saves would be left out. Their licenses
-may not cover RPG Maker's own files.
+**Only recognised, not started**: `ShrLeeKNsword/strange_sea_before` (MZ 1.0.0, encrypted) from GitHub. Of all three
+projects only `package.json` and the saves would be left out. Their licenses may not cover RPG Maker's own files.
 
 **Not tested**: opening `package.zip` in Finder (`ditto` did it in the test); a script as `main`; old plugins of real
-games (their habits were imitated); a real game played by a person; a test start without a window of a real game; MZ's
-engine; MV before 1.6.1 (its save path and speed were only imitated); full screen; gamepads; a real keyboard; Steam
-games; an app sent to another Mac; macOS versions before 26.
+games (their habits were imitated); a real game played by a person; an encrypted MZ game; MZ with a window and with sound;
+MV before 1.6.1 (its save path and speed were only imitated); full screen; gamepads; a real keyboard; Steam games; an
+app sent to another Mac; macOS versions before 26.
 
 ### The MV sample, to make it again
 

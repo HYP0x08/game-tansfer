@@ -177,6 +177,11 @@ still be running (`nothing-left-running`).
 
 `app/tests/test_build_dmg.sh` tests the dmg script on its own.
 
+On 2026-12-28 a standalone app with the real mkxp-z inside (`gt3`) was moved into a folder with a Chinese and a Persian
+name and spaces, and started with `--headless` and an empty home folder. It converted a real game for RPG Maker VX Ace
+into another such folder, and its test start passed (without a window). An app that was built earlier that day had done
+the same with a game for MZ. The apps are signed and have no path of this Mac in them.
+
 ### No window, no sound
 
 The user's rule for every test: nothing may show up on the screen, and nothing may be heard. The scripts keep to it like
