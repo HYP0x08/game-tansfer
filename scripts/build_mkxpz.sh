@@ -16,7 +16,7 @@
 # Why not the project's own builds: they crash at the start (docs/rpgmaker-xp-vx-ace.md, "The runtime").
 set -euo pipefail
 
-VERSION=2.4.2-a8f9d9e-gt2                             # VERSION in engines/rpgmaker_rgss.py has to be the same
+VERSION=2.4.2-a8f9d9e-gt3                             # VERSION in engines/rpgmaker_rgss.py has to be the same
 COMMIT=a8f9d9ee331034b7778d0f6c3a5603de8b87388f       # branch "dev" of 2026-11-22, 1100 commits after tag v2.4.2
 REPO=https://github.com/mkxp-z/mkxp-z.git
 SDL_IMAGE=d3c6d5963dbe438bcae0e2b6f3d7cfea23d02829    # tag release-2.6.3; the one dependency mkxp-z doesn't pin by hash
@@ -112,6 +112,81 @@ change src/config.cpp 's|json::parse5\(Encoding::convertString\(cfg\)\)|json::pa
 from='(\n +)(nspath = \[nspath stringByReplacingOccurrencesOfString:)pwd( withString:@""\];)'
 to='$1$2pwd$3$1if ([pwd hasPrefix:@"/private/"]) $2\[pwd substringFromIndex:8]$3'
 change src/filesystem/filesystemImplApple.mm "s|$from|$to|" '[pwd substringFromIndex:8]'
+# No picture or sound with a letter like ダ, é or 한 in its name was ever found: macOS's functions for paths take such
+# letters apart (タ and ゛), and the engine compared that with the names in the game's folder or archive. Now it compares
+# names with every letter in one piece, whatever program has unpacked the game. Small and capital ones are the same, as
+# on Windows, also for é and É or г and Г, not only for a to z. Files are opened with the name that they have. mkxp-z's
+# own way of putting letters together (toNFC) never came to an end when a name had an emoji in it.
+cat > "$src/src/filesystem/composed.h" <<'HEADER'
+// Game Transfer: a name with every letter in one piece, as Windows writes it. lower: in small letters, for comparing.
+// Characters that are only another form of one (U+F900 and others) stay as they are: macOS never takes them apart.
+#pragma once
+#include <string>
+
+std::string composed(const std::string &name, bool lower = false);
+
+#ifdef __OBJC__  // only in filesystemImplApple.mm: a Rect is in Apple's headers and in mkxp-z's
+#include <CoreFoundation/CoreFoundation.h>
+
+std::string composed(const std::string &given, bool lower) {
+  std::string name(given);
+  bool ascii = true;
+  for (char &byte : name) {
+    ascii = ascii && !(byte & 128);
+    if (lower && byte >= 'A' && byte <= 'Z')
+      byte += 'a' - 'A';
+  }
+  CFStringRef text = ascii ? nullptr : CFStringCreateWithBytes(
+    nullptr, reinterpret_cast<const UInt8 *>(name.data()), name.size(), kCFStringEncodingUTF8, false);
+  if (!text)  // nothing more to do, or no UTF-8
+    return name;
+  auto stays = [text](CFIndex at) {
+    UniChar unit = CFStringGetCharacterAtIndex(text, at);
+    return (unit >= 0x2000 && unit < 0x3000) || (unit >= 0xF900 && unit < 0xFB00) || unit == 0xD87E ||
+      (at && CFStringGetCharacterAtIndex(text, at - 1) == 0xD87E);  // U+2F800 to 2FBFF are two units each
+  };
+  CFMutableStringRef out = CFStringCreateMutable(nullptr, 0);
+  for (CFIndex from = 0, to, size = CFStringGetLength(text); from < size; from = to) {
+    for (to = from + 1; to < size && stays(to) == stays(from);)
+      ++to;
+    CFStringRef part = CFStringCreateWithSubstring(nullptr, text, CFRangeMake(from, to - from));
+    CFMutableStringRef piece = CFStringCreateMutableCopy(nullptr, 0, part);
+    if (!stays(from))
+      CFStringNormalize(piece, kCFStringNormalizationFormC);
+    CFStringAppend(out, piece);
+    CFRelease(piece);
+    CFRelease(part);
+  }
+  if (lower) {
+    CFStringLowercase(out, nullptr);  // the last letter of a Greek word gets a form of its own
+    CFStringFindAndReplace(out, CFSTR("\u03c2"), CFSTR("\u03c3"), CFRangeMake(0, CFStringGetLength(out)), 0);
+  }
+  std::string better(CFStringGetMaximumSizeForEncoding(CFStringGetLength(out), kCFStringEncodingUTF8) + 1, '\0');
+  bool done = CFStringGetCString(out, &better[0], better.size(), kCFStringEncodingUTF8);
+  CFRelease(out);
+  CFRelease(text);
+  return done ? std::string(better.c_str()) : name;
+}
+#endif
+HEADER
+git -C "$src" add -N src/filesystem/composed.h  # for BUILD.txt
+change src/filesystem/filesystemImplApple.mm 's|(#import "filesystemImpl.h"\n)|$1#import "composed.h"\n|' \
+  '#import "composed.h"'
+change src/filesystem/filesystemImplApple.mm 's|std::string\((NSTOPATH\(nspath\))\)|composed($1)|' \
+  'composed(NSTOPATH(nspath))'
+names=src/filesystem/filesystem.cpp
+change $names 's|(#include "filesystem.h"\n)|$1#include "composed.h"\n|' '#include "composed.h"'
+change $names 's|(static void strTolower\(std::string &str\) \{\n).*?\n\}|$1  str = composed(str, true);\n}|s' \
+  'str = composed(str, true);'
+change $names 's|data\.toNFC\(fullPath\);|// Game Transfer: done by strTolower|' '// Game Transfer: done by strTolower'
+from='( +)(std::string filename_nm = normalize\(filename, false, false\);\n)'
+change $names "s|$from|\$1\$2\$1if (p->havePathCache)\n\$1  strTolower(filename_nm);\n|" 'strTolower(filename_nm);'
+from='    \n  std::transform\(fn_lower\.begin.*?\n  \}\);\n'
+change $names "s|$from|  strTolower(fn_lower);\n|s" 'strTolower(fn_lower);'
+from='(  const char \*fullPath;\n\n  if \(data\.stopSearching\)\n    return PHYSFS_ENUM_STOP;\n)'
+to='$1\n  std::string piece;  // without its list of all files, the engine sees the names as the disk has them\n'
+to+='  if (!data.pathTrans)\n    filename = (piece = composed(filename)).c_str();\n'
+change $names "s|$from|$to|" 'filename = (piece = composed(filename)).c_str();'
 # Errors are only shown in a window. A test start, where nobody sees that, has to find them in the output.
 change binding/binding-mri.cpp \
   's|(static void showMsg\(const std::string &msg\) \{\n)|$1    Debug() << "Message:" << msg;\n|' \
@@ -205,6 +280,11 @@ change $offscreen 's|SDL_EGL_LoadLibraryOnly\(_this, path\)|SDL_EGL_LoadLibrary(
   'SDL_EGL_LoadLibrary(_this, path, EGL_DEFAULT_DISPLAY, 0)'
 change $offscreen 's|ret = SDL_EGL_InitializeOffscreen\(_this, 0\);|_this->egl_data->is_offscreen = SDL_TRUE;|' \
   '_this->egl_data->is_offscreen = SDL_TRUE;'
+# Ruby leaves some characters out of a path that can't be seen (U+200C, as in بازی‌ها, Persian for games, and U+200D in
+# many emojis), because the old disks of a Mac ignored them. Today's don't: a game in such a folder didn't start.
+paths=subprojects/ruby-3_1_3/file.c
+change $paths 's|int n = (ignored_char_p\(s, fend, enc\);)|int n = 0 && $1|' \
+  'int n = 0 && ignored_char_p(s, fend, enc);'
 if grep -qE '/opt/(local|homebrew)/(lib|include)|/usr/local/(lib|include)' "$work/build/build.ninja"; then
   rm -rf "$work/build"
   fail "the build would use libraries of Homebrew or MacPorts."
@@ -256,7 +336,7 @@ Source: $REPO, commit $COMMIT, and the dependencies its subprojects/*.wrap files
 Built with ${options[*]}
 Changed in the source:
 $({ git -C "$src" diff --unified=0
-  diff -u0 --label a --label "b/$offscreen" "$src/$offscreen.orig" "$src/$offscreen"
+  for file in $offscreen $paths; do diff -u0 --label a --label "b/$file" "$src/$file.orig" "$src/$file" || true; done
 } | grep -E '^(\+\+\+ b/|[-+][^-+])' | sed 's/^/  /')
 Compiler: $(clang --version | head -1)
 License: GNU GPL, version 3, because it contains OpenSSL (LICENSE.txt)

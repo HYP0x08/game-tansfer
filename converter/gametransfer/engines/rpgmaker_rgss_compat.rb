@@ -1,9 +1,15 @@
 # encoding: utf-8
-# Game Transfer: small things that games made for Windows and for an old Ruby expect. Runs after mkxp-z's win32_wrap.rb,
-# which answers the usual questions about keys, mouse and window. Any other Windows function returns 0 and is named once
-# in the log ("[Win32API] ..."), so a game goes on without what it was for.
+# Game Transfer: small things that games made for Windows expect. Runs after mkxp-z's win32_wrap.rb, which answers the
+# usual questions about keys, mouse and window. Any other Windows function returns 0 and is named once in the log
+# ("[Win32API] ..."), so a game goes on without what it was for.
 #
 # The checklist says what works: ANSWERED in rpgmaker_rgss.py lists the functions here and in win32_wrap.rb.
+#
+# At the end: where mkxp-z's own classes differ from RPG Maker's in a way that stops games.
+
+module GameTransfer
+  MAKER = CFG["rgssVersion"].to_i  # 1: RPG Maker XP, 2: VX, 3: VX Ace. (Scripts may have an RGSS_VERSION of their own.)
+end
 
 module Win32API_Impl
   @unanswered = {}
@@ -29,7 +35,7 @@ module Win32API_Impl
   end
 
   def self.unanswered(name, args)
-    System.puts("[Win32API] #{name} #{args}"[0, 200]) unless @unanswered[name]
+    System.puts("[Win32API] #{name} #{args.inspect}"[0, 200]) unless @unanswered[name]
     @unanswered[name] = true
     0
   end
@@ -283,6 +289,12 @@ module Win32API_Impl
     end
     GetForegroundWindow = GetFocus = GetActiveWindow
 
+    class FindWindowExA  # the next window after args[1]. Pokémon Essentials looks for the game's window that way.
+      def call(args)
+        args[1].to_i == 0 && args[2] == "RGSS Player" ? 42 : 0
+      end
+    end
+
     class GetSystemMetrics
       def call(args)
         { 0 => Graphics.display_width, 1 => Graphics.display_height }[args[0]] || 0
@@ -383,66 +395,198 @@ if defined?(Win32API)
   end
 end
 
-# XP and VX games were written for Ruby 1.8, which allowed "when 1: ..." and "if x: ..." where today only "then" works.
-# One such line stops the whole game. Scripts that today's Ruby can't read are changed that way, if that helps.
-module GameTransfer
-  module OldRuby
-    HEAD = /^([ \t]*(?:when|if|elsif|unless)\b(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|::|:["\w]|[^:"'#\n])*?)[ \t]*:(?=\s)/
+# Scripts for the whole keyboard bring an Input.update of their own. But mkxp-z looks at the keys only in the one that
+# it has itself. When a game doesn't come to that one any more, the functions for keys above call it: otherwise no key
+# would ever be down for them.
+if defined?(Input) && Input.respond_to?(:raw_key_states)
+  module GameTransfer
+    LOOK, KEYS, PRESSED = %i[update raw_key_states press?].map { |name| Input.method(name) }
+    BUTTONS = { 1 => Input::MOUSELEFT, 2 => Input::MOUSERIGHT, 4 => Input::MOUSEMIDDLE }
+    @asked = 0  # in how many pictures since mkxp-z's Input.update ran
 
-    def self.readable?(code)
-      RubyVM::InstructionSequence.compile(code)
-      true
-    rescue SyntaxError
-      false
+    def self.looked
+      @asked = 0
     end
 
-    def self.changed(code)
-      code.scrub.gsub(HEAD, '\1 then')  # scrub: Ruby 1.8 didn't mind characters in another encoding
+    def self.keys
+      @asked += 1
+      LOOK.call if @asked > 3
+      KEYS.call
+    end
+  end
+
+  class << Input
+    alias_method :game_transfer_update, :update
+
+    def update(*rest)
+      GameTransfer.looked
+      game_transfer_update(*rest)
+    end
+  end
+
+  # These two are win32_wrap.rb's. It forgets $win32KeyStates with every new picture.
+  def get_raw_keystates
+    $win32KeyStates ||= GameTransfer.keys
+  end
+
+  alias game_transfer_keystate common_keystate
+  def common_keystate(key)
+    button = GameTransfer::BUTTONS[key]
+    return game_transfer_keystate(key) unless button
+    get_raw_keystates
+    GameTransfer::PRESSED.call(button) ? 1 : 0
+  end
+end
+
+# DL, Ruby's library for the memory of a program, was part of VX Ace. Scripts for the whole keyboard use one thing of
+# it: a place for 256 bytes, which they give to GetKeyboardState. Here the "address" is the text with these bytes
+# itself, which is what the functions above take. Anything else in DL stays the error that it is without it.
+if GameTransfer::MAKER == 3 && !defined?(DL)
+  module DL
+    def self.malloc(size)
+      "\0".b * size
     end
 
-    def self.repair(scripts)
-      scripts.each do |script|
-        code = script[3]
-        next if !code.is_a?(String) || readable?(code)
-        script[3] = changed(code) if readable?(changed(code))
-        result = script[3].equal?(code) ? "not readable by" : "changed for"
-        System.puts("[game-transfer] script #{script[1]}: #{result} Ruby #{RUBY_VERSION}")
+    class CPtr
+      def initialize(place, *)
+        raise NameError, "uninitialized constant DL (only a place for bytes is there)" unless String === place
+        @bytes = place
       end
-    end
 
-    # The same for scripts in events: of a map, the common events or the monsters' battles.
-    def self.repair_events(data)
-      parts = RPG::Map === data ? data.events.values : Array === data ? data : []
-      places = parts.flat_map do |part|
-        RPG::CommonEvent === part ? [part] : RPG::Event === part || RPG::Troop === part ? part.pages : []
+      def to_i
+        @bytes
       end
-      places.each { |place| repair_commands(place.list) }
-      data
-    rescue StandardError  # a file that isn't as usual is no reason to stop the game
-      data
-    end
 
-    # The command 355 has the first line of a script, and each 655 behind it one more.
-    def self.repair_commands(list)
-      list.each_with_index do |command, i|
-        next unless command.code == 355
-        lines = [command] + list.drop(i + 1).take_while { |more| more.code == 655 }
-        texts = lines.map { |line| "#{line.parameters[0]}\n" }
-        code = texts.join
-        next if changed(code) == code || readable?(code) || !readable?(changed(code))
-        lines.zip(texts) { |line, text| line.parameters[0] = changed(text).chomp }
+      def [](at, size = nil)
+        return @bytes.byteslice(at, size) if size
+        byte = @bytes.getbyte(at).to_i
+        byte > 127 ? byte - 256 : byte
+      end
+
+      def []=(at, byte)
+        @bytes.setbyte(at, byte)
       end
     end
   end
 end
-unless defined?(RGSS_VERSION)
-  GameTransfer::OldRuby.repair($RGSS_SCRIPTS.to_a)
-  module Kernel
-    alias_method :game_transfer_read_data, :load_data
 
-    def load_data(*args)
-      GameTransfer::OldRuby.repair_events(game_transfer_read_data(*args))
+# RPG Maker takes anything for yes but nil and false: font.shadow = 1. mkxp-z only takes true, false and nil.
+kinds = %i[Sprite Plane Viewport Tilemap Window Font].select { |name| Object.const_defined?(name) }
+kinds.map { |name| Object.const_get(name) }.flat_map { |kind| [kind, kind.singleton_class] }.each do |place|
+  yes_or_no = /\A(?:visible|mirror|active|pause|stretch|arrows_visible|(?:default_)?(?:bold|italic|outline|shadow))=\z/
+  place.instance_methods(false).grep(yes_or_no).each do |name|
+    place.class_eval("alias_method :game_transfer_#{name}, :#{name}
+                      def #{name}(value) self.game_transfer_#{name} value ? true : false end", __FILE__, __LINE__ - 1)
+  end
+end
+
+# What a script has forgotten (a sprite without dispose, that nothing knows any more) disappeared within a second or so,
+# because Ruby looked for such things all the time. Today it stays for minutes, a menu's picture over the map. So Ruby
+# is told to look when a new scene appears.
+#
+# In VX and VX Ace there is more to it. When a viewport is disposed of, what is in it stays, and only isn't shown any
+# more. mkxp-z stops the game at the next picture then ("disposed viewport"). And if a script forgets a viewport and its
+# sprites, Ruby frees them in any order: a sprite without its viewport crashes the program, some scenes later. So a
+# viewport is only hidden, and kept until nothing is in it any more. (In XP it takes along what is in it.)
+if defined?(Graphics) && Graphics.respond_to?(:transition)
+  module GameTransfer
+    VIEWPORTS = {}.compare_by_identity  # each one => how many times nothing was in it
+    @tidied, @limit = 0, 500
+
+    class << self
+      def tidy
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return if now - @tidied < 1
+        @tidied = now
+        look_at_viewports if MAKER > 1
+        GC.start
+      end
+
+      def new_viewport(viewport)
+        look_at_viewports if VIEWPORTS.size >= @limit
+        VIEWPORTS[viewport] = 0
+      end
+
+      def look_at_viewports
+        used = {}.compare_by_identity
+        CONTENTS.each do |kind, disposed, viewport|
+          ObjectSpace.each_object(kind) do |thing|
+            used[viewport.bind(thing).call] = true unless disposed.bind(thing).call
+          end
+        end
+        used.delete(nil)
+        VIEWPORTS.update(used).each_key.to_a.each do |viewport|
+          times = VIEWPORTS[viewport] = used[viewport] ? 0 : VIEWPORTS[viewport] + 1
+          viewport.game_transfer_dispose if times > 0 && viewport.game_transfer_over?
+          VIEWPORTS.delete(viewport) if times > 2 || times > 0 && viewport.game_transfer_over?
+        end
+        @limit = VIEWPORTS.size + 500
+      end
     end
-    module_function :load_data, :game_transfer_read_data
+  end
+
+  class << Graphics
+    alias_method :game_transfer_transition, :transition
+
+    def transition(*args)
+      GameTransfer.tidy
+      game_transfer_transition(*args)
+    end
+  end
+
+  if GameTransfer::MAKER > 1
+    GameTransfer::CONTENTS = [Sprite, Plane, Window, Tilemap].map do |kind|
+      [kind, kind.instance_method(:disposed?), kind.instance_method(:viewport)]
+    end
+
+    class Viewport
+      alias_method :game_transfer_initialize, :initialize
+      alias_method :game_transfer_dispose, :dispose
+      alias_method :game_transfer_disposed?, :disposed?
+
+      def initialize(*args)
+        game_transfer_initialize(*args)
+        GameTransfer.new_viewport(self)
+      end
+
+      def dispose
+        return if game_transfer_over?
+        self.game_transfer_visible = false
+        @game_transfer_over = true
+        GameTransfer::VIEWPORTS[self] = 0
+        nil
+      end
+
+      def disposed?
+        @game_transfer_over || game_transfer_disposed?
+      end
+      alias_method :game_transfer_over?, :disposed?
+    end
+  end
+end
+
+# A new map has no pictures for battles: "". In mkxp-z it is nil, because it sets other variables than it reads.
+if defined?(RPG::Map) && RPG::Map.method_defined?(:battleback1_name)
+  class RPG::Map
+    alias_method :game_transfer_initialize, :initialize
+
+    def initialize(*size)
+      game_transfer_initialize(*size)
+      @battleback1_name = @battleback2_name = ""
+    end
+  end
+end
+
+# Main of the Japanese RPG Maker VX ends the game when Windows doesn't have the font "UmePlus Gothic", and there are
+# others like it. mkxp-z only knows the fonts in the game's folder, but it takes another one for those that are missing.
+if defined?(Font) && Font.respond_to?(:exist?)
+  asked = /\b(?:unless|if[ \t(]*(?:not\b|!))[ \t(]*Font\.exist\?[ \t(]*["']([^"'\n]+)["']/n
+  ends = /#{asked}[^\n]*\n(?:(?!\s*end\b)[^\n]*\n){0,5}?[^\n#]*\bexit\b|\bexit[ \t]+#{asked}/n
+  fonts = $RGSS_SCRIPTS.to_a.flat_map { |script| script[3].to_s.b.scan(ends) }.flatten.compact.uniq
+  unless fonts.empty?
+    Font.singleton_class.class_eval do
+      alias_method :game_transfer_exist?, :exist?
+      define_method(:exist?) { |name| fonts.include?(name.to_s.b) || game_transfer_exist?(name) }
+    end
   end
 end

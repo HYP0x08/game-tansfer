@@ -9,8 +9,11 @@
 #   that nobody thought of here.
 # - Reading looks in the save folder first and then in the game's folder: for Ruby's file functions with the changes to
 #   them below, for pictures, sounds and load_data with mkxp-z's own list of folders.
+# - The names in a list of files look as on Windows, whatever program has unpacked the game.
 # - A file of the game that is changed is copied first. One that is deleted is not looked at any more, which is noted in
 #   the save folder (DELETED), so that a deleted save doesn't come back at the next start.
+require "unicode_normalize/normalize"
+
 module GameTransfer
   SETTINGS = CFG["gameTransfer"] || {}
   START = Dir.pwd                                         # where mkxp-z found mkxp.json
@@ -19,6 +22,7 @@ module GameTransfer
   MEDIA = /\.(png|jpe?g|bmp|gif|ogg|oga|mp3|wav|flac|midi?)\z/i
   TEXTS = /\.(txt|ini|cfg|conf|csv|tsv|json|xml|ya?ml|html?|log|lang|rb)\z/i
   DELETED = ".game-transfer-deleted"
+  SCRIPTS = File.join(File.dirname(__FILE__), "")          # this folder, as Ruby writes it in lists of calls
   # Variables that every Windows has, and what they name here, below "Windows" in the save folder
   PLACES = { "USERPROFILE" => "", "APPDATA" => "AppData/Roaming", "LOCALAPPDATA" => "AppData/Local",
              "TEMP" => "AppData/Local/Temp", "TMP" => "AppData/Local/Temp", "SYSTEMROOT" => "Windows",
@@ -32,7 +36,6 @@ module GameTransfer
   @gone = {}         # files of the game that aren't there any more, as far as the game knows
   @windows_text = {} # {path of a text of the game: whether its lines end with "\r\n"}
   @media_written = false
-  (SETTINGS["hidden"] || []).each { |name| @gone[name.downcase] = true }  # saves: Game Transfer has copied them
 
   class << self
     def make(folder)
@@ -58,6 +61,17 @@ module GameTransfer
       text.encode(Encoding::UTF_8, :invalid => :replace, :undef => :replace, :replace => "_")
     end
 
+    # A name as Windows has it, with é as one letter. Some programs that unpack games on a Mac write an e and an accent:
+    # the same name for macOS, but not for a script that looks for it in a list.
+    def composed(name)
+      name.gsub(/\P{M}\p{M}+|[\u1100-\u11ff]+/) { |letters| letters.unicode_normalize(:nfc) }
+    end
+
+    # The same for all names of one file
+    def key(name)
+      composed(name).downcase
+    end
+
     # Where a path is within the game's folder. The game may have made it from the current folder, which is the save
     # folder now. nil: somewhere else on this Mac.
     def inner(path)
@@ -80,22 +94,23 @@ module GameTransfer
     end
 
     def gone?(inner)
-      @gone[inner.downcase]
+      @gone[key(inner)]
     end
 
     def forget(inner)
       return unless own(inner)
       WRITE.call(File.join(HERE, DELETED), "#{date(inner)} #{inner}\n", :mode => "ab")
-      @gone[inner.downcase] = true
+      @gone[key(inner)] = true
     end
 
     # What was deleted before. A file that has another date since then came with a new version of the game.
     def remember
+      (SETTINGS["hidden"] || []).each { |name| @gone[key(name)] = true }  # saves: Game Transfer has copied them
       note = File.join(HERE, DELETED)
       return unless EXIST.call(note)
       READ.call(note).force_encoding(Encoding::UTF_8).each_line do |line|
         date, inner = line.chomp.split(" ", 2)
-        @gone[inner.downcase] = true if inner && own(inner) && date(inner) == date
+        @gone[key(inner)] = true if inner && own(inner) && date(inner) == date
       end
     end
 
@@ -190,6 +205,7 @@ module GameTransfer
         next unless FOLDER.call(folder)
         found ||= []
         ([".", ".."] | GLOB.call("*", File::FNM_DOTMATCH, :base => folder)).each do |name|
+          name = composed(name)
           known = seen[name.downcase] || (folder != mine(inner) && gone?(inner == "." ? name : File.join(inner, name)))
           found << name unless known
           seen[name.downcase] = true
@@ -211,29 +227,65 @@ module GameTransfer
     def glob(pattern, flags, base, sort)
       options = sort ? {} : { :sort => false }
       pattern = utf8(pattern.to_s)
-      # Windows doesn't tell a from A in names
-      loose = pattern.gsub(/\\.|\[[^\]]*\]|[A-Za-z]/) { |c| c.size == 1 ? "[#{c.downcase}#{c.upcase}]" : c }
       if pattern.start_with?("/")
         root = ROOTS.find { |r| pattern.start_with?(r + "/") }
         return GLOB.call(pattern, flags, **options) unless root
         return glob(pattern[root.size + 1..-1], flags, root, sort).map { |name| File.join(root, name) }
       end
       inner = inner(text(base) || ".")
-      return GLOB.call(loose, flags, :base => base, **options) unless inner
-      found = GLOB.call(loose, flags, :base => mine(inner), **options)
+      return matching(pattern, flags, :base => base, **options) unless inner
+      found = matching(pattern, flags, :base => mine(inner), **options)
       seen = {}
       found.each { |name| seen[name.downcase] = true }
       original = own(inner)
-      more = original ? GLOB.call(loose, flags, :base => original, **options) : []
+      more = original ? matching(pattern, flags, :base => original, **options) : []
       # A game's pattern may begin with "./": inner() gives such names the form that gone? knows. nil: with "../"
       more = more.reject { |name| seen[name.downcase] || gone?(inner(File.join(mine(inner), name)).to_s) }
       sort ? (found + more).sort : found + more
+    end
+
+    # Windows doesn't tell a from A in names. And a name with é may have an e and an accent on the disk: see composed
+    def matching(pattern, flags, **options)
+      apart = pattern.gsub(/[^\0-\x7f\u2000-\u2fff\uf900-\ufaff]/) { |letter| letter.unicode_normalize(:nfd) }
+      found = [pattern, apart].uniq.flat_map do |form|
+        loose = form.gsub(/\\.|\[[^\]]*\]|[A-Za-z]/) { |c| c.size == 1 ? "[#{c.downcase}#{c.upcase}]" : c }
+        GLOB.call(loose, flags, **options)
+      end
+      found.map { |name| composed(name) }.uniq
     end
 
     # For pictures, which mkxp-z looks up by itself: it only knows paths within the game's folder.
     def picture(given)
       path = text(given)
       path && path.start_with?("/") && inner(path) || given
+    end
+
+    # Pictures, sounds and videos, for a block that lets mkxp-z read one. An empty name would end the whole program.
+    def media(given)
+      raise Errno::ENOENT, given if given == ""
+      path = picture(given)
+      begin
+        yield path
+      rescue Errno::ENOENT
+        raise unless new_media?
+        yield path
+      end
+    rescue SDLError => error  # a damaged picture. RPG Maker's error is one that a plain "rescue" in a game catches.
+      raise RGSSError, error.message
+    end
+
+    # The video to play. mkxp-z knows only Ogg Theora and waits for ever for the first picture of any other. So those
+    # are left out: nil.
+    def video(given)
+      path = text(given)
+      return given unless path
+      folder, name = File.split(composed(path))
+      same = (names(folder) || []).select { |file| [file, File.basename(file, ".*")].any? { |one| one.casecmp?(name) } }
+      same = same.map { |file| File.join(folder, file) }.reject { |file| FOLDER.call(reading(file)) }
+      return given if same.empty?  # in an archive, or missing
+      good = same.find { |file| READ.call(reading(file), 4096).to_s =~ /\AOggS.*\x80theora/mn }
+      $stderr.puts "[game-transfer] video #{path}: left out, only Ogg Theora can be played" unless good
+      good
     end
 
     # load_data, for a block that lets mkxp-z read a path within the game's folder.
@@ -587,11 +639,45 @@ class Bitmap
   alias_method :game_transfer_initialize, :initialize
 
   def initialize(*args)
-    args[0] = GameTransfer.picture(args[0]) if args.size == 1
-    game_transfer_initialize(*args)
-  rescue Errno::ENOENT
-    raise unless GameTransfer.new_media?
-    game_transfer_initialize(*args)
+    return game_transfer_initialize(*args) unless args.size == 1
+    GameTransfer.media(args[0]) { |path| game_transfer_initialize(path) }
+  end
+end
+
+if defined?(Audio)
+  class << Audio
+    %w[bgm bgs me se].select { |kind| method_defined?("#{kind}_play") }.each do |kind|
+      alias_method "game_transfer_#{kind}_play", "#{kind}_play"
+
+      define_method("#{kind}_play") do |name, *rest|
+        rest[2] = 0 if rest.size > 2 && rest[2].nil?  # the place where the music begins. RPG Maker takes nil, too.
+        GameTransfer.media(name) { |path| __send__("game_transfer_#{kind}_play", path, *rest) }
+      end
+    end
+  end
+end
+
+if defined?(Graphics) && Graphics.respond_to?(:play_movie)
+  class << Graphics
+    alias_method :game_transfer_play_movie, :play_movie
+
+    def play_movie(name, *rest)
+      name = GameTransfer.video(name)
+      name && GameTransfer.media(name) { |path| game_transfer_play_movie(path, *rest) }
+    end
+  end
+end
+
+# When a game stops with an error, mkxp-z names the script in the first line of the list below. For a file that isn't
+# there that would be this script, as if Game Transfer were to blame. On Windows it is the game's own, so it is here,
+# too. Our lines come after it: the log still has them.
+class Exception
+  alias_method :game_transfer_backtrace, :backtrace
+
+  def backtrace
+    lines = game_transfer_backtrace
+    ours = lines ? lines.take_while { |line| line.start_with?(GameTransfer::SCRIPTS, "<internal:") } : []
+    ours.empty? || ours.size == lines.size ? lines : lines.drop(ours.size) + ours
   end
 end
 

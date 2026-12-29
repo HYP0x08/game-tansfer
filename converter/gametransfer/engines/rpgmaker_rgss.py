@@ -2,9 +2,10 @@
 
 These games are Ruby scripts, data and media for RGSS, RPG Maker's own Windows library (RGSS1, 2 and 3). mkxp-z, a free
 reimplementation, plays them on the Mac. The game's files stay as they are, encrypted archives included: mkxp-z opens
-those itself. Three small scripts of ours run before the game's: rpgmaker_rgss_saves.rb sends everything the game writes
-to the save folder, rpgmaker_rgss_compat.rb stands in for some Windows functions and old Ruby, rpgmaker_rgss_test.rb
-reports to the test start. docs/rpgmaker-xp-vx-ace.md has the details, the evidence and the pitfalls.
+those itself. Four small scripts of ours run before the game's: rpgmaker_rgss_compat.rb stands in for some Windows
+functions, rpgmaker_rgss_oldruby.rb for the Ruby that the game was written for, rpgmaker_rgss_saves.rb sends everything
+the game writes to the save folder, and rpgmaker_rgss_test.rb reports to the test start. docs/rpgmaker-xp-vx-ace.md has
+the details, the evidence and the pitfalls.
 """
 import json
 import os
@@ -26,7 +27,7 @@ from ..paths import data_dir, runtimes_dir, shown
 
 ID, NAME, ALSO = "rpgmaker-xp", "RPG Maker XP/VX/VX Ace", ("rpgmaker-vx", "rpgmaker-ace")
 
-VERSION = "2.4.2-a8f9d9e-gt2"  # made by scripts/build_mkxpz.sh, which has the same line
+VERSION = "2.4.2-a8f9d9e-gt3"  # made by scripts/build_mkxpz.sh, which has the same line
 PROGRAM = "bundle_mkxp-z"
 
 # RGSS version: (engine, name, ending of its data files, ending of its encrypted archive)
@@ -36,7 +37,7 @@ KINDS = {1: ("rpgmaker-xp", "RPG Maker XP", ".rxdata", ".rgssad"),
 
 OURS = "game-transfer"  # the folder with our scripts, in the app's Resources
 SHIPPED = ("ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb")  # mkxp-z's own scripts for old games
-SCRIPTS = ("compat.rb", "saves.rb", "test.rb")
+SCRIPTS = ("compat.rb", "oldruby.rb", "saves.rb", "test.rb")
 INSTRUMENTS = "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls"
 
 # Not needed in an app: notes of Finder and Windows, and RPG Maker's library
@@ -278,13 +279,14 @@ SYSTEM = {"user32", "kernel32", "gdi32", "winmm", "shell32", "advapi32", "msvcrt
 # What mkxp-z's win32_wrap.rb and our compat.rb answer: the names of their classes. A test compares them.
 ANSWERED = {
     "user32": {"Keybd_event", "GetKeyState", "GetAsyncKeyState", "GetKeyboardState", "ShowCursor", "GetCursorPos",
-               "GetClientRect", "ScreenToClient", "FindWindowA", "GetActiveWindow", "GetForegroundWindow", "GetFocus",
-               "GetSystemMetrics"},
+               "GetClientRect", "ScreenToClient", "FindWindowA", "FindWindowExA", "GetActiveWindow",
+               "GetForegroundWindow", "GetFocus", "GetSystemMetrics"},
     "kernel32": {"GetPrivateProfileStringA", "GetPrivateProfileIntA", "WritePrivateProfileStringA", "CopyFileA",
                  "RtlMoveMemory", "MultiByteToWideChar", "WideCharToMultiByte", "GetTickCount", "Sleep"},
     "shell32": {"SHGetFolderPathA", "SHGetSpecialFolderPathA", "SHGetFolderPathW", "SHGetSpecialFolderPathW"},
     "winmm": {"TimeGetTime"}}
 PICTURE_MEMORY = re.compile(r"(object_id|__id__)\s*\*\s*2\s*\+\s*16")  # the only use of RtlMoveMemory that works
+PLACE = re.compile(r"\bDL::CPtr\s*\.\s*new\s*\(?\s*DL\s*\.\s*malloc\b")  # the only use of DL that works, in VX Ace
 LIGHTS = "kgl2.klib"  # a library that VX Ace games bring for light and shadow. mkxp-z's kgl2_wrap.rb stands in for it
 
 
@@ -305,6 +307,7 @@ def _look_at_scripts(path):
                 libraries.add(library)
             elif not _answered(name, function) or function == "RtlMoveMemory" and not PICTURE_MEMORY.search(code):
                 calls.add(function)
+        code = PLACE.sub("", code) if path.suffix.lower() == ".rvdata2" else code
         dl = dl or bool(re.search(r"^\s*require\s*\(?\s*[\"'](dl|fiddle)\b|\bDL(::|\.)\w", code, re.M))
     return {"scripts_read": bool(scripts), "script_count": len(scripts), "windows_functions": sorted(calls),
             "windows_libraries": sorted(libraries), "uses_dl": dl, "uses_lights": lights}
@@ -565,12 +568,12 @@ def _config(game, saves, ours, own_scripts, ruby, packages, folder, elsewhere=Fa
     out.update({
         "rgssVersion": facts["rgss"], "execName": facts["name"], "windowTitle": game.title,
         "dataPathOrg": place, "dataPathApp": name,  # where mkxp-z keeps the player's keys: the same folder
-        "preloadScript": [f"{ours}/{n}" for n in (*names, *SCRIPTS[:2])] + own_scripts + [f"{ours}/{SCRIPTS[2]}"],
+        "preloadScript": [f"{ours}/{n}" for n in (*names, *SCRIPTS[:-1])] + own_scripts + [f"{ours}/{SCRIPTS[-1]}"],
         "rubyLoadpath": [ruby, f"{ruby}/arm64-darwin"], "RTP": packages, "midiSoundFont": str(here / sounds),
         "patches": [str(here / name) for name in _names(settings.get("patches"))],
     })
     out["gameTransfer"] = {
-        "saves": str(saves), "encoding": facts["encoding"],
+        "saves": str(saves), "encoding": facts["encoding"], "for_mkxpz": facts["for_mkxpz"],
         "unreachable": translate("The folder with this game's saves can't be used: {}. If it is on another disk, "
                                  "connect that disk and start the game again."),
         "hidden": [p.name for p in _saves_here(game)] if elsewhere else []}
@@ -601,7 +604,7 @@ def _ini(game):
 # ---- saves, test start, playing --------------------------------------------------------------------------------------
 def _saves_here(game):
     """Save files next to the Windows game, where all these games put them. The game's own data is in Data."""
-    return [p for p in _listing(game.folder) if p.is_file() and SAVE_NAME.fullmatch(p.name)]
+    return [p for p in _listing(game.folder) if p.is_file() and SAVE_NAME.fullmatch(filenames.composed(p.name))]
 
 
 def saves(game):

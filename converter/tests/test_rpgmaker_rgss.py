@@ -28,6 +28,7 @@ RUNTIMES = os.environ.get("GAMETRANSFER_TEST_RUNTIMES")
 # RGSS version: (Windows library, ending of the data files, encrypted archive)
 KINDS = {1: ("RGSS104E.dll", "rxdata", "Game.rgssad"), 2: ("RGSS202E.dll", "rvdata", "Game.rgss2a"),
          3: ("System\\RGSS301.dll", "rvdata2", "Game.rgss3a")}
+PERSIAN = "\u0628\u0627\u0632\u06cc\u200c\u0647\u0627"  # "games": U+200C can't be seen, but for a Mac's disk it counts
 
 
 # ---- making games ------------------------------------------------------------------------------------------------------
@@ -108,6 +109,11 @@ def png(size):
             (b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)), (b"IDAT", zlib.compress(rows)), (b"IEND", b"")))
 
 
+def part(name):
+    """One of our scripts that run in front of the game's."""
+    return Path(rgss.__file__).with_name(f"rpgmaker_rgss_{name}.rb")
+
+
 class Games(unittest.TestCase):
     def setUp(self):
         self.temp = Path(os.path.realpath(tempfile.mkdtemp()))
@@ -162,6 +168,13 @@ class Games(unittest.TestCase):
 
     def contents(self, folder):
         return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+    def ruby(self, folder, code, *files, **env):
+        """What macOS's own Ruby writes for the code and then the files."""
+        done = subprocess.run([RUBY, "-W0", "-e", code + "\n" + "\n".join(f"load {str(f)!r}" for f in files)],
+                              cwd=folder, capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.splitlines()
 
     def garbled(self, name, packed=False, change=lambda name: name.encode("cp932").decode("mac_roman"), code="",
                 picture=b"fog", music=b"gulls"):
@@ -332,6 +345,10 @@ class ScriptReadingTests(Games):
         self.assertTrue(self.look("require 'dl/import'")["uses_dl"])
         self.assertTrue(self.look("x = DL::CPtr.new(1)")["uses_dl"])
         self.assertFalse(self.look("HDL::X.new; MODEL.new")["uses_dl"])
+        place = "x = DL::CPtr.new(DL.malloc(256), 256)"  # works in VX Ace, whose Ruby had it
+        self.assertFalse(self.look(place)["uses_dl"])
+        self.assertTrue(self.look(place + "\ny = DL::CPtr.new(5)")["uses_dl"])
+        self.assertTrue(self.identify(self.game(1, "place", Main=place)).facts["uses_dl"])
 
     def test_damaged_scripts(self):
         folder = self.game(3)
@@ -451,7 +468,7 @@ class BuildTests(Games):
             "Game.ini", "Graphics/Pictures/a.png", "System/keep.dat", "X.ttf", "install me.TTF", "mkxp.json",
             "readme.txt", "saves.txt"])
         resources = self.contents(app / "Contents/Resources")
-        for name in ("ruby_classic_wrap.rb", "compat.rb", "saves.rb", "test.rb", "ruby/json.rb"):
+        for name in ("ruby_classic_wrap.rb", "compat.rb", "oldruby.rb", "saves.rb", "test.rb", "ruby/json.rb"):
             self.assertIn(f"game-transfer/{name}", resources)
         self.assertEqual(resources["mkxp-z license.txt"], b"GPL")
         saves = self.home / "Library/Application Support/Game Transfer/Saves/勇者の試験"
@@ -479,7 +496,8 @@ class BuildTests(Games):
         settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
         ours = "game-transfer/"
         self.assertEqual(settings["preloadScript"], [ours + name for name in (
-            "ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb", "kgl2_wrap.rb", "compat.rb", "saves.rb", "test.rb")])
+            "ruby_classic_wrap.rb", "mkxp_wrap.rb", "win32_wrap.rb", "kgl2_wrap.rb", "compat.rb", "oldruby.rb",
+            "saves.rb", "test.rb")])
         for name in settings["preloadScript"]:
             self.assertTrue((app / "Contents/Resources" / name).is_file(), name)
         for name in settings["rubyLoadpath"] + settings["RTP"]:
@@ -571,6 +589,10 @@ class BuildTests(Games):
         self.assertEqual((settings["smoothScaling"], settings["subImageFix"], settings["windowTitle"], settings["RTP"]),
                          (3, True, "A Game", []))
         self.assertEqual(settings["preloadScript"][-2:], ["../Game/Scripts/first.rb", "game-transfer/test.rb"])
+        self.assertIs(settings["gameTransfer"]["for_mkxpz"], True)  # its scripts are for this Ruby, not for an old one
+        app = self.convert(self.game(3, "Another", ini(3, "Another")))
+        settings = json.loads((app / "Contents/Game/mkxp.json").read_text(encoding="utf-8"))
+        self.assertIs(settings["gameTransfer"]["for_mkxpz"], False)
 
     def test_files_that_a_game_made_for_mkxpz_names(self):
         """The engine looks for them from the folder it starts in: that is the game's in the app, but not in `play`."""
@@ -604,7 +626,8 @@ class BuildTests(Games):
         self.assertEqual(self.contents(folder), before)
 
     def test_playing_without_converting(self):
-        folder = self.game(3, files={"Save01.rvdata2": b"one", "My font.otf": b"font"}, packed=False)
+        names = ["Save01.rvdata2", unicodedata.normalize("NFD", "セーブ2.rvdata2")]  # as some programs of a Mac write it
+        folder = self.game(3, files={**dict.fromkeys(names, b"one"), "My font.otf": b"font"}, packed=False)
         shutil.copy(folder / "Data/Scripts.rvdata2", folder / "Game.rgss3a")
         before, game, work = self.contents(folder), self.identify(folder), self.temp / "work"
         work.mkdir()
@@ -616,7 +639,7 @@ class BuildTests(Games):
         self.assertEqual(settings["RTP"], [str(folder / "Game.rgss3a"), str(folder)])
         self.assertEqual((settings["gameTransfer"]["saves"], settings["gameTransfer"]["game"]),
                          (str(self.temp / "saves"), str(folder)))
-        self.assertEqual(settings["gameTransfer"]["hidden"], ["Save01.rvdata2"])
+        self.assertEqual(sorted(settings["gameTransfer"]["hidden"]), names)
         for name in settings["preloadScript"] + settings["rubyLoadpath"][:1]:
             self.assertTrue(Path(name).is_absolute() and Path(name).exists(), name)
         self.assertEqual(self.contents(folder), before)
@@ -695,6 +718,8 @@ module Kernel
   def msgbox(*texts) $stdout.puts("box: #{texts.join}") end
   module_function :load_data, :save_data, :msgbox
 end
+class RGSSError < StandardError; end
+class SDLError < Exception; end
 class Bitmap
   attr_reader :width
   KNOWN = Dir.glob("Graphics/**/*")  # like mkxp-z's list of files, which it makes at the start
@@ -744,7 +769,12 @@ FILES = {"Texts/hello.txt": b"hello\r\n", "Texts/log.txt": b"one\n", "Texts/r.tx
          "System/b.rb": b"$loaded << 'b'", "Graphics/Pictures/back.png": png(8), "Save09.rvdata2": b"old",
          "Data/Test.rvdata2": dump(5), "Data/quest.txt": b"name=Slime\r\nitem=1\r\n",
          "Data/quest.dat": b"name=Slime\r\nitem=1\r\n", "Data/packed.txt": b"a\rb\r\nc", "Data/wide.txt": b"a\0\r\n\0",
-         "Data/packed.gz": gzip.compress(b"packed")}
+         "Data/packed.gz": gzip.compress(b"packed"), "Movies/bad.png": b"no picture", "Movies/Old.wmv": b"0&\xb2u",
+         "Movies/both.avi": b"RIFF", "Movies/Both.OGV": b"OggS\0\2\n\x80theora", "Movies/both/x": b"",
+         "Movies/sound.ogv": b"OggS\0\2\1vorbis", "Movies/empty.ogv": b""}
+FILES.update((unicodedata.normalize("NFD", name), data) for name, data in (  # as some programs of a Mac write names
+    ("ガ/ガ1.txt", b"one"), ("ガ/각É.txt", b"two"), ("Graphics/Pictures/ガ.png", png(8)), ("Movies/ガ.avi", b"RIFF"),
+    ("セーブ9.rvdata2", b"old")))
 CHECK = r'''
 def check(name)
   result = begin
@@ -855,7 +885,7 @@ check("a missing file") do
     e.message.include?("nope.txt") && !e.message.include?(GAME)
   end
 end
-check("glob") { Dir.glob("Save*.rvdata2") == ["Save01.rvdata2"] && Dir.glob("save*.RVDATA2") == ["Save01.rvdata2"] }
+check("glob") { Dir.glob("Save*.rvdata2") == ["Save01.rvdata2"] && Dir.glob("*.RVDATA2") == ["Save01.rvdata2"] }
 check("glob in both places") { Dir.glob("Texts/*.txt") == %w[hello log r w].map { |n| "Texts/#{n}.txt" } }
 check("glob in other ways") do
   found = []
@@ -868,6 +898,12 @@ check("entries of both places") do
     Dir.foreach("Texts").to_a.size == 6 && Dir.each_child("Texts").to_a.size == 4 &&
     Dir.open("Graphics") { |d| d.children } == ["Pictures"] && Dir.new("Graphics").entries.size == 3
 end
+check("names that a program of a Mac has written") do
+  seen = lambda { [Dir.entries("ガ").sort, Dir.glob("ガ/ガ*.TXT"), Dir.glob("*", :base => "ガ").size, File.exist?("ガ/ガ1.txt")] }
+  before = seen.call
+  File.delete("ガ/ガ1.txt")
+  before == [%w[. .. ガ1.txt 각É.txt], ["ガ/ガ1.txt"], 2, true] && seen.call == [%w[. .. 각É.txt], [], 1, false]
+end
 check("a folder that is opened") do
   folder, names = Dir.new("Texts"), Dir.entries("Texts")
   read = names.map { folder.read }
@@ -879,7 +915,8 @@ check("a folder that is opened") do
 end
 check("a folder somewhere else") do
   File.binwrite(HOME + "/one.txt", "x")
-  [Dir.new(HOME).to_a, Dir.open(HOME) { |d| d.children }, Dir.entries(HOME)].all? { |names| names.include?("one.txt") }
+  [Dir.new(HOME).to_a, Dir.open(HOME) { |d| d.children }, Dir.entries(HOME)].all? { |names| names.include?("one.txt") } &&
+    Dir.glob(HOME + "/one.*") == [HOME + "/one.txt"]
 end
 check("a missing folder") do
   fails(Errno::ENOENT) { Dir.entries("nope") } && fails(Errno::ENOENT) { Dir.new("nope") } &&
@@ -1001,6 +1038,20 @@ check("names without an encoding, or in that of the game's country") do
     File.exist?((Dir.pwd + "/\u5192\u9669.txt").b) && !File.exist?("\xFF\x81.txt") && !File.exist?("no\\\xFF".b)
 end
 check("mkxp-z's folder for settings") { System.data_directory == GameTransfer::SAVES + "/" }
+check("texts of nothing, true and false can be changed, as in old Ruby") do
+  [nil, true, false].map { |value| value.to_s << "!" } == %w[! true! false!] && [nil.to_s, true.to_s] == ["", "true"]
+end
+check("an error names the game's script first, not our function where it showed") do
+  ours, own = [-> { File.open("nope.txt") }, -> { raise "its own" }].map do |code|
+    begin
+      code.call
+    rescue StandardError => e
+      e.backtrace
+    end
+  end
+  [ours, own].all? { |lines| lines[0].start_with?("#{__FILE__}:") } && ours[-1].include?("saves.rb:") &&
+    !own[-1].include?("saves.rb:") && RuntimeError.new.backtrace.nil?
+end
 
 check("a library in every spelling") do
   ["user32", "USER32", "User32.dll", "user32.DLL", "C:\\Windows\\System32\\user32.dll", "./user32.dll"].all? do |name|
@@ -1172,59 +1223,10 @@ A_MESSAGE = r'''
 print("caf\xE9 is in", "another encoding\n")
 puts "the game goes on"
 '''
-OLD_RUBY = r'''
-def script(code) [1, "name", "", code && code.dup.force_encoding("UTF-8")] end  # as the engine does
-$RGSS_SCRIPTS = [script("case 1\nwhen 1: 'one'\nwhen 2..4 : 'few'\nend\nif x.y(:a): z = {:b => 'c: d'} end"),
-                 script("a = b ? c : d # when 1: this is fine"), script("def broken("), script(nil),
-                 script("if 1: 'caf\xE9' end # another encoding"), script("# caf\xE9")]
-module Kernel; def load_data(*) end end
-System = $stdout
-load ENV["COMPAT"]
-puts $RGSS_SCRIPTS.map { |s| s[3].inspect }
-'''
-# What a map, the common events and the battles hold: lists of commands. 355 is a script, 655 one more line of it.
-OLD_EVENTS = r'''
-module RPG
-  EventCommand, CommonEvent, Page = Struct.new(:code, :parameters), Struct.new(:list), Struct.new(:list)
-  Event, Troop, Map = Struct.new(:pages), Struct.new(:pages), Struct.new(:events)
-end
-Own = Struct.new(:list, :pages, :events)  # a class of the game that only looks like those
-def commands
-  [[101, "when 1: they say"], [355, "case 2"], [655, "when 2: 'two' # caf\xE9"], [655, ""], [655, "end"],
-   [355, "$x ? 1 : 2 # when 1: this is fine"], [355, "if 1: broken("], [355, "text = 'Look,"],
-   [655, "when 1: a text'"], [355, "case 3\nwhen 3: 'three'\nend"], [355, nil], [0, nil]]
-    .map { |code, line| RPG::EventCommand.new(code, [line && line.dup.force_encoding("UTF-8")]) }  # as the engine does
-end
-FILES = { "map" => RPG::Map.new({ 3 => RPG::Event.new([RPG::Page.new(commands), RPG::Page.new(commands)]) }),
-          "common" => [nil, RPG::CommonEvent.new(commands)],
-          "battles" => [nil, RPG::Troop.new([RPG::Page.new(commands)])],
-          "other" => { 1 => "when 1: x" }, "actors" => [nil, 7], "own list" => [Own.new([1, "a"], 5, 5)],
-          "own events" => Own.new(5, 5, [1]), "no events" => RPG::Map.new(nil),
-          "odd events" => RPG::Map.new({ 1 => nil, 2 => RPG::Event.new([RPG::Page.new([5])]) }) }
-module Kernel
-  def load_data(name) FILES[name] end
-  module_function :load_data
-end
-System = $stdout
-load ENV["COMPAT"]
-map, common, battles = load_data("map").events[3].pages, Kernel.load_data("common")[1], load_data("battles")[1].pages[0]
-lists = [*map, common, battles].map { |place| place.list.map { |command| command.parameters[0] } }
-puts lists.uniq.size, lists[0].map(&:inspect)
-puts FILES.keys.drop(3).map { |name| "#{name}: #{load_data(name).equal?(FILES[name])}" }
-'''
 
 
 @unittest.skipUnless(os.access(RUBY, os.X_OK), "this macOS has no Ruby of its own")
 class ScriptTests(Games):
-    def ruby(self, folder, code, *files, **env):
-        done = subprocess.run([RUBY, "-W0", "-e", code + "\n" + "\n".join(f"load {str(f)!r}" for f in files)],
-                              cwd=folder, capture_output=True, text=True, timeout=60, env={**os.environ, **env})
-        self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.splitlines()
-
-    def part(self, name):
-        return Path(rgss.__file__).with_name(f"rpgmaker_rgss_{name}.rb")
-
     def play(self, checks, saves="~/Library/Application Support/Game Transfer/Saves/T", date=10 ** 9, sounds="/x"):
         """Run our scripts in a game's folder and then the checks. date: of the game's files; sounds: a sound font."""
         folder = self.temp / "game"
@@ -1234,12 +1236,13 @@ class ScriptTests(Games):
             os.utime(folder / path, (date, date))
         before = self.contents(folder)
         settings = {"execName": "Game", "rgssVersion": 3, "patches": [], "RTP": [], "midiSoundFont": sounds,
-                    "gameTransfer": {"saves": saves, "hidden": ["Save09.rvdata2"], "unreachable": "Not there: {}",
-                                     "encoding": "GBK"}}
+                    "gameTransfer": {"saves": saves, "unreachable": "Not there: {}", "encoding": "GBK",
+                                     "hidden": ["Save09.rvdata2", unicodedata.normalize("NFD", "セーブ9.rvdata2")]}}
         (self.temp / "checks.rb").write_text(CHECK + checks, encoding="utf-8")
         start = "RGSS_VERSION = '3.0.1'\n$RGSS_SCRIPTS = [[1, 'x', '', \"# caf\\xE9, in another encoding\"]]\n"
         start += STAND_INS
-        lines = self.ruby(folder, start, self.part("compat"), self.part("saves"), self.temp / "checks.rb",
+        lines = self.ruby(folder, start, part("compat"), part("oldruby"), part("saves"),
+                          self.temp / "checks.rb",
                           CFG_TEXT=json.dumps(settings), USERNAME="the user of this Mac")
         self.assertEqual(self.contents(folder), before)  # the game's folder is only read
         return lines
@@ -1256,7 +1259,7 @@ class ScriptTests(Games):
     def test_a_test_start_of_a_game_that_extends_update(self):
         (self.temp / "game.rb").write_text(ITS_OWN_UPDATE)
         for test in ("", "1"):
-            lines = self.ruby(self.temp, SCREEN, self.part("test"), self.temp / "game.rb",
+            lines = self.ruby(self.temp, SCREEN, part("test"), self.temp / "game.rb",
                               **({"GAME_TRANSFER_TEST": test} if test else {}))
             self.assertEqual(lines, ["[game-transfer] first frame", "[game-transfer] running"] * len(test) + [
                 "3 frames, 9 calls"])
@@ -1270,7 +1273,7 @@ class ScriptTests(Games):
 
     def test_messages_in_a_test_start(self):
         (self.temp / "game.rb").write_text(A_MESSAGE)
-        lines = self.ruby(self.temp, SCREEN, self.part("test"), self.temp / "game.rb", GAME_TRANSFER_TEST="1")
+        lines = self.ruby(self.temp, SCREEN, part("test"), self.temp / "game.rb", GAME_TRANSFER_TEST="1")
         self.assertEqual(lines, ["[game-transfer] message: caf\ufffd is in another encoding ", "the game goes on"])
 
     def test_save_folder_that_is_a_link(self):
@@ -1302,28 +1305,6 @@ class ScriptTests(Games):
         self.assertEqual(self.play('File.delete("System/note.txt"); File.rename("Texts/r.txt", "new.txt")'), [])
         self.assertEqual(self.play(ask), ["false", "1"])  # the next start
         self.assertEqual(self.play(ask, date=1_100_000_000), ["true", "2"])  # files of a new version of the game
-
-    def test_scripts_for_old_ruby(self):
-        lines = self.ruby(self.temp, OLD_RUBY, COMPAT=str(self.part("compat")))
-        self.assertRegex(lines[0], r"^\[game-transfer\] script name: changed for Ruby")
-        self.assertRegex(lines[1], r"^\[game-transfer\] script name: not readable by Ruby")
-        self.assertRegex(lines[2], r"^\[game-transfer\] script name: changed for Ruby")
-        self.assertEqual(lines[3:], [
-            json.dumps("case 1\nwhen 1 then 'one'\nwhen 2..4 then 'few'\nend\nif x.y(:a) then z = {:b => 'c: d'} end"),
-            json.dumps("a = b ? c : d # when 1: this is fine"), json.dumps("def broken("), "nil",
-            '"if 1 then \'caf\uFFFD\' end # another encoding"', r'"# caf\xE9"'])
-
-    def test_events_for_old_ruby(self):
-        """Ruby reads the scripts in events only when they happen: an error in one would stop a game in the middle."""
-        for start, two, three in (
-                ("", "\"when 2 then 'two' # caf\ufffd\"", r'''"case 3\nwhen 3 then 'three'\nend"'''),
-                ("RGSS_VERSION = '3.0.1'\n", r'''"when 2: 'two' # caf\xE9"''', r'''"case 3\nwhen 3: 'three'\nend"''')):
-            lines = self.ruby(self.temp, start + OLD_EVENTS, COMPAT=str(self.part("compat")))
-            self.assertEqual(lines, [
-                "1", '"when 1: they say"', '"case 2"', two, '""', '"end"', '"$x ? 1 : 2 # when 1: this is fine"',
-                '"if 1: broken("', '"text = \'Look,"', '"when 1: a text\'"', three, "nil", "nil",
-                "other: true", "actors: true", "own list: true", "own events: true", "no events: true",
-                "odd events: true"])
 
 
 # ---- the real engine ---------------------------------------------------------------------------------------------------
@@ -1409,17 +1390,8 @@ $stdout = File.open(ENV["HOME"] + "/checks.txt", "w")
 $stdout.sync = true
 '''
 FIRST_START = r'''
-check("a save that came with the game, deleted") do
-  File.binread("Save09.rvdata2") == "old" && File.delete("Save09.rvdata2") == 1
-end
-check("a script for Ruby 1.8 in an event of XP") do
-  map, event, page = RPG::Map.new(20, 15), RPG::Event.new(0, 0), RPG::Event::Page.new
-  page.list = ["case 2", "when 1: 5", "when 2: 6", "end"].map { |line| RPG::EventCommand.new(655, 0, [line]) }
-  page.list[0].code = 355
-  event.pages, map.events = [page], { 1 => event }
-  save_data(map, "Data/Map099.rxdata")
-  code = load_data("Data/Map099.rxdata").events[1].pages[0].list.map { |command| command.parameters[0] + "\n" }.join
-  defined?(RGSS_VERSION) ? code.include?("when 2: 6") : eval(code) == 6
+check("saves that came with the game, deleted") do
+  %w[Save09 セーブ9].all? { |save| File.binread(save + ".rvdata2") == "old" && File.delete(save + ".rvdata2") == 1 }
 end
 check("fonts: only the game's and the built-in one") { Font.exist?("Andale Mono") && !Font.exist?("Helvetica") }
 check("the size of the window, for the mouse") do
@@ -1427,10 +1399,150 @@ check("the size of the window, for the mouse") do
   Win32API.new("user32", "GetClientRect", "lp", "l").call(window, size = "\0" * 16) == 1 &&
     size.unpack("l4") == [0, 0, Graphics.width, Graphics.height]
 end
+check("the game's window, looked for one after the other") do
+  find = Win32API.new("user32", "FindWindowEx", "llpp", "l")
+  first = find.call(0, 0, "RGSS Player", 0)
+  first != 0 && find.call(0, first, "RGSS Player", 0) == 0 && find.call(0, 0, "Notepad", 0) == 0
+end
+check("anything is yes, except nil and false") do
+  sprite, window, view, font = Sprite.new, Window.new, Viewport.new(0, 0, 9, 9), Font.new
+  sprite.visible, sprite.mirror, window.active, window.pause, view.visible, font.bold = 0, [3], "x", 5, nil, 1
+  Font.default_italic = 7
+  seen = [sprite.visible, sprite.mirror, window.active, window.pause, view.visible, font.bold, Font.default_italic]
+  Font.default_italic = nil
+  wrong = begin; sprite.x = "a"; rescue TypeError; "an error"; end
+  seen == [true, true, true, true, false, true, true] && Font.default_italic == false && wrong == "an error"
+end
+check("no name of a sound or picture doesn't end the program") do
+  [-> { Audio.se_play("", 80) }, -> { Audio.bgm_play("") }, -> { Bitmap.new("") }, -> { Graphics.play_movie("") },
+   -> { Audio.me_play("Audio/none") }, -> { Bitmap.new("none") }, -> { Graphics.play_movie("Movies/none") }]
+    .map { |code| begin; code.call; rescue Errno::ENOENT => e; e.message[/none/]; end } == [nil] * 4 + ["none"] * 3
+end
+check("a damaged picture is an error that a game can catch") do
+  begin; Bitmap.new("Movies/bad"); rescue => e; e.class == RGSSError && e.message[/bad/] == "bad"; end
+end
+check("a picture whose name a program of a Mac has written") { Bitmap.new("Graphics/Pictures/ガ").width == 8 }
+check("a video that would never begin is left out") do
+  played = []
+  Graphics.singleton_class.class_eval do
+    alias_method :engine_play, :game_transfer_play_movie
+    define_method(:game_transfer_play_movie) { |*given| played << given }
+  end
+  names = ["Movies/old", "Movies/OLD.wmv", "Movies/sound.ogv", "Movies/empty", "Movies/ガ", "Movies\\both", "Movies/both.ogv"]
+  [*names, GameTransfer::GAME + "/Movies/Both.ogv", "Movies/none"].each { |name| Graphics.play_movie(name, 80) }
+  Graphics.singleton_class.class_eval { alias_method :game_transfer_play_movie, :engine_play }
+  played == [["Movies/Both.OGV", 80]] * 3 + [["Movies/none", 80]] && Graphics.play_movie("Movies/old").nil? &&
+    fails(TypeError) { Graphics.play_movie(5) }
+end
+check("a sound that a script has written, and music that begins at nil") do
+  head = ["RIFF", 836, "WAVEfmt ", 16, 1, 1, 8000, 8000, 1, 8, "data", 800].pack("a4Va8VvvVVvva4V")
+  Dir.mkdir("Audio") unless File.directory?("Audio")
+  File.open("Audio/new.wav", "wb") { |file| file.write(head + "\x80" * 800) }
+  given = []
+  Audio.singleton_class.class_eval do
+    alias_method :engine_play, :game_transfer_bgm_play
+    define_method(:game_transfer_bgm_play) { |*rest| given << rest.drop(1); engine_play(*rest) }
+  end
+  [[80], [80, 100], [80, 100, nil], [80, 100, 3]].each { |rest| Audio.bgm_play("Audio/new.wav", *rest) }
+  Audio.se_play("Audio/new", 80, 100).nil? && given.uniq == [[80], [80, 100], [80, 100, 0], [80, 100, 3]]
+end
+check("a new scene is shown") do
+  before = [Graphics.frame_count, GC.stat(:major_gc_count)]
+  Graphics.freeze
+  Graphics.transition(9)
+  9.times { Graphics.transition(0) }
+  Graphics.frame_count - before[0] == 9 && GC.stat(:major_gc_count) - before[1] < 5  # not every time
+end
+def scene  # a new one, as games show it. (Forgotten things are looked for once in a second.)
+  Graphics.freeze
+  GameTransfer.instance_variable_set(:@tidied, 0)
+  Graphics.transition(0)
+  Graphics.update
+end
+def pictures(kind = Sprite) ObjectSpace.each_object(kind).count { |thing| !thing.disposed? } end
+def forget(times)
+  times.times do
+    view = Viewport.new(0, 0, 50, 50)
+    [Sprite, Plane].each { |kind| 3.times { kind.new(view).bitmap = Bitmap.new(8, 8) } }
+    view.dispose if times == 7
+  end
+  nil
+end
+check("what a script has forgotten vanishes") do
+  before = [pictures, pictures(Plane)]
+  forget(30)
+  there = pictures
+  30.times { scene; forget(2) }
+  forget(7)
+  5.times { scene }
+  there > before[0] + 60 && pictures < before[0] + 20 && pictures(Plane) < before[1] + 20
+end
+XP = CFG["rgssVersion"].to_i == 1
+def kept(view) XP || GameTransfer::VIEWPORTS.key?(view) end
+check("a viewport that is disposed of before what is in it") do
+  view = Viewport.new(0, 0, 50, 50)
+  sprite = Sprite.new(view)
+  sprite.bitmap = Bitmap.new(8, 8)
+  view.dispose
+  view.dispose
+  4.times { scene }
+  there = kept(view) && (XP || !view.game_transfer_disposed? && !view.visible && sprite.viewport.equal?(view))
+  sprite.dispose
+  scene
+  there && view.disposed? && (XP || view.game_transfer_disposed? && !kept(view)) && view.dispose.nil?
+end
+check("viewports are kept as long as something is in them") do
+  empty, used = Viewport.new(0, 0, 9, 9), Viewport.new(0, 0, 9, 9)
+  plane = Plane.new(used)
+  seen = [kept(empty) && kept(used)]
+  2.times { scene }
+  seen << (kept(empty) && kept(used))
+  4.times { scene }
+  seen << (XP || !kept(empty) && !empty.disposed? && kept(used) && !plane.disposed?)
+  Window.new.viewport = empty unless XP  # after a long time
+  window = Sprite.new(empty)
+  scene
+  seen << (kept(empty) && !window.disposed?)
+  700.times { Viewport.new(0, 0, 9, 9).dispose }  # in one scene
+  seen << (XP || GameTransfer::VIEWPORTS.size.between?(2, 600))
+  seen == [true] * 5 || seen
+end
+def key(number) Win32API.new("user32", "GetAsyncKeyState", "i", "i").call(number) end
+def counted(place, name)  # what a function of ours does, and how often it is called
+  calls, code = 0, GameTransfer.const_get(name)
+  GameTransfer.send(:remove_const, name)
+  GameTransfer.const_set(name, lambda { |*given| calls += 1; yield(code, *given) })
+  -> { calls.tap { calls = 0 } }
+end
+check("keys for a script with its own Input.update") do
+  looks = counted(GameTransfer, :LOOK) { |code| code.call }
+  seen = [[false, 0x20], [true, 0x20], [true, 1]].map do |own, number|
+    Input.update
+    9.times { Input.update unless own; key(number); Graphics.update }
+    looks.call
+  end
+  seen == [0, 6, 6] || seen
+end
+check("the buttons of the mouse are asked for as such") do
+  asked = []
+  counted(GameTransfer, :PRESSED) { |_code, button| asked << button; button == Input::MOUSERIGHT }
+  seen = [key(1), key(2) != 0, key(4), asked]
+  seen == [0, true, 0, [Input::MOUSELEFT, Input::MOUSERIGHT, Input::MOUSEMIDDLE]] || seen
+end
+check("mkxp-z looks at the keys in Input.update") do
+  calls = 0
+  Input.singleton_class.class_eval do
+    alias_method :engine_update, :game_transfer_update
+    define_method(:game_transfer_update) { |*rest| calls += 1; engine_update(*rest) }
+  end
+  Input.update
+  calls == 1
+end
 '''
 SECOND_START = r'''
 check("what was deleted") do
-  !File.exist?("Save09.rvdata2") && !File.exist?("System/note.txt") && Dir.glob("System/note*") == ["System/note2.txt"]
+  %w[Save09.rvdata2 セーブ9.rvdata2 System/note.txt].none? { |name| File.exist?(name) || Dir.glob("**/*").include?(name) } &&
+    Dir.glob("System/note*") == ["System/note2.txt"] && Dir.children("ガ") == ["각É.txt"]
 end
 check("what was written") { load_data("Data/Mine.rvdata2") == { 1 => 2 } && File.read("Texts/log.txt") == "one\ntwo\n" }
 check("a picture that was written") { Bitmap.new("Graphics/shot").width == 8 }
@@ -1441,8 +1553,7 @@ MAIN = {1: b"# caf\xe9\ncase 1\nwhen 1: play\nend", 2: b"play  # caf\xe9", 3: b"
 MIDI = b"MThd" + struct.pack(">IHHH", 6, 0, 1, 96) + b"MTrk" + struct.pack(">I", 12) + b"\0\x90\x3c\x40\x60\x80\x3c\0\0\xff\x2f\0"
 
 
-@unittest.skipUnless(RUNTIMES, "GAMETRANSFER_TEST_RUNTIMES names no cache")
-class EngineTests(Games):
+class Engine(Games):
     """Nothing here may open a window or play a sound: somebody may be using this Mac."""
     def setUp(self):
         super().setUp()
@@ -1451,6 +1562,17 @@ class EngineTests(Games):
         if not rgss._app(self.data / "runtimes"):
             self.skipTest(f"that cache has no mkxp-z {rgss.VERSION}")
 
+    def unseen(self, *args, play=rgss.run):
+        """A game that is played has no protection. Here macOS keeps it from the screen and the sound system, too."""
+        how, profile, nowhere = play(*args), self.temp / "protection.sb", self.temp / "nowhere"
+        profile.write_text(boot.profile_text("a test") + boot.NO_SOUND + boot.NO_SCREEN)
+        how.argv = boot.sandboxed(profile, paths.real_home(), Path(RUNTIMES).resolve(), nowhere, nowhere) + how.argv
+        how.env = {"SDL_VIDEODRIVER": "offscreen", "ALSOFT_DRIVERS": "null"}
+        return how
+
+
+@unittest.skipUnless(RUNTIMES, "GAMETRANSFER_TEST_RUNTIMES names no cache")
+class EngineTests(Engine):
     def real_game(self, version, title, packed=False):
         files = {"Data/Own.dat": dump("own"), "Audio/BGM/theme.mid": MIDI, "Graphics/Pictures/Back.png": png(64)}
         if not packed:  # a patch, as games made for mkxp-z may have
@@ -1477,14 +1599,6 @@ class EngineTests(Games):
             self.assertIn("ANGLE Metal Renderer", console)
             subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", report["app"]], check=True)
             self.assertEqual(self.contents(folder), before)
-
-    def unseen(self, *args, play=rgss.run):
-        """A game that is played has no protection. Here macOS keeps it from the screen and the sound system, too."""
-        how, profile, nowhere = play(*args), self.temp / "protection.sb", self.temp / "nowhere"
-        profile.write_text(boot.profile_text("a test") + boot.NO_SOUND + boot.NO_SCREEN)
-        how.argv = boot.sandboxed(profile, paths.real_home(), Path(RUNTIMES).resolve(), nowhere, nowhere) + how.argv
-        how.env = {"SDL_VIDEODRIVER": "offscreen", "ALSOFT_DRIVERS": "null"}
-        return how
 
     def test_played_as_it_is(self):
         folder = self.real_game(3, "女王の塔 😀")
@@ -1519,9 +1633,42 @@ class EngineTests(Games):
                 self.assertEqual([line for line in lines if not line.startswith("ok")], [], "\n".join(console + lines))
                 self.assertEqual(len(lines), code.count("\ncheck("), console)  # they all ran
                 self.assertEqual(self.answered(), rgss.ANSWERED)
+                left_out = [line for line in console if line.startswith("[game-transfer] video Movies/")]
+                self.assertEqual(len([line for line in left_out if "left out" in line]), 6 * (code != SECOND_START))
                 (self.home / f"Library/Application Support/Game Transfer/Saves/{title}/mkxp.json").write_text(
                     '{"smoothScaling": 3}', encoding="utf-8")
             self.assertEqual(self.contents(folder), before)
+
+    def test_letters_with_marks(self):
+        """ガ, É and 각 are one character in scripts and archives. A file on a Mac may have two or three for them.
+        𠮷 has four bytes: with one such name mkxp-z's own way of putting letters together never came to an end. É is é
+        for Windows, as A is a. And Ruby left characters out of paths that can't be seen, as in the last name."""
+        names = ("ガ", "É à Г", "각", "𠮷", PERSIAN)
+        code = f"found = {json.dumps(names, ensure_ascii=False)}" + '''.map do |name|
+  Audio.bgm_play("Audio/BGM/" + name, 80, 100)
+  pictures = %w[Pictures Titles Titles/ガ].map { |folder| Bitmap.new("Graphics/#{folder}/#{name}").width }
+  pictures << Bitmap.new("Graphics/TITLES/#{name.swapcase}").width
+  pictures + [name, name.swapcase].map { |data| load_data("Data/#{data}.x") }
+end
+$stderr.puts "game: #{found.inspect}"
+30.times { Graphics.update }'''
+        for version, packed in ((1, False), (1, True), (3, False), (3, True)):
+            files = {f"Graphics/Pictures/{name}.png": png(8) for name in names}
+            for name in names:
+                others = {f"Graphics/Titles/{name}.png": png(8), f"Graphics/Titles/ガ/{name}.png": png(8),
+                          f"Data/{name}.x": dump(5)}
+                files.update((unicodedata.normalize("NFC" if packed else "NFD", path), others[path]) for path in others)
+            folder = self.game(version, f"{PERSIAN} {version} {packed}", ini(version, "ガ"), files, packed, Main=code)
+            for name in names:
+                path = folder / unicodedata.normalize("NFD", f"Audio/BGM/{name}.mid")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(MIDI)
+            for path in folder.glob("Game.*"):
+                path.rename(folder / f"{unicodedata.normalize('NFD', 'ガ')}{path.suffix}")
+            with mock.patch.object(rgss, "run", self.unseen):
+                _code, lines, _seconds = run.play(folder, limit=30)
+            self.assertIn(f"game: {[[8, 8, 8, 8, 5, 5]] * 5}", [line.strip() for line in lines], "\n".join(lines))
+            self.assertEqual([line for line in lines if "Unable to open" in line], [])
 
     def test_garbled_names(self):
         code = '''Audio.bgm_play("Audio/BGM/カモメ", 80, 100)
@@ -1531,7 +1678,7 @@ $stderr.puts "game: #{fog.bitmap.width}"
 rgss_main { (ENV["FRAMES"] || 99999).to_i.times { Graphics.update } }'''
         for packed in (False, True):
             folder = self.garbled(f"packed {packed}", packed, code=code, picture=png(64), music=MIDI)
-            check = convert.convert(folder, self.temp / f"out {packed}", test="quiet")["checks"]["boot"]
+            check = convert.convert(folder, self.temp / f"{PERSIAN} {packed}", test="quiet")["checks"]["boot"]
             self.assertEqual(check["state"], "passed", check)
             self.assertIn("game: 64", Path(check["console"]).read_text(encoding="utf-8", errors="replace"))
             with mock.patch.dict(os.environ, FRAMES="30"), mock.patch.object(rgss, "run", self.unseen):
@@ -1539,9 +1686,13 @@ rgss_main { (ENV["FRAMES"] || 99999).to_i.times { Graphics.update } }'''
             self.assertIn("game: 64", [line.strip() for line in lines])
 
     def test_a_script_with_an_error(self):
-        report = convert.convert(self.game(3, Main="rgss_main { nothing_like_this }"), self.temp / "out", test="quiet")
-        check = report["checks"]["boot"]
-        self.assertEqual((check["state"], check["errors"][0]["meaning"]), ("failed", "one of its scripts stopped with an error"))
+        """The message names the script and the line of the game, also when the error shows in a function of ours."""
+        for i, code in enumerate(("nothing_like_this", "File.open('nothing like this')")):
+            game = self.game(3, f"Game {i}", Main=f"rgss_main {{\n{code} }}")
+            check = convert.convert(game, self.temp / f"out {i}", test="quiet")["checks"]["boot"]
+            self.assertEqual((check["state"], check["errors"][0]["meaning"]),
+                             ("failed", "one of its scripts stopped with an error"))
+            self.assertIn("Script 'Main' line 2: ", check["errors"][0]["line"])
 
 
 if __name__ == "__main__":
